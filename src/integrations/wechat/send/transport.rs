@@ -1,6 +1,7 @@
 use crate::integrations::http::{
-    compute_backoff_delay, drain_and_discard, normalize_base_url, send_measured_deferred,
-    CancelSignal, IntegrationTarget, PendingMeasurement, RetryPolicy, MAX_DRAIN_BYTES,
+    compute_backoff_delay, drain_and_discard, normalize_base_url, read_bounded_text,
+    send_measured_deferred, CancelSignal, IntegrationTarget, PendingMeasurement, RetryPolicy,
+    MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
 };
 use crate::models::WeChatChannelConfig;
 use anyhow::{bail, Result};
@@ -30,6 +31,20 @@ pub(super) async fn send_wechat_request(
         biased;
         _ = cancel.cancelled() => bail!("{WECHAT_CANCELLED_MSG}"),
         res = send_measured_deferred(IntegrationTarget::Wechat, req) => Ok(res),
+    }
+}
+
+pub(super) async fn read_wechat_response_text(
+    resp: Response,
+    cancel: &mut CancelSignal<'_>,
+) -> Result<std::result::Result<String, reqwest::Error>> {
+    if cancel.is_cancelled() {
+        bail!("{WECHAT_CANCELLED_MSG}");
+    }
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("{WECHAT_CANCELLED_MSG}"),
+        res = read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES) => Ok(res),
     }
 }
 

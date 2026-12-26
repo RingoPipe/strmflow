@@ -1,4 +1,4 @@
-use crate::integrations::http::{send_measured_deferred, IntegrationTarget};
+use crate::integrations::http::{send_measured_deferred, CancelSignal, IntegrationTarget};
 use crate::integrations::telegram_fmt::{
     split_telegram_html_chunks, split_telegram_markdown_v2_chunks, strip_telegram_html,
     strip_telegram_markdown_v2, TELEGRAM_MESSAGE_SAFE_CHARS,
@@ -14,7 +14,8 @@ use super::error::{
     handle_telegram_response, redact_bot_token, TelegramSendError, MAX_RETRY_ATTEMPTS,
 };
 use super::routing::{
-    resolve_target_for_category, resolve_telegram_api_base, ResolvedTelegramTarget,
+    resolve_target_for_category, resolve_telegram_api_base, validate_bot_token,
+    ResolvedTelegramTarget,
 };
 
 pub(super) fn split_telegram_plain_chunks(
@@ -22,6 +23,8 @@ pub(super) fn split_telegram_plain_chunks(
     first_limit: usize,
     next_limit: usize,
 ) -> Vec<String> {
+    let first_limit = first_limit.max(1);
+    let next_limit = next_limit.max(1);
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return vec![String::new()];
@@ -59,6 +62,7 @@ pub(super) fn split_telegram_plain_chunks(
     chunks
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn post_telegram_message_once(
     client: &Client,
     url: &str,
@@ -67,7 +71,11 @@ async fn post_telegram_message_once(
     text: &str,
     parse_mode: Option<&str>,
     reply_markup: Option<&Value>,
+    cancel: &mut CancelSignal<'_>,
 ) -> std::result::Result<(), TelegramSendError> {
+    if cancel.is_cancelled() {
+        return Err(TelegramSendError::Cancelled);
+    }
     let mut payload = json!({
         "chat_id": target.chat_id,
         "text": text,
@@ -92,20 +100,24 @@ async fn post_telegram_message_once(
         .post(url)
         .timeout(Duration::from_secs(20))
         .json(&payload);
-    let (resp, pending_metric) = send_measured_deferred(IntegrationTarget::Telegram, req)
-        .await
-        .map_err(|e| {
-            let safe_err = redact_bot_token(&e.without_url().to_string(), token);
-            tracing::warn!(
-                endpoint = "sendMessage",
-                error = %safe_err,
-                "Telegram API request failed"
-            );
-            TelegramSendError::Transient(safe_err)
-        })?;
-    handle_telegram_response("sendMessage", resp, pending_metric, token).await
+    let send_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(TelegramSendError::Cancelled),
+        res = send_measured_deferred(IntegrationTarget::Telegram, req) => res,
+    };
+    let (resp, pending_metric) = send_res.map_err(|e| {
+        let safe_err = redact_bot_token(&e.without_url().to_string(), token);
+        tracing::warn!(
+            endpoint = "sendMessage",
+            error = %safe_err,
+            "Telegram API request failed"
+        );
+        TelegramSendError::Transient(safe_err)
+    })?;
+    handle_telegram_response("sendMessage", resp, pending_metric, token, cancel).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn send_message_with_retry(
     client: &Client,
     url: &str,
@@ -114,11 +126,21 @@ pub(super) async fn send_message_with_retry(
     text: &str,
     parse_mode: Option<&str>,
     reply_markup: Option<&Value>,
+    cancel: &mut CancelSignal<'_>,
 ) -> std::result::Result<(), TelegramSendError> {
     let mut attempt = 0usize;
     loop {
-        match post_telegram_message_once(client, url, token, target, text, parse_mode, reply_markup)
-            .await
+        match post_telegram_message_once(
+            client,
+            url,
+            token,
+            target,
+            text,
+            parse_mode,
+            reply_markup,
+            cancel,
+        )
+        .await
         {
             Ok(()) => return Ok(()),
             Err(TelegramSendError::RateLimited {
@@ -139,7 +161,12 @@ pub(super) async fn send_message_with_retry(
                     });
                 }
                 attempt += 1;
-                tokio::time::sleep(Duration::from_secs(retry_after_secs)).await;
+                if !cancel
+                    .sleep_cancellable(Duration::from_secs(retry_after_secs))
+                    .await
+                {
+                    return Err(TelegramSendError::Cancelled);
+                }
             }
             Err(TelegramSendError::Transient(detail)) => {
                 if attempt >= MAX_RETRY_ATTEMPTS {
@@ -153,7 +180,12 @@ pub(super) async fn send_message_with_retry(
                 }
                 attempt += 1;
                 let backoff_ms = 500u64.saturating_mul(1u64 << (attempt - 1));
-                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                if !cancel
+                    .sleep_cancellable(Duration::from_millis(backoff_ms))
+                    .await
+                {
+                    return Err(TelegramSendError::Cancelled);
+                }
             }
             Err(TelegramSendError::EntityParseFailed(_)) if parse_mode.is_some() => {
                 // Single plain-text fallback when custom HTML/Markdown fails entity parsing.
@@ -170,6 +202,7 @@ pub(super) async fn send_message_with_retry(
                     &plain,
                     None,
                     reply_markup,
+                    cancel,
                 )
                 .await;
             }
@@ -192,8 +225,9 @@ pub(crate) async fn send_telegram_rich_message(
     if target.chat_id.is_empty() {
         bail!("未配置 Telegram Chat ID");
     }
-    let token = tg.bot_token.trim();
+    let token = validate_bot_token(&tg.bot_token)?;
     let url = format!("{}/bot{}/sendMessage", api_base, token);
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
 
     let chunks = match parse_mode {
         Some("HTML") => split_telegram_html_chunks(
@@ -216,9 +250,18 @@ pub(crate) async fn send_telegram_rich_message(
     let last_idx = chunks.len().saturating_sub(1);
     for (idx, chunk) in chunks.iter().enumerate() {
         let markup = if idx == last_idx { reply_markup } else { None };
-        send_message_with_retry(client, &url, token, &target, chunk, parse_mode, markup)
-            .await
-            .map_err(TelegramSendError::into_anyhow)?;
+        send_message_with_retry(
+            client,
+            &url,
+            token,
+            &target,
+            chunk,
+            parse_mode,
+            markup,
+            &mut cancel,
+        )
+        .await
+        .map_err(TelegramSendError::into_anyhow)?;
     }
     Ok("Telegram 消息推送成功".to_string())
 }

@@ -42,7 +42,11 @@ pub(super) async fn fetch_movie_details_cached_with_base(
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|g| g.get("id").and_then(|id| id.as_u64()).map(|n| n as u32))
+                .filter_map(|g| {
+                    g.get("id")
+                        .and_then(|id| id.as_u64())
+                        .and_then(|n| u32::try_from(n).ok())
+                })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();

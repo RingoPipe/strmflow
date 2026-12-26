@@ -2,6 +2,7 @@ use super::super::error::{TelegramSendError, MAX_RETRY_ATTEMPTS};
 use super::super::routing::ResolvedTelegramTarget;
 use super::multipart::TelegramPhotoPayload;
 use super::upload::post_telegram_photo_once;
+use crate::integrations::http::CancelSignal;
 use crate::integrations::telegram_fmt::{strip_telegram_html, strip_telegram_markdown_v2};
 use reqwest::Client;
 use std::time::Duration;
@@ -12,10 +13,11 @@ pub(super) async fn send_photo_with_retry(
     token: &str,
     target: &ResolvedTelegramTarget,
     photo: &TelegramPhotoPayload<'_>,
+    cancel: &mut CancelSignal<'_>,
 ) -> std::result::Result<(), TelegramSendError> {
     let mut attempt = 0usize;
     loop {
-        match post_telegram_photo_once(client, photo_url, token, target, photo).await {
+        match post_telegram_photo_once(client, photo_url, token, target, photo, cancel).await {
             Ok(()) => return Ok(()),
             Err(TelegramSendError::RateLimited {
                 retry_after_secs,
@@ -28,7 +30,12 @@ pub(super) async fn send_photo_with_retry(
                     });
                 }
                 attempt += 1;
-                tokio::time::sleep(Duration::from_secs(retry_after_secs)).await;
+                if !cancel
+                    .sleep_cancellable(Duration::from_secs(retry_after_secs))
+                    .await
+                {
+                    return Err(TelegramSendError::Cancelled);
+                }
             }
             Err(TelegramSendError::Transient(detail)) => {
                 if attempt >= MAX_RETRY_ATTEMPTS {
@@ -36,7 +43,12 @@ pub(super) async fn send_photo_with_retry(
                 }
                 attempt += 1;
                 let backoff_ms = 500u64.saturating_mul(1u64 << (attempt - 1));
-                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                if !cancel
+                    .sleep_cancellable(Duration::from_millis(backoff_ms))
+                    .await
+                {
+                    return Err(TelegramSendError::Cancelled);
+                }
             }
             Err(TelegramSendError::EntityParseFailed(detail)) => {
                 if photo.parse_mode.is_some() {
@@ -59,6 +71,7 @@ pub(super) async fn send_photo_with_retry(
                         token,
                         target,
                         &plain_photo,
+                        cancel,
                     )
                     .await;
                 }

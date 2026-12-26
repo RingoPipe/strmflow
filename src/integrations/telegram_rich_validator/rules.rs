@@ -191,6 +191,9 @@ pub(super) fn is_safe_href(raw: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
+    if trimmed.chars().any(char::is_control) {
+        return false;
+    }
     if trimmed.starts_with("{{") {
         return true;
     }

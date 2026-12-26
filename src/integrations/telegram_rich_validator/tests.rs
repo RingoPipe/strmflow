@@ -267,6 +267,8 @@ fn test_rules_extract_attr_value_and_is_safe_href_edge_cases() {
         "javascript:alert(1)",
         "vbscript:msgbox(1)",
         "/relative/path",
+        "https://example.com/a\nb",
+        "https://example.com/a\0b",
     ] {
         assert!(
             !is_safe_href(unsafe_url),

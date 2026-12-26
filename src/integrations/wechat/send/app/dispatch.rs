@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::super::super::token::{
     get_wechat_access_token, invalidate_wechat_token, is_wechat_rate_limit_errcode,
-    is_wechat_token_expired_errcode,
+    is_wechat_token_expired_errcode, redact_wechat_secret,
 };
 use super::super::transport::{
     drain_and_sleep_or_cancel, send_wechat_request, sleep_backoff_or_cancel, WECHAT_SEND_TIMEOUT,
@@ -85,8 +85,14 @@ pub(super) async fn deliver_app_chunk(
                 }
             }
         }
-        let (send_body, errcode) =
-            read_app_response_errcode(send_resp, &mut pending_metric, transient_attempt).await?;
+        let (send_body, errcode) = read_app_response_errcode(
+            send_resp,
+            &mut pending_metric,
+            transient_attempt,
+            &access_token,
+            cancel,
+        )
+        .await?;
         if errcode == 0 {
             if let Some(m) = pending_metric.take() {
                 m.record(IntegrationOutcome::Success);
@@ -125,12 +131,13 @@ pub(super) async fn deliver_app_chunk(
                 continue;
             }
         }
+        let safe_body = redact_wechat_secret(&send_body, &access_token);
         tracing::warn!(
             mode = "app",
             attempt = transient_attempt,
             status = send_status.as_u16(),
             errcode,
-            body_snippet = %truncate_body_for_log(&send_body, 256),
+            body_snippet = %truncate_body_for_log(&safe_body, 256),
             "WeChat app message returned API error"
         );
         bail!(

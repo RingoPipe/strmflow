@@ -9,8 +9,17 @@ pub(crate) struct TelegramPhotoPayload<'a> {
     pub photo_content_type: &'a str,
 }
 
+pub(in super::super) fn safe_photo_content_type(content_type: &str) -> &'static str {
+    match content_type.trim() {
+        "image/png" => "image/png",
+        "image/webp" => "image/webp",
+        "image/gif" => "image/gif",
+        _ => "image/jpeg",
+    }
+}
+
 pub(in super::super) fn photo_extension_for_content_type(content_type: &str) -> &'static str {
-    match content_type {
+    match content_type.trim() {
         "image/png" => "png",
         "image/webp" => "webp",
         "image/gif" => "gif",
@@ -62,9 +71,8 @@ pub(in super::super) fn build_telegram_photo_multipart(
         )
         .as_bytes(),
     );
-    body.extend_from_slice(
-        format!("Content-Type: {}\r\n\r\n", photo.photo_content_type).as_bytes(),
-    );
+    let safe_ctype = safe_photo_content_type(photo.photo_content_type);
+    body.extend_from_slice(format!("Content-Type: {}\r\n\r\n", safe_ctype).as_bytes());
     body.extend_from_slice(photo.photo_bytes);
     body.extend_from_slice(b"\r\n");
     body.extend_from_slice(format!("--{}--\r\n", boundary).as_bytes());

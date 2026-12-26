@@ -1,5 +1,6 @@
 use crate::integrations::notify_queue::emby_batch::{
-    finalize_flushed_emby_batch, EmbyAggregateKey, InFlightEmbyBatchGuard,
+    finalize_flushed_emby_batch, flush_pending_emby_batches, EmbyAggregateKey,
+    InFlightEmbyBatchGuard,
 };
 use crate::integrations::notify_queue::runtime::QueuedNotifyJob;
 use crate::integrations::notify_queue::worker::enqueue_notify_job;
@@ -17,8 +18,18 @@ pub(super) fn spawn_emby_debounce_timer(
     crate::metrics::reap_join_set_finished(&mut tasks, "notify_debounce", None);
     if dispatcher.notify_runtime.is_closed() {
         drop(tasks);
+        let mut map = dispatcher.notify_runtime.emby_batches.lock();
+        if map.get(&key).is_some_and(|b| b.generation == expected_gen) {
+            map.remove(&key);
+        }
+        drop(map);
         crate::metrics::record_notify_dropped("queue_closed");
         tracing::warn!("Notification dispatch queue is closed; dropping incoming message");
+        return;
+    }
+    if dispatcher.notify_runtime.is_shutting_down() {
+        drop(tasks);
+        flush_pending_emby_batches(dispatcher);
         return;
     }
     tasks.spawn(async move {

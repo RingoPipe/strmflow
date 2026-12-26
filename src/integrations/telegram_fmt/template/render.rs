@@ -9,9 +9,14 @@ pub(in super::super) fn var_token_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}").expect("valid var regex"))
 }
 
+const MAX_IF_DEPTH: usize = 32;
+
 /// Evaluates nested `{{#if var}}...{{else}}...{{/if}}` control blocks cleanly.
 pub(in super::super) fn resolve_if_blocks(template: &str, vars: &HashMap<&str, String>) -> String {
-    fn eval_range(src: &str, vars: &HashMap<&str, String>) -> String {
+    fn eval_range(src: &str, vars: &HashMap<&str, String>, depth_budget: usize) -> String {
+        if depth_budget == 0 {
+            return src.to_string();
+        }
         let mut out = String::with_capacity(src.len());
         let mut pos = 0usize;
         while pos < src.len() {
@@ -85,13 +90,13 @@ pub(in super::super) fn resolve_if_blocks(template: &str, vars: &HashMap<&str, S
                 }
             };
 
-            out.push_str(&eval_range(chosen, vars));
+            out.push_str(&eval_range(chosen, vars, depth_budget - 1));
             pos = close_end;
         }
         out
     }
 
-    eval_range(template, vars)
+    eval_range(template, vars, MAX_IF_DEPTH)
 }
 
 pub(crate) fn render_template_str(

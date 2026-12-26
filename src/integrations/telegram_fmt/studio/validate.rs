@@ -37,7 +37,9 @@ fn render_sample_outputs(
 ) -> (String, String, bool, bool) {
     match eff_event {
         "realtime_strm" | "sync_task" => {
-            let stats = sample.sync_stats.as_ref().expect("sync sample stats");
+            let Some(stats) = sample.sync_stats.as_ref() else {
+                return (String::new(), String::new(), false, false);
+            };
             (
                 render_sync_telegram_html(tg_draft, eff_event, stats, &sample.sync_events),
                 render_sync_telegram_rich_html(tg_draft, eff_event, stats, &sample.sync_events),
@@ -46,7 +48,9 @@ fn render_sample_outputs(
             )
         }
         "emby_event" => {
-            let card = sample.emby_card.as_ref().expect("emby sample card");
+            let Some(card) = sample.emby_card.as_ref() else {
+                return (String::new(), String::new(), false, false);
+            };
             (
                 render_emby_telegram_html(tg_draft, card),
                 render_emby_telegram_rich_html(tg_draft, card, false),

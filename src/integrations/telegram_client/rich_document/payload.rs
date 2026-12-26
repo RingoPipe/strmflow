@@ -1,4 +1,4 @@
-use super::super::photo::photo_extension_for_content_type;
+use super::super::photo::{photo_extension_for_content_type, safe_photo_content_type};
 use super::super::routing::ResolvedTelegramTarget;
 use crate::integrations::telegram_fmt::{
     split_telegram_html_chunks, split_telegram_markdown_v2_chunks, TELEGRAM_RICH_SAFE_CHARS,
@@ -101,7 +101,8 @@ pub(in super::super) fn build_rich_message_multipart(
         )
         .as_bytes(),
     );
-    body.extend_from_slice(format!("Content-Type: {}\r\n\r\n", photo_content_type).as_bytes());
+    let safe_ctype = safe_photo_content_type(photo_content_type);
+    body.extend_from_slice(format!("Content-Type: {}\r\n\r\n", safe_ctype).as_bytes());
     body.extend_from_slice(photo_bytes);
     body.extend_from_slice(b"\r\n");
     body.extend_from_slice(format!("--{}--\r\n", boundary).as_bytes());

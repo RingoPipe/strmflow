@@ -71,7 +71,7 @@ pub(super) async fn write_cached_json<T: Serialize>(
             provider: provider.to_string(),
             payload_json,
             fetched_at: now,
-            expires_at: now + ttl_secs,
+            expires_at: now.saturating_add(ttl_secs),
         })
         .await;
 }

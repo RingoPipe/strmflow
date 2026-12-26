@@ -555,3 +555,89 @@ async fn fetch_episode_groups_and_detail_filter_and_sort() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn tmdb_rejects_path_injection_handles_u64_overflow_and_does_not_cache_transient_errors() {
+    let (_dir, db) = open_temp_db();
+    let http = reqwest::Client::new();
+    let search_hits = Arc::new(AtomicUsize::new(0));
+    let search_hits_srv = Arc::clone(&search_hits);
+    let eg_hits = Arc::new(AtomicUsize::new(0));
+    let eg_hits_srv = Arc::clone(&eg_hits);
+
+    let app = Router::new()
+        .route(
+            "/3/search/tv",
+            get(move || {
+                let hits = Arc::clone(&search_hits_srv);
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})))
+                    } else {
+                        (StatusCode::OK, Json(json!({ "results": [{ "id": 999 }] })))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/3/tv/episode_group/:gid",
+            get(move || {
+                let hits = Arc::clone(&eg_hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "name": "OverflowTest",
+                        "type": 9_999_999_999u64,
+                        "groups": [{
+                            "order": 9_999_999_999u64,
+                            "name": "G",
+                            "episodes": [{ "order": 4_294_967_295u64, "name": "MaxEp" }]
+                        }]
+                    }))
+                }
+            }),
+        );
+    let (base, server) = spawn_mock_server(app).await;
+
+    // Path traversal / query injection in group_id must be rejected without HTTP calls.
+    for bad_gid in ["../account", "eg1?api_key=x", "eg1#frag", "eg 1"] {
+        assert_eq!(
+            fetch_episode_group_detail_cached_with_base(
+                &db, &http, &base, "k", bad_gid, false, false
+            )
+            .await
+            .expect("ok"),
+            None
+        );
+    }
+    assert_eq!(eg_hits.load(Ordering::SeqCst), 0);
+
+    // Oversized u64 values in episode group response must not wrap or panic.
+    let detail = fetch_episode_group_detail_cached_with_base(
+        &db, &http, &base, "k", "eg_ok-1", false, false,
+    )
+    .await
+    .expect("ok")
+    .expect("detail");
+    assert_eq!(detail.group_type, 0);
+    assert_eq!(detail.groups[0].order, 0);
+    assert_eq!(detail.groups[0].episodes[0].episode_number, u32::MAX);
+
+    // Transient HTTP 500 on TMDB search must not be negative-cached.
+    assert_eq!(
+        search_tv_cached_with_base(&db, &http, &base, "k", "TransientShow", None, false)
+            .await
+            .expect("ok"),
+        None
+    );
+    assert_eq!(
+        search_tv_cached_with_base(&db, &http, &base, "k", "TransientShow", None, false)
+            .await
+            .expect("ok"),
+        Some(999)
+    );
+    assert_eq!(search_hits.load(Ordering::SeqCst), 2);
+
+    server.abort();
+}

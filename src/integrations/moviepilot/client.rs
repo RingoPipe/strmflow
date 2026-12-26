@@ -13,6 +13,18 @@ use std::time::Duration;
 
 pub(super) const MOVIEPILOT_MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
+pub(super) fn redact_api_key(raw: &str, api_key: &str) -> String {
+    if api_key.len() < 4 {
+        return raw.to_string();
+    }
+    let mut redacted = raw.replace(api_key, "[REDACTED]");
+    let encoded: String = url::form_urlencoded::byte_serialize(api_key.as_bytes()).collect();
+    if !encoded.is_empty() && encoded != api_key {
+        redacted = redacted.replace(&encoded, "[REDACTED]");
+    }
+    redacted
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct MoviePilotTestResult {
     pub connected: bool,
@@ -97,7 +109,11 @@ pub(in crate::integrations) async fn fetch_rename_formats(
     })?;
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("MoviePilot 请求已取消"),
+            _ = drain_and_discard(resp, MAX_DRAIN_BYTES) => {}
+        }
         tracing::warn!(
             status = status.as_u16(),
             "MoviePilot rename formats authentication failed"
@@ -108,29 +124,38 @@ pub(in crate::integrations) async fn fetch_rename_formats(
         );
     }
     if !status.is_success() {
-        let body = read_bounded_text(resp, MAX_DRAIN_BYTES)
-            .await
-            .unwrap_or_default();
+        let body = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("MoviePilot 请求已取消"),
+            res = read_bounded_text(resp, MAX_DRAIN_BYTES) => res.unwrap_or_default(),
+        };
+        let safe_body = redact_api_key(&body, api_key);
         tracing::warn!(
             status = status.as_u16(),
-            body_snippet = %crate::outbound::truncate_body_for_log(&body, 256),
+            body_snippet = %crate::outbound::truncate_body_for_log(&safe_body, 256),
             "MoviePilot rename formats returned non-success status"
         );
         bail!("MoviePilot 返回异常状态 HTTP {}", status.as_u16());
     }
 
-    let json: Value = match read_bounded_json::<Value>(resp, MOVIEPILOT_MAX_RESPONSE_BYTES).await {
+    let json_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("MoviePilot 请求已取消"),
+        res = read_bounded_json::<Value>(resp, MOVIEPILOT_MAX_RESPONSE_BYTES) => res,
+    };
+    let json: Value = match json_res {
         Ok(val) => val,
         Err(e) => {
             if let Some(m) = pending_metric.take() {
                 m.record(outcome_for_body_error(&e));
             }
+            let safe_err = redact_api_key(&e.to_string(), api_key);
             tracing::warn!(
                 status = status.as_u16(),
-                error = %e,
+                error = %safe_err,
                 "MoviePilot rename formats response read or parse failed"
             );
-            return Err(anyhow!("解析 MoviePilot 响应失败：{}", e));
+            return Err(anyhow!("解析 MoviePilot 响应失败：{}", safe_err));
         }
     };
     if json.get("success").and_then(|v| v.as_bool()) == Some(false) {
@@ -141,12 +166,13 @@ pub(in crate::integrations) async fn fetch_rename_formats(
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("接口返回失败");
+        let safe_msg = redact_api_key(msg, api_key);
         tracing::warn!(
             status = status.as_u16(),
-            reason = %msg,
+            reason = %safe_msg,
             "MoviePilot rename formats API returned success=false"
         );
-        bail!("MoviePilot 接口拒绝：{}", msg);
+        bail!("MoviePilot 接口拒绝：{}", safe_msg);
     }
     if let Some(m) = pending_metric.take() {
         m.record(IntegrationOutcome::Success);

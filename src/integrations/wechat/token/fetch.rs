@@ -73,16 +73,24 @@ pub(super) async fn fetch_wechat_access_token(
                 continue;
             }
         }
-        let tok_body = match read_bounded_text(tok_resp, MAX_CONTROL_RESPONSE_BYTES).await {
+        let tok_body_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("企微推送已取消"),
+            res = read_bounded_text(tok_resp, MAX_CONTROL_RESPONSE_BYTES) => res,
+        };
+        let tok_body = match tok_body_res {
             Ok(text) => text,
             Err(e) => {
                 if let Some(m) = pending_metric.take() {
                     m.record(classify_reqwest_error(&e));
                 }
-                return Err(anyhow!("读取企微 access_token 响应失败: {}", e));
+                return Err(anyhow!(
+                    "读取企微 access_token 响应失败: {}",
+                    e.without_url()
+                ));
             }
         };
-        match parse_token_response(tok_status, &tok_body, attempt < max_attempts) {
+        match parse_token_response(tok_status, &tok_body, appsecret, attempt < max_attempts) {
             TokenParseResult::Success {
                 access_token,
                 expires_in_secs,

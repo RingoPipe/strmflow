@@ -90,7 +90,9 @@ pub(crate) fn strip_telegram_html(raw: &str) -> String {
                 continue;
             }
         }
-        let ch = rest.chars().next().expect("non-empty slice");
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }

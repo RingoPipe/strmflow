@@ -718,3 +718,30 @@ fn test_alert_rich_table_and_studio_validation_edge_cases() {
         }
     }
 }
+
+#[test]
+fn test_chunking_handles_zero_and_tiny_limits_and_long_markdown_v2_lines() {
+    // HTML chunker must terminate cleanly even with tiny or zero limits and multibyte UTF-8.
+    let tiny_html = split_telegram_html_chunks("<b>你好世界🎬</b>", 0, 0);
+    assert!(!tiny_html.is_empty());
+    assert!(tiny_html.join("").contains("你好"));
+
+    // Single long MarkdownV2 line exceeding limit must split on char boundaries without dangling `\`.
+    let long_escaped = r"\*你好\*".repeat(10);
+    let md_chunks = split_telegram_markdown_v2_chunks(&long_escaped, 7, 9);
+    assert!(md_chunks.len() >= 4);
+    for (idx, chunk) in md_chunks.iter().enumerate() {
+        let cap = if idx == 0 { 7 } else { 9 };
+        assert!(
+            chunk.chars().count() <= cap,
+            "chunk {idx} exceeded cap {cap}: {chunk}"
+        );
+        let trailing_bs = chunk.chars().rev().take_while(|&c| c == '\\').count();
+        assert_eq!(
+            trailing_bs % 2,
+            0,
+            "chunk {idx} severed an escape sequence: {chunk}"
+        );
+    }
+    assert_eq!(md_chunks.join(""), long_escaped);
+}

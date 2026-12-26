@@ -42,15 +42,19 @@ async fn fetch_subject_episodes(
                     .filter(|&n| n > 0);
                 if let Some(arr) = ep_val.get("data").and_then(|v| v.as_array()) {
                     for (idx, item) in arr.iter().enumerate() {
-                        let ep_num =
-                            item.get("ep")
-                                .and_then(|v| v.as_u64())
-                                .or_else(|| item.get("sort").and_then(|v| v.as_u64()))
-                                .unwrap_or((idx as u64) + 1) as u32;
+                        let ep_num = item
+                            .get("ep")
+                            .and_then(|v| v.as_u64())
+                            .or_else(|| item.get("sort").and_then(|v| v.as_u64()))
+                            .and_then(|n| u32::try_from(n).ok())
+                            .unwrap_or_else(|| {
+                                u32::try_from(idx).unwrap_or(u32::MAX).saturating_add(1)
+                            });
                         let sort = item
                             .get("sort")
                             .and_then(|v| v.as_u64())
-                            .unwrap_or(ep_num as u64) as u32;
+                            .and_then(|n| u32::try_from(n).ok())
+                            .unwrap_or(ep_num);
                         episodes.push(BangumiEpisodeInfo {
                             sort,
                             ep: ep_num,
@@ -129,21 +133,24 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
     let (episodes, ep_type0_total) = fetch_subject_episodes(http, api_base, subject_id).await;
 
     // Bangumi `eps` counts main episodes only, whereas `total_episodes` includes OP/ED/SP chapters.
+    let episodes_len_u32 = u32::try_from(episodes.len()).unwrap_or(u32::MAX);
     let total_episodes = subj
         .get("eps")
         .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
         .filter(|&n| n > 0)
-        .or_else(|| ep_type0_total.map(u64::from))
+        .or(ep_type0_total)
         .or_else(|| {
             if episodes.is_empty() {
                 subj.get("total_episodes")
                     .and_then(|v| v.as_u64())
+                    .and_then(|n| u32::try_from(n).ok())
                     .filter(|&n| n > 0)
             } else {
-                Some(episodes.len() as u64)
+                Some(episodes_len_u32)
             }
         })
-        .unwrap_or(episodes.len() as u64) as u32;
+        .unwrap_or(episodes_len_u32);
 
     let poster_url = subj
         .get("images")
@@ -176,7 +183,7 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
             .unwrap_or("")
             .to_string(),
         poster_url,
-        total_episodes: total_episodes.max(episodes.len() as u32),
+        total_episodes: total_episodes.max(episodes_len_u32),
         episodes,
     };
     write_cached_json(db, cache_key, &detail, BGM_SUBJECT_TTL_SECS).await;
