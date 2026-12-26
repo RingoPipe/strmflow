@@ -3,7 +3,7 @@ pub(in super::super) enum TemplateNode {
     Literal(String),
     Var(String),
     Conditional {
-        branches: Vec<Vec<TemplateNode>>,
+        branches: Vec<Vec<Self>>,
         has_else: bool,
     },
 }

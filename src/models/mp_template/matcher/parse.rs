@@ -6,7 +6,7 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct MpTemplateParseResult {
-    /// Source that produced the match: "movie_template" | "tv_template" | "regex_fallback"
+    /// Source that produced the match: `movie_template` | `tv_template` | `regex_fallback`
     pub matched_by: String,
     pub specs: ParsedMediaSpecs,
     pub title: String,
@@ -18,6 +18,7 @@ pub struct MpTemplateParseResult {
 
 /// Parses media specs using configured MoviePilot/NEO rename templates first, then falls back
 /// to the built-in general filename regex parser for any remaining empty fields.
+#[must_use]
 pub fn parse_media_specs_with_templates(
     path_or_name: &str,
     media_kind: &str,
@@ -57,7 +58,7 @@ pub fn parse_media_specs_with_templates(
         if let Some((mut specs, title, year, season_episode)) =
             try_apply_template(tpl, stem).or_else(|| try_anchor_guided_template(tpl, stem))
         {
-            specs.merge_fallback(fallback_specs.clone());
+            specs.merge_fallback(fallback_specs);
             let quality = specs.quality_label();
             let media_specs = specs.summary_line();
             return MpTemplateParseResult {

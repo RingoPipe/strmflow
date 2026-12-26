@@ -12,7 +12,7 @@ pub(in super::super) fn try_apply_template(
     let caps = re.captures(stem)?;
 
     let cap_str = |name: &str| -> String {
-        let prefix = format!("{}__", name);
+        let prefix = format!("{name}__");
         for group_name in re.capture_names().flatten() {
             let matches_key = group_name == name
                 || group_name.strip_prefix(&prefix).is_some_and(|suffix| {
@@ -62,7 +62,9 @@ pub(in super::super) fn try_apply_template(
     }
 
     let raw_custom = cap_str("customization");
-    let custom_specs = if !raw_custom.is_empty() {
+    let custom_specs = if raw_custom.is_empty() {
+        ParsedMediaSpecs::default()
+    } else {
         let parsed = parse_specs_from_text(&raw_custom, false);
         if specs.language.is_empty() {
             let lang = extract_language_from_text(&raw_custom);
@@ -72,8 +74,6 @@ pub(in super::super) fn try_apply_template(
         }
         specs.merge_fallback(parsed.clone());
         parsed
-    } else {
-        ParsedMediaSpecs::default()
     };
 
     let mut raw_group = cap_str("release_group");
@@ -82,7 +82,7 @@ pub(in super::super) fn try_apply_template(
         && custom_specs.is_empty()
         && extract_language_from_text(&raw_custom).is_empty()
     {
-        let joined = format!("{}-{}", raw_custom, raw_group);
+        let joined = format!("{raw_custom}-{raw_group}");
         if stem.ends_with(&joined)
             && !is_non_group_token(&raw_custom)
             && !is_non_group_token(&joined)
