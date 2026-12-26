@@ -203,4 +203,38 @@ describe('ImportBenchDbModal', () => {
       screen.queryByRole('dialog', { name: '导入外部 SQLite 目录树快照' })
     ).not.toBeInTheDocument();
   });
+
+  it('rejects null bytes in sqlite_path, trims submitted values, and falls back for non-finite counts', async () => {
+    const user = userEvent.setup();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const notify = vi.fn();
+
+    const calls = installFetchRouter({
+      'POST /api/drives/import-bench-db': () => ({
+        drives_imported: null,
+        nodes_imported: 'invalid',
+      }),
+    });
+
+    render(<Harness onRefreshAll={onRefreshAll} notify={notify} />);
+
+    const pathInput = screen.getByRole('textbox', { name: /SQLite 路径/ });
+    fireEvent.change(pathInput, { target: { value: '/tmp/bad\0.db' } });
+    await user.click(screen.getByRole('button', { name: '开始导入' }));
+
+    expect(calls).toHaveLength(0);
+    expect(screen.getByRole('alert')).toHaveTextContent('SQLite 文件路径包含非法字符');
+
+    fireEvent.change(pathInput, { target: { value: '  /data/trimmed.db  ' } });
+    await user.click(screen.getByRole('button', { name: '开始导入' }));
+
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0].body).toEqual({
+      sqlite_path: '/data/trimmed.db',
+      account_id: 'acc-1',
+    });
+    expect(notify).toHaveBeenCalledWith('success', '导入 0 个盘，0 节点');
+  });
 });

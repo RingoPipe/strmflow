@@ -44,14 +44,16 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
     if (inFlightActionsRef.current.has(actionKey)) return;
     inFlightActionsRef.current.add(actionKey);
 
+    const startedAt = Date.now();
     setPendingJobs((prev) => ({
       ...prev,
-      [drive.drive_id]: { label: '增量同步', startedAt: Date.now() },
+      [drive.drive_id]: { label: '增量同步', startedAt },
     }));
     scheduleJobPoll(150);
     try {
       const res = await drivesApi.runDriveIncremental(drive.drive_id, false);
-      notify('success', `增量完成，触发 ${res.length} 个任务`);
+      const taskCount = Array.isArray(res) ? res.length : 0;
+      notify('success', `增量完成，触发 ${taskCount} 个任务`);
       await onRefreshAll(['tasks', 'approvals']);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
@@ -59,6 +61,9 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
       inFlightActionsRef.current.delete(actionKey);
       if (isMountedRef.current) {
         setPendingJobs((prev) => {
+          if (prev[drive.drive_id]?.startedAt !== startedAt) {
+            return prev;
+          }
           const next = { ...prev };
           delete next[drive.drive_id];
           return next;
@@ -83,17 +88,23 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
       if (!confirmed || !isMountedRef.current) {
         return;
       }
+      const startedAt = Date.now();
       setPendingJobs((prev) => ({
         ...prev,
-        [drive.drive_id]: { label: '全量拉取目录树', startedAt: Date.now() },
+        [drive.drive_id]: { label: '全量拉取目录树', startedAt },
       }));
       try {
         const res = await drivesApi.pullTree(drive.drive_id);
-        notify('info', res.message);
-        scheduleJobPoll(150, 800);
+        notify('info', res?.message || '已触发全量拉取目录树');
+        if (isMountedRef.current) {
+          scheduleJobPoll(150, 800);
+        }
       } catch (e: unknown) {
         if (isMountedRef.current) {
           setPendingJobs((prev) => {
+            if (prev[drive.drive_id]?.startedAt !== startedAt) {
+              return prev;
+            }
             const next = { ...prev };
             delete next[drive.drive_id];
             return next;

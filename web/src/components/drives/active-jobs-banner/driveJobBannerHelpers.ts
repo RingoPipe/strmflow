@@ -37,13 +37,16 @@ export function countUniqueActiveDriveJobs(
 }
 
 export function getDriveJobProgressPercent(job: ActiveJob): number | null {
-  if (typeof job.total !== 'number' || job.total <= 0) {
+  if (typeof job.total !== 'number' || !Number.isFinite(job.total) || job.total <= 0) {
     return null;
   }
-  if (job.phase.includes('写入 SQLite')) {
+  const phase = typeof job.phase === 'string' ? job.phase : '';
+  if (phase.includes('写入 SQLite')) {
     return 99;
   }
-  return Math.min(98, Math.round((job.processed / job.total) * 100));
+  const processed =
+    typeof job.processed === 'number' && Number.isFinite(job.processed) ? job.processed : 0;
+  return Math.max(0, Math.min(98, Math.round((processed / job.total) * 100)));
 }
 
 export function getDriveJobStatusBadge(job: ActiveJob): DriveJobStatusBadge {
@@ -54,14 +57,19 @@ export function getDriveJobStatusBadge(job: ActiveJob): DriveJobStatusBadge {
 }
 
 export function formatDriveJobPhaseText(job: ActiveJob): string {
-  return job.state === 'paused' ? `已暂停 · ${job.phase}` : job.phase;
+  const phase = typeof job.phase === 'string' ? job.phase : '';
+  return job.state === 'paused' ? `已暂停 · ${phase}` : phase;
 }
 
 export function formatDriveJobProgressCount(job: ActiveJob): string | null {
-  if (typeof job.total !== 'number' || job.total <= 0) {
+  if (typeof job.total !== 'number' || !Number.isFinite(job.total) || job.total <= 0) {
     return null;
   }
-  return `${job.processed.toLocaleString()} / 预估 ${job.total.toLocaleString()}`;
+  const processed =
+    typeof job.processed === 'number' && Number.isFinite(job.processed)
+      ? Math.max(0, Math.floor(job.processed))
+      : 0;
+  return `${processed.toLocaleString()} / 预估 ${Math.floor(job.total).toLocaleString()}`;
 }
 
 export function getUnmatchedPendingJobs(

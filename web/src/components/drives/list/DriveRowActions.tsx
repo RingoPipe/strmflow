@@ -96,10 +96,12 @@ export function DriveRowActionButtons({
               {activeJob.state === 'paused' ? (
                 <>
                   <Play className="h-3 w-3 text-ink-success" aria-hidden="true" /> 继续
+                  <span className="sr-only"> {drive.drive_name}</span>
                 </>
               ) : (
                 <>
                   <Pause className="h-3 w-3 text-ink-warning" aria-hidden="true" /> 暂停
+                  <span className="sr-only"> {drive.drive_name}</span>
                 </>
               )}
             </button>
@@ -113,6 +115,7 @@ export function DriveRowActionButtons({
             >
               <Square className="h-3 w-3" aria-hidden="true" />
               {activeJob.state === 'cancelling' ? '停止中' : '停止'}
+              <span className="sr-only"> {drive.drive_name}</span>
             </button>
           )}
         </>

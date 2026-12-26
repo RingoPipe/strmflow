@@ -250,4 +250,49 @@ describe('useDriveJobs', () => {
     });
     expect(pauseSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('evicts pendingJobs entries with non-finite startedAt immediately without hanging timers', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useDriveJobs({ activeJobs: [] }), { wrapper });
+
+    act(() => {
+      result.current.setPendingJobs({
+        'drv-nan': { label: '异常时间', startedAt: Number.NaN },
+      });
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(10);
+    });
+    expect(result.current.pendingJobs['drv-nan']).toBeUndefined();
+  });
+
+  it('skips toast notifications and job polling when controlDriveJob settles after unmount', async () => {
+    let resolvePause!: (value: { ok: boolean }) => void;
+    vi.spyOn(authApi, 'pauseJob').mockImplementation(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolvePause = resolve;
+        })
+    );
+    const triggerJobPoll = vi.fn();
+    registerJobPollTrigger(triggerJobPoll);
+    const job = makeJob({ id: 'job-unmount', target_name: 'Unmount Drive' });
+
+    const { result, unmount } = renderHook(() => useDriveJobs({ activeJobs: [job] }), { wrapper });
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.controlDriveJob(job, 'pause');
+    });
+    unmount();
+
+    resolvePause({ ok: true });
+    await act(async () => {
+      await pending;
+    });
+
+    expect(getToasts()).toHaveLength(0);
+    expect(triggerJobPoll).not.toHaveBeenCalled();
+  });
 });

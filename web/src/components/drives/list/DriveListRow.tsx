@@ -3,6 +3,7 @@ import { isOpenListDrive } from '../../../types/drives';
 import { MetaTag, StatusDotLabel } from '../../ui/PrecisionPrimitives';
 import { tableTdCls } from '../../ui/styles';
 import { DriveAccountCell } from './DriveAccountCell';
+import { toSafeNonNegativeInt } from '../driveHelpers';
 import { formatCursorToken, getDriveTypeLabel, getWatchStatusLabel } from './driveListHelpers';
 import type { DriveRowActionHandlers, DriveRowViewModel } from './driveListTypes';
 import { DriveRowActionButtons, DriveRowActions } from './DriveRowActions';
@@ -65,7 +66,7 @@ export function DriveMobileCard({
           label={isOpenListDrive(drive) ? 'OpenList 轮询/手动' : getWatchStatusLabel(hasWatch)}
         />
         <span className="font-mono tabular-nums text-ink-primary">
-          {drive.total_nodes.toLocaleString()} 节点
+          {toSafeNonNegativeInt(drive.total_nodes).toLocaleString()} 节点
         </span>
         {!isOpenListDrive(drive) && (
           <span className="font-mono text-[11px] text-ink-muted">

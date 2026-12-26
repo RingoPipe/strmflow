@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { drivesApi } from '../../api/drives';
 import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { FieldInput, FieldSelect, FormRow } from '../ui/FormControls';
 import { Modal } from '../ui/Modal';
 import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
+import { toSafeNonNegativeInt } from './driveHelpers';
 import { createDefaultImportForm, type DriveTreeController } from './useDriveTree';
 import { getErrorMessage } from '../../utils/error';
 
@@ -21,6 +22,7 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
     closeImportBenchDbModal,
   } = ctrl;
 
+  const formId = useId();
   const formRef = useRef<HTMLFormElement | null>(null);
   const {
     errors: fieldErrors,
@@ -60,20 +62,28 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
     e?.preventDefault();
     if (importingRef.current) return;
     setSubmitError(null);
+    const trimmedPath = importForm.sqlite_path.trim();
+    const trimmedAccountId = importForm.account_id.trim();
     const valid = validate({
-      sqlite_path: !importForm.sqlite_path.trim() ? '请填写 SQLite 文件路径' : undefined,
-      account_id: !importForm.account_id.trim() ? '请选择绑定账号' : undefined,
+      sqlite_path: !trimmedPath
+        ? '请填写 SQLite 文件路径'
+        : trimmedPath.includes('\0')
+          ? 'SQLite 文件路径包含非法字符'
+          : undefined,
+      account_id: !trimmedAccountId ? '请选择绑定账号' : undefined,
     });
     if (!valid) return;
 
     importingRef.current = true;
     setImporting(true);
     try {
-      const res = await drivesApi.importBenchDb(importForm.sqlite_path, importForm.account_id);
+      const res = await drivesApi.importBenchDb(trimmedPath, trimmedAccountId);
       if (isMountedRef.current) {
         closeAndReset();
       }
-      notify('success', `导入 ${res.drives_imported} 个盘，${res.nodes_imported} 节点`);
+      const drivesImported = toSafeNonNegativeInt(res?.drives_imported);
+      const nodesImported = toSafeNonNegativeInt(res?.nodes_imported);
+      notify('success', `导入 ${drivesImported} 个盘，${nodesImported} 节点`);
       await onRefreshAll();
     } catch (err: unknown) {
       if (isMountedRef.current) {
@@ -107,9 +117,10 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
             取消
           </button>
           <button
-            type="button"
+            type="submit"
+            form={formId}
             disabled={importing}
-            onClick={() => void handleImport()}
+            aria-busy={importing || undefined}
             className={btnPrimaryCls}
           >
             {importing ? '导入中...' : '开始导入'}
@@ -117,7 +128,7 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
         </>
       )}
     >
-      <form ref={formRef} noValidate onSubmit={(e) => void handleImport(e)}>
+      <form id={formId} ref={formRef} noValidate onSubmit={(e) => void handleImport(e)}>
         <FormRow label="SQLite 路径" required error={fieldErrors.sqlite_path}>
           <FieldInput
             value={importForm.sqlite_path}

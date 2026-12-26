@@ -505,4 +505,28 @@ describe('OpenList drive UI support', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('连接被拒绝');
     testSpy.mockRestore();
   });
+
+  it('blocks malformed OpenList URLs before calling testSource and clamps out-of-range QPS values', () => {
+    const onChange = vi.fn();
+    const testSpy = vi.spyOn(drivesApi, 'testSource');
+
+    render(
+      <OpenListConfigFields
+        config={{ ...createDefaultOpenListConfig(), host: 'http://' }}
+        onChange={onChange}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /测试 OpenList 连接/ }));
+    expect(testSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('请输入有效的 OpenList 服务地址');
+
+    const qpsInput = screen.getByLabelText(/请求限速/, { selector: 'input' });
+    fireEvent.change(qpsInput, { target: { value: '0' } });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 0.1 }));
+
+    fireEvent.change(qpsInput, { target: { value: '99' } });
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 20 }));
+    testSpy.mockRestore();
+  });
 });

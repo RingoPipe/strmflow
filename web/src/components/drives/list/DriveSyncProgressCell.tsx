@@ -3,6 +3,7 @@ import type { ActiveJob } from '../../../types/common';
 import { ProgressBar } from '../../ui/ProgressBar';
 import { tableTdCls } from '../../ui/styles';
 import { DriveJobClock } from '../DriveJobClock';
+import { toSafeNonNegativeInt } from '../driveHelpers';
 import type { DriveJobProgress, PendingDriveJob } from './driveListTypes';
 
 export function DriveSyncProgressContent({
@@ -19,16 +20,18 @@ export function DriveSyncProgressContent({
   jobsFetchedAt: number;
 }) {
   if (activeJob) {
+    const safeProcessed = toSafeNonNegativeInt(activeJob.processed);
+    const safeTotal =
+      progress.hasTotal && typeof activeJob.total === 'number'
+        ? toSafeNonNegativeInt(activeJob.total)
+        : null;
     return (
       <div className="space-y-1 min-w-0">
         <div className="flex items-center justify-between gap-2">
-          <span className="font-mono font-semibold text-ink-success">
-            {activeJob.processed.toLocaleString()}
-            {progress.hasTotal && typeof activeJob.total === 'number' && (
-              <span className="font-normal text-ink-muted">
-                {' '}
-                / ~{activeJob.total.toLocaleString()}
-              </span>
+          <span className="font-mono tabular-nums font-semibold text-ink-success">
+            {safeProcessed.toLocaleString()}
+            {safeTotal !== null && (
+              <span className="font-normal text-ink-muted"> / ~{safeTotal.toLocaleString()}</span>
             )}
           </span>
           <DriveJobClock
@@ -71,7 +74,9 @@ export function DriveSyncProgressContent({
   }
 
   return (
-    <span className="font-mono font-semibold whitespace-nowrap">{totalNodes.toLocaleString()}</span>
+    <span className="font-mono tabular-nums font-semibold whitespace-nowrap">
+      {toSafeNonNegativeInt(totalNodes).toLocaleString()}
+    </span>
   );
 }
 

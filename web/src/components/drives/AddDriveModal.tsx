@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { drivesApi } from '../../api/drives';
 import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { getErrorMessage } from '../../utils/error';
@@ -11,6 +11,7 @@ import {
   type AddDriveDraft,
   type AddDriveField,
 } from './add-drive/addDriveForm';
+import { sanitizeOpenListConfig } from './driveHelpers';
 import { createDefaultNewDrive, type DriveTreeController } from './useDriveTree';
 
 export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
@@ -25,6 +26,7 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
     closeAddDriveModal,
   } = ctrl;
 
+  const formId = useId();
   const formRef = useRef<HTMLFormElement | null>(null);
   const {
     errors: fieldErrors,
@@ -88,7 +90,9 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
               remark: newDrive.remark.trim(),
               is_team_drive: false,
               provider_type: 'open_list' as const,
-              provider_config_json: JSON.stringify(newDrive.openlist_config),
+              provider_config_json: JSON.stringify(
+                sanitizeOpenListConfig(newDrive.openlist_config)
+              ),
             }
           : {
               drive_id: newDrive.drive_id.trim(),
@@ -136,9 +140,10 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
             取消
           </button>
           <button
-            type="button"
+            type="submit"
+            form={formId}
             disabled={submitting}
-            onClick={() => void handleSubmit()}
+            aria-busy={submitting || undefined}
             className={btnPrimaryCls}
           >
             {submitting ? '提交中...' : '确定'}
@@ -146,7 +151,7 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
         </>
       )}
     >
-      <form ref={formRef} noValidate onSubmit={(e) => void handleSubmit(e)}>
+      <form id={formId} ref={formRef} noValidate onSubmit={(e) => void handleSubmit(e)}>
         <AddDriveFormFields
           accounts={accounts}
           newDrive={newDrive}
@@ -155,6 +160,7 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
           onValidatedFieldChange={handleValidatedFieldChange}
           onClearErrors={handleClearErrors}
         />
+        <button type="submit" tabIndex={-1} aria-hidden="true" className="hidden" />
       </form>
     </Modal>
   );

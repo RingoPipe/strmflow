@@ -73,6 +73,7 @@ export function DriveDedupeModalFooter({
         <button
           type="button"
           disabled={runningDedupe}
+          aria-busy={runningDedupe || undefined}
           onClick={onRunDryRun}
           className={btnSecondaryCls}
         >
@@ -88,6 +89,7 @@ export function DriveDedupeModalFooter({
             !dedupeReport ||
             !dedupeReport.dry_run
           }
+          aria-busy={runningDedupe || undefined}
           title={
             activeDedupeJob
               ? '当前网盘已有正在运行的一键整合任务，请在顶部进度条查看或停止'

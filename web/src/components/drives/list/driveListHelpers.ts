@@ -36,13 +36,18 @@ export function formatCursorToken(startPageToken: string): string {
 
 export function computeDriveJobProgress(activeJob?: ActiveJob): DriveJobProgress {
   const total = activeJob?.total;
-  const hasTotal = typeof total === 'number' && total > 0;
+  const hasTotal = typeof total === 'number' && Number.isFinite(total) && total > 0;
   if (!activeJob || !hasTotal) {
     return { hasTotal, percent: null };
   }
-  const percent = activeJob.phase.includes('写入 SQLite')
+  const phase = typeof activeJob.phase === 'string' ? activeJob.phase : '';
+  const processed =
+    typeof activeJob.processed === 'number' && Number.isFinite(activeJob.processed)
+      ? activeJob.processed
+      : 0;
+  const percent = phase.includes('写入 SQLite')
     ? 99
-    : Math.min(98, Math.round((activeJob.processed / total) * 100));
+    : Math.max(0, Math.min(98, Math.round((processed / total) * 100)));
   return { hasTotal, percent };
 }
 

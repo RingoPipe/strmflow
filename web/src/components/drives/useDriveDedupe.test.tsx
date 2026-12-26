@@ -548,4 +548,103 @@ describe('useDriveDedupe', () => {
     expect(result.current.dupSummary).toEqual(fresh);
     expect(result.current.loadingDup).toBe(false);
   });
+
+  it('ignores whitespace-only drive IDs and clears stale dupSummary when switching drives', async () => {
+    const inspectSpy = vi
+      .spyOn(drivesApi, 'inspectDuplicates')
+      .mockResolvedValueOnce(makeSummary({ total_duplicate_groups: 4 }))
+      .mockRejectedValueOnce(new Error('新网盘不可用'));
+
+    const { result } = renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs: [],
+          onSwitchToDuplicatesTab: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await act(async () => {
+      await result.current.loadDuplicates('   ');
+    });
+    expect(inspectSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.loadDuplicates('drv-1');
+    });
+    expect(result.current.dupSummary?.total_duplicate_groups).toBe(4);
+
+    await act(async () => {
+      await result.current.loadDuplicates('drv-2');
+    });
+    expect(result.current.dupDriveId).toBe('drv-2');
+    expect(result.current.dupSummary).toBeNull();
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '新网盘不可用' })
+    );
+  });
+
+  it('normalizes malformed inspectDuplicates and runDriveDedupe payloads safely', async () => {
+    vi.spyOn(drivesApi, 'inspectDuplicates').mockResolvedValueOnce({
+      groups: null as unknown as DriveDuplicatesSummary['groups'],
+      total_duplicate_groups: Number.NaN,
+      duplicate_dir_groups: -3,
+      duplicate_file_identical_groups: undefined as unknown as number,
+      duplicate_file_mismatch_groups: 2,
+      duplicate_file_zero_groups: 0,
+      standalone_zero_byte_files: Number.POSITIVE_INFINITY,
+      empty_dirs: -1,
+      account_read_only: true,
+    });
+    vi.spyOn(drivesApi, 'runDriveDedupe').mockResolvedValueOnce({
+      drive_id: 'drv-1',
+      drive_name: 'Broken Payload Drive',
+      dry_run: true,
+      duration_ms: Number.NaN,
+      dirs_merged: -2,
+      children_moved: 1,
+      duplicate_dirs_trashed: 0,
+      identical_files_trashed: 0,
+      mismatch_files_trashed: 0,
+      mismatch_files_renamed: 0,
+      mismatch_groups_skipped: 0,
+      zero_byte_files_trashed: 0,
+      empty_dirs_trashed: 0,
+      remaining_duplicate_groups: Number.NaN,
+      actions: null as unknown as DriveDedupeReport['actions'],
+      errors: undefined as unknown as DriveDedupeReport['errors'],
+    });
+
+    const { result } = renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs: [],
+          onSwitchToDuplicatesTab: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await act(async () => {
+      await result.current.loadDuplicates('drv-1');
+    });
+
+    expect(result.current.duplicates).toEqual([]);
+    expect(result.current.dupSummary?.total_duplicate_groups).toBe(0);
+    expect(result.current.dupSummary?.duplicate_dir_groups).toBe(0);
+    expect(result.current.dupSummary?.duplicate_file_mismatch_groups).toBe(2);
+    expect(result.current.dupSummary?.standalone_zero_byte_files).toBe(0);
+    expect(result.current.dupSummary?.empty_dirs).toBe(0);
+
+    await act(async () => {
+      await result.current.runDedupeAction(true);
+    });
+
+    expect(result.current.dedupeReport?.actions).toEqual([]);
+    expect(result.current.dedupeReport?.errors).toEqual([]);
+    expect(result.current.dedupeReport?.duration_ms).toBe(0);
+    expect(result.current.dedupeReport?.dirs_merged).toBe(0);
+    expect(result.current.dedupeReport?.remaining_duplicate_groups).toBe(0);
+  });
 });

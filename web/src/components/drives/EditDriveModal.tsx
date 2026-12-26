@@ -103,6 +103,9 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
 
   const runCalibrationPull = async (mode: 'continue' | 'recalibrate') => {
     if (!liveEditDrive || savingRef.current) return;
+    if (!validate(validateEditDriveDraft(editDrive))) {
+      return;
+    }
     savingRef.current = true;
     setSavingEdit(true);
     try {
@@ -118,9 +121,11 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
       if (isMountedRef.current) {
         setEditDrive(null);
       }
-      notify('info', res.message);
+      notify('info', res?.message || '已启动校准拉取');
       await onRefreshAll();
-      scheduleJobPoll(200);
+      if (isMountedRef.current) {
+        scheduleJobPoll(200);
+      }
     } catch (err: unknown) {
       notify('error', getErrorMessage(err));
     } finally {
@@ -158,6 +163,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
             type="submit"
             form={formId}
             disabled={savingEdit || !canSave}
+            aria-busy={savingEdit || undefined}
             className={btnPrimaryCls}
           >
             {savingEdit ? '保存中...' : '保存修改'}

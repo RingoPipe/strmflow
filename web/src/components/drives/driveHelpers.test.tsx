@@ -1,13 +1,19 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../types/common';
+import { createDefaultOpenListConfig } from '../../types/drives';
 import { DriveJobClock } from './DriveJobClock';
 import {
+  buildChildCloudPath,
+  clampOpenListQps,
   DEFAULT_DEDUPE_OPTS,
   formatBytes,
   formatElapsed,
   formatEpoch,
   jobElapsedSec,
+  sanitizeOpenListConfig,
+  toSafeNonNegativeInt,
+  validateOpenListHost,
 } from './driveHelpers';
 
 function makeJob(overrides: Partial<ActiveJob> = {}): ActiveJob {
@@ -138,5 +144,52 @@ describe('driveHelpers', () => {
       />
     );
     expect(screen.queryByText(/\/秒/)).not.toBeInTheDocument();
+  });
+
+  it('guards formatBytes against negative or non-finite numbers and normalizes counts and OpenList config', () => {
+    expect(formatBytes(-100)).toBe('0 B');
+    expect(formatBytes(Number.NaN)).toBe('0 B');
+    expect(formatBytes(Number.POSITIVE_INFINITY)).toBe('0 B');
+
+    expect(toSafeNonNegativeInt(12.9)).toBe(12);
+    expect(toSafeNonNegativeInt(-5)).toBe(0);
+    expect(toSafeNonNegativeInt(Number.NaN, 7)).toBe(7);
+
+    expect(clampOpenListQps(0)).toBe(0.1);
+    expect(clampOpenListQps(50)).toBe(20);
+    expect(clampOpenListQps(Number.NaN)).toBe(1);
+    expect(clampOpenListQps(3.5)).toBe(3.5);
+
+    expect(validateOpenListHost('')).toBe('请填写 OpenList 服务地址');
+    expect(validateOpenListHost('ftp://example.com')).toContain('http://');
+    expect(validateOpenListHost('http://')).toContain('http://');
+    expect(validateOpenListHost('https://alist.example.com:5244/')).toBeUndefined();
+
+    const baseConfig = createDefaultOpenListConfig();
+    expect(
+      sanitizeOpenListConfig({
+        ...baseConfig,
+        host: '  https://alist.example.com  ',
+        token: '  tok  ',
+        root_path: '  ',
+        password: 'pw',
+        qps_limit: 99,
+        prune_unchanged_dirs: true,
+        force_refresh: false,
+      })
+    ).toEqual({
+      ...baseConfig,
+      host: 'https://alist.example.com',
+      token: '  tok  ',
+      root_path: '/',
+      password: 'pw',
+      qps_limit: 20,
+      prune_unchanged_dirs: true,
+      force_refresh: false,
+    });
+
+    expect(buildChildCloudPath('/', 'Movies')).toBe('/Movies');
+    expect(buildChildCloudPath('/Media/', '/Movies')).toBe('/Media/Movies');
+    expect(buildChildCloudPath('/Media', '4K')).toBe('/Media/4K');
   });
 });

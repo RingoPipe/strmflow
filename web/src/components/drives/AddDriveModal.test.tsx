@@ -314,4 +314,36 @@ describe('AddDriveModal', () => {
       'true'
     );
   });
+
+  it('rejects Drive IDs containing internal spaces or slashes and supports Enter-key submission', async () => {
+    const user = userEvent.setup();
+    const saveSpy = vi.spyOn(drivesApi, 'saveDrive').mockResolvedValue(makeDrive());
+
+    render(<AddDriveHarness />);
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    const driveIdInput = within(dialog).getByRole('textbox', { name: /Drive ID/ });
+    const nameInput = within(dialog).getByRole('textbox', { name: /显示名称/ });
+
+    await user.type(driveIdInput, '0A bad/id');
+    await user.type(nameInput, 'Bad Drive{Enter}');
+
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(within(dialog).getByText('Drive ID 不能包含空格或斜杠')).toBeInTheDocument();
+    expect(driveIdInput).toHaveAttribute('aria-invalid', 'true');
+
+    await user.clear(driveIdInput);
+    await user.type(driveIdInput, '0AValidDrive');
+    await user.click(nameInput);
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          drive_id: '0AValidDrive',
+          drive_name: 'Bad Drive',
+        })
+      );
+    });
+  });
 });

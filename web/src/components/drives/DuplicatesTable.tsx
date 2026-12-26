@@ -56,7 +56,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="sf-tbody">
           {loading ? (
             <SkeletonTableRows cols={5} rows={5} label="检测中..." />
           ) : pageItems.length === 0 ? (

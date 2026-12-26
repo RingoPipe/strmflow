@@ -5,6 +5,13 @@ import type { OpenListSourceConfig, SourceTestResult } from '../../types/drives'
 import { getErrorMessage } from '../../utils/error';
 import { FieldInput, FormRow, Switch } from '../ui/FormControls';
 import { btnSecondaryCls, inputCls } from '../ui/styles';
+import {
+  clampOpenListQps,
+  OPENLIST_QPS_MAX,
+  OPENLIST_QPS_MIN,
+  toSafeNonNegativeInt,
+  validateOpenListHost,
+} from './driveHelpers';
 
 interface OpenListConfigFieldsProps {
   config: OpenListSourceConfig;
@@ -46,6 +53,11 @@ export function OpenListConfigFields({
 
   const handleTestConnection = async () => {
     if (testingRef.current || !config.host.trim()) return;
+    const hostValidationError = validateOpenListHost(config.host);
+    if (hostValidationError) {
+      setTestResult({ ok: false, text: hostValidationError });
+      return;
+    }
     testingRef.current = true;
     const seq = ++testSeqRef.current;
     setTesting(true);
@@ -57,9 +69,10 @@ export function OpenListConfigFields({
         drive_id: driveIdForTest,
       });
       if (!isMountedRef.current || testSeqRef.current !== seq) return;
+      const sampleCount = toSafeNonNegativeInt(res?.sample_entries);
       setTestResult({
         ok: true,
-        text: `${res.message}（版本 ${res.version || '未知'}，抽样 ${res.sample_entries} 项）`,
+        text: `${res?.message || '连接成功'}（版本 ${res?.version || '未知'}，抽样 ${sampleCount} 项）`,
       });
     } catch (err: unknown) {
       if (!isMountedRef.current || testSeqRef.current !== seq) return;
@@ -130,13 +143,13 @@ export function OpenListConfigFields({
       <FormRow label="请求限速 (QPS)" tip="建议 1 ~ 5（上限 20），避免触发上游网盘风控">
         <FieldInput
           type="number"
-          min={0.1}
-          max={20}
+          min={OPENLIST_QPS_MIN}
+          max={OPENLIST_QPS_MAX}
           step={0.5}
           value={config.qps_limit}
           onChange={(e) => {
             const val = Number.parseFloat(e.target.value);
-            patch({ qps_limit: Number.isFinite(val) ? val : 1 });
+            patch({ qps_limit: clampOpenListQps(val, 1) });
           }}
           className={`${inputCls} font-mono text-xs`}
         />

@@ -1,5 +1,10 @@
 import type { GoogleAccount } from '../../../types/accounts';
 import { areOpenListConfigsEqual, parseOpenListConfig } from '../../../types/drives';
+import {
+  sanitizeOpenListConfig,
+  toSafeNonNegativeInt,
+  validateOpenListHost,
+} from '../driveHelpers';
 import type { DriveTreeController } from '../useDriveTree';
 
 export type EditDriveDraft = NonNullable<DriveTreeController['editDrive']>;
@@ -53,12 +58,9 @@ export function reconcileEditDriveFieldErrors(
   }
   if (next.provider_type === 'open_list') {
     if (next.openlist_config.host !== prev.openlist_config.host) {
-      const host = next.openlist_config.host.trim();
-      if (!host) {
-        updated.openlist_host = '请填写 OpenList 服务地址';
-        changed = true;
-      } else if (!/^https?:\/\//i.test(host)) {
-        updated.openlist_host = '服务地址需以 http:// 或 https:// 开头';
+      const hostErr = validateOpenListHost(next.openlist_config.host);
+      if (hostErr) {
+        updated.openlist_host = hostErr;
         changed = true;
       } else if (updated.openlist_host) {
         delete updated.openlist_host;
@@ -82,11 +84,9 @@ export function reconcileEditDriveFieldErrors(
 export function validateEditDriveDraft(draft: EditDriveDraft): EditDriveFieldErrors {
   const errors: EditDriveFieldErrors = {};
   if (draft.provider_type === 'open_list') {
-    const host = draft.openlist_config.host.trim();
-    if (!host) {
-      errors.openlist_host = '请填写 OpenList 服务地址';
-    } else if (!/^https?:\/\//i.test(host)) {
-      errors.openlist_host = '服务地址需以 http:// 或 https:// 开头';
+    const hostErr = validateOpenListHost(draft.openlist_config.host);
+    if (hostErr) {
+      errors.openlist_host = hostErr;
     }
   } else if (!draft.account_id) {
     errors.account_id = '请选择所属授权账号';
@@ -122,15 +122,19 @@ export function buildUpdateDrivePayload(
       drive_name: draft.drive_name.trim(),
       remark: draft.remark.trim(),
       provider_type: 'open_list' as const,
-      provider_config_json: JSON.stringify(draft.openlist_config),
+      provider_config_json: JSON.stringify(sanitizeOpenListConfig(draft.openlist_config)),
     };
   }
   const pullConcurrencyMode = overrides?.pull_concurrency_mode ?? draft.pull_concurrency_mode;
+  const safeDraftConcurrency = toSafeNonNegativeInt(draft.pull_concurrency);
   const defaultPullConcurrency =
     draft.pull_concurrency_mode === 'manual'
-      ? Math.max(1, draft.pull_concurrency || 1)
-      : draft.pull_concurrency;
-  const pullConcurrency = overrides?.pull_concurrency ?? defaultPullConcurrency;
+      ? Math.max(1, safeDraftConcurrency || 1)
+      : safeDraftConcurrency;
+  const pullConcurrency =
+    overrides?.pull_concurrency !== undefined
+      ? toSafeNonNegativeInt(overrides.pull_concurrency)
+      : defaultPullConcurrency;
 
   return {
     account_id: draft.account_id,
@@ -138,7 +142,7 @@ export function buildUpdateDrivePayload(
     pool_id: draft.pool_id,
     pull_concurrency_mode: pullConcurrencyMode,
     pull_concurrency: pullConcurrency,
-    pull_stream_cap: draft.pull_stream_cap || 0,
+    pull_stream_cap: toSafeNonNegativeInt(draft.pull_stream_cap),
     drive_name: draft.drive_name.trim(),
     remark: draft.remark.trim(),
   };

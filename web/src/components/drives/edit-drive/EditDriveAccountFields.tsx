@@ -45,6 +45,7 @@ export function EditDriveAccountFields({
           onChange={(e) => onChange({ ...editDrive, account_id: e.target.value })}
           className={selectCls}
         >
+          {(accounts.length === 0 || !editDrive.account_id) && <option value="">请选择</option>}
           {accounts.map((account) => (
             <option key={account.id} value={account.id}>
               {formatAccountOptionLabel(account)}

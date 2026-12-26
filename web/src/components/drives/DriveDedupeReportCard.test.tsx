@@ -101,4 +101,20 @@ describe('DriveDedupeReportCard', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('renders safely when report arrays are missing or counters are non-finite', () => {
+    const malformed = makeReport({
+      duration_ms: Number.NaN,
+      dirs_merged: -1,
+      children_moved: Number.POSITIVE_INFINITY,
+      remaining_duplicate_groups: Number.NaN,
+      actions: null as unknown as DriveDedupeReport['actions'],
+      errors: undefined as unknown as DriveDedupeReport['errors'],
+    });
+
+    render(<DriveDedupeReportCard report={malformed} />);
+
+    expect(screen.getByText('耗时 0ms · 剩余重名组 0')).toBeInTheDocument();
+    expect(screen.getByText('当前范围和选项下无需执行任何整合操作')).toBeInTheDocument();
+  });
 });

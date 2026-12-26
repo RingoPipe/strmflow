@@ -61,7 +61,8 @@ export function resolveDedupeWriteAccess({
     let writableReady = 0;
     let contentMgrs = 0;
     let viewers = 0;
-    for (const aid of pool.account_ids) {
+    const accountIds = Array.isArray(pool.account_ids) ? pool.account_ids : [];
+    for (const aid of accountIds) {
       const acc = accountsById.get(aid);
       const r = roleByAccountId.get(aid);
       if (isAccWritable(acc, r)) writableReady++;
@@ -72,7 +73,7 @@ export function resolveDedupeWriteAccess({
       writableReady,
       contentMgrs,
       viewers,
-      total: pool.account_ids.length,
+      total: accountIds.length,
     };
     poolSummaryCache.set(pool.id, summary);
     return summary;

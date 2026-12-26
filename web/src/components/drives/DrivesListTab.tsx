@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { MetricStrip, MetricStripCell, StatusDotLabel } from '../ui/PrecisionPrimitives';
 import { RingGauge } from '../ui/RingGauge';
 import { DriveActiveJobsBanner } from './DriveActiveJobsBanner';
+import { toSafeNonNegativeInt } from './driveHelpers';
 import { DrivesListTable } from './list/DrivesListTable';
 import { useDriveRowActions } from './list/useDriveRowActions';
 import type { DriveTreeController } from './useDriveTree';
@@ -20,7 +21,7 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
   } = ctrl;
 
   const stats = useMemo(() => {
-    const totalNodes = drives.reduce((sum, d) => sum + (d.total_nodes || 0), 0);
+    const totalNodes = drives.reduce((sum, d) => sum + toSafeNonNegativeInt(d.total_nodes), 0);
     const activeWatches = drives.filter((d) => Boolean(d.watch_channel_id)).length;
     const teamDrives = drives.filter((d) => d.is_team_drive).length;
     const pooledDrives = drives.filter((d) => Boolean(d.pool_id)).length;
