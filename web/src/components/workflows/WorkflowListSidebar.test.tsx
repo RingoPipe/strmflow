@@ -63,7 +63,9 @@ describe('WorkflowListSidebar', () => {
     await user.click(screen.getByRole('button', { name: '新建空白工作流' }));
     expect(onCreateWorkflow).toHaveBeenCalledWith();
 
-    await user.click(screen.getByRole('button', { name: /模板/ }));
+    const templateBtn = screen.getByRole('button', { name: /模板/ });
+    expect(templateBtn).toHaveAttribute('aria-expanded', 'false');
+    await user.click(templateBtn);
     expect(onToggleTemplates).toHaveBeenCalledTimes(1);
 
     const results = await axe.run(container, {

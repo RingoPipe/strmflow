@@ -117,6 +117,17 @@ describe('CanvasEdgesLayer', () => {
     fireEvent.focus(outEdge);
     expect(onFocusEdge).toHaveBeenCalledWith('e-out');
 
+    fireEvent.blur(outEdge);
+    expect(onFocusEdge).toHaveBeenLastCalledWith(null);
+
+    const outHitPath = outEdge.querySelector('path[stroke="transparent"]');
+    expect(outHitPath).toBeInTheDocument();
+    if (outHitPath) {
+      fireEvent.click(outHitPath);
+    }
+    expect(onSelectNode).toHaveBeenCalledWith(null);
+    expect(onSelectEdge).toHaveBeenCalledWith('e-out');
+
     fireEvent.keyDown(outEdge, { key: 'Enter' });
     expect(onSelectNode).toHaveBeenCalledWith(null);
     expect(onSelectEdge).toHaveBeenCalledWith('e-out');

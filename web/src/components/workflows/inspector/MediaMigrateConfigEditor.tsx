@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { mediaCatalogApi } from '../../../api/mediaCatalog';
 import type { MediaMigrationRule } from '../../../types/mediaCatalog';
 import type { WorkflowNode } from '../../../types/workflows';
@@ -15,6 +15,7 @@ export function MediaMigrateConfigEditor({
   onUpdateConfig,
 }: MediaMigrateConfigEditorProps) {
   const [rules, setRules] = useState<MediaMigrationRule[]>([]);
+  const dryRunLabelId = useId();
 
   useEffect(() => {
     let active = true;
@@ -55,8 +56,14 @@ export function MediaMigrateConfigEditor({
       </FormField>
 
       <div className="flex items-center justify-between gap-2 pt-1">
-        <span className="text-[11px] text-ink-secondary">仅模拟演练（Dry Run）</span>
-        <Switch checked={dryRun} onChange={(v) => onUpdateConfig({ dry_run: v })} />
+        <span id={dryRunLabelId} className="text-[11px] text-ink-secondary">
+          仅模拟演练（Dry Run）
+        </span>
+        <Switch
+          checked={dryRun}
+          ariaLabelledBy={dryRunLabelId}
+          onChange={(v) => onUpdateConfig({ dry_run: v })}
+        />
       </div>
     </div>
   );

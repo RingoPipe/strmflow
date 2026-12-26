@@ -111,7 +111,10 @@ export function WorkflowInspector() {
                 <FieldSelect
                   value={selectedNode.on_error || 'stop'}
                   onChange={(e) =>
-                    onUpdateSelectedNode({ on_error: e.target.value as 'stop' | 'continue' }, true)
+                    onUpdateSelectedNode(
+                      { on_error: e.target.value === 'continue' ? 'continue' : 'stop' },
+                      true
+                    )
                   }
                   className={selectCls}
                 >

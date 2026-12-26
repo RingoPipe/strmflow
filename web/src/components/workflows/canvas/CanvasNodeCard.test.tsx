@@ -218,6 +218,14 @@ describe('CanvasNodeCard', () => {
     fireEvent.pointerUp(inputPort);
     expect(props.onCompleteConnection).toHaveBeenCalledTimes(2);
     expect(props.onClearWiring).toHaveBeenCalledTimes(1);
+
+    // Dragged wire pointerUp on the card container also completes connection on non-trigger targets
+    const group = screen.getByRole('group', {
+      name: '节点：同步电影，执行同步任务，坐标 (200, 120)',
+    });
+    fireEvent.pointerUp(group);
+    expect(props.onCompleteConnection).toHaveBeenCalledTimes(3);
+    expect(props.onClearWiring).toHaveBeenCalledTimes(2);
   });
 
   it('throws when useWorkflowCanvasContext is called outside WorkflowCanvasProvider', () => {

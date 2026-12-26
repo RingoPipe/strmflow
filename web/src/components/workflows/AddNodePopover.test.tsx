@@ -189,5 +189,11 @@ describe('AddNodePopover', () => {
     const outsideBtn = screen.getByRole('button', { name: 'Outside Button' });
     fireEvent.pointerDown(outsideBtn);
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+
+    // Outside focusin also closes menu
+    await user.click(trigger);
+    expect(screen.getByRole('menu', { name: '添加节点菜单' })).toBeInTheDocument();
+    fireEvent.focusIn(outsideBtn);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
 });

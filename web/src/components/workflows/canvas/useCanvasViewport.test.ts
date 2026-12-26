@@ -209,6 +209,26 @@ describe('useCanvasViewport', () => {
     expect(metaEvent.defaultPrevented).toBe(true);
     expect(viewport.zoom).toBe(0.99);
 
+    // Wheel zoom at MAX_ZOOM ceiling keeps zoom clamped and leaves pan unchanged
+    act(() => {
+      viewport.zoomBy(10);
+    });
+    expect(viewport.zoom).toBe(1.6);
+    const panAtMaxZoom = { ...viewport.pan };
+    const clampedWheelEvent = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -120,
+      clientX: 200,
+      clientY: 200,
+    });
+    act(() => {
+      host.dispatchEvent(clampedWheelEvent);
+    });
+    expect(viewport.zoom).toBe(1.6);
+    expect(viewport.pan).toEqual(panAtMaxZoom);
+
     unmount();
   });
 

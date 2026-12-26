@@ -70,13 +70,21 @@ describe('CanvasControls', () => {
     // Directional pan buttons: 40px default, 120px with shiftKey
     fireEvent.click(screen.getByRole('button', { name: '向上平移画布' }));
     expect(onPanBy).toHaveBeenLastCalledWith(0, 40, '向上平移画布');
+    fireEvent.click(screen.getByRole('button', { name: '向上平移画布' }), { shiftKey: true });
+    expect(onPanBy).toHaveBeenLastCalledWith(0, 120, '向上平移画布');
 
+    fireEvent.click(screen.getByRole('button', { name: '向下平移画布' }));
+    expect(onPanBy).toHaveBeenLastCalledWith(0, -40, '向下平移画布');
     fireEvent.click(screen.getByRole('button', { name: '向下平移画布' }), { shiftKey: true });
     expect(onPanBy).toHaveBeenLastCalledWith(0, -120, '向下平移画布');
 
     fireEvent.click(screen.getByRole('button', { name: '向左平移画布' }));
     expect(onPanBy).toHaveBeenLastCalledWith(40, 0, '向左平移画布');
+    fireEvent.click(screen.getByRole('button', { name: '向左平移画布' }), { shiftKey: true });
+    expect(onPanBy).toHaveBeenLastCalledWith(120, 0, '向左平移画布');
 
+    fireEvent.click(screen.getByRole('button', { name: '向右平移画布' }));
+    expect(onPanBy).toHaveBeenLastCalledWith(-40, 0, '向右平移画布');
     fireEvent.click(screen.getByRole('button', { name: '向右平移画布' }), { shiftKey: true });
     expect(onPanBy).toHaveBeenLastCalledWith(-120, 0, '向右平移画布');
 

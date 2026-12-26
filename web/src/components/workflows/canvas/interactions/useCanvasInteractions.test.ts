@@ -226,6 +226,14 @@ describe('useCanvasDeletionHandlers', () => {
       expect(announce).toHaveBeenLastCalledWith('已删除连线');
       rafCallbacks.shift()?.(0);
       expect(containerFocus).toHaveBeenCalledTimes(1);
+
+      // Deleting a node whose neighbor has no DOM ref falls back to container focus
+      act(() => {
+        result.current.handleDeleteNode('n2');
+      });
+      expect(onDeleteNode).toHaveBeenCalledWith('n2');
+      rafCallbacks.shift()?.(0);
+      expect(containerFocus).toHaveBeenCalledTimes(2);
     } finally {
       rafSpy.mockRestore();
     }

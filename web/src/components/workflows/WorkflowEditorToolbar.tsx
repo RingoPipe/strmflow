@@ -58,7 +58,7 @@ export function WorkflowEditorToolbar() {
           aria-label="工作流名称"
           value={draft.name}
           onChange={(e) => onNameChange(e.target.value)}
-          className="h-11 lg:h-8 flex-1 min-w-[120px] sm:flex-initial sm:w-56 rounded-md border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-base lg:text-xs font-semibold text-ink-primary focus:border-ink-success focus:outline-none transition-colors"
+          className="h-11 lg:h-8 flex-1 min-w-[120px] sm:flex-initial sm:w-56 rounded-md border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-base lg:text-xs font-semibold text-ink-primary focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-colors"
         />
         <Switch
           checked={draft.enabled}
