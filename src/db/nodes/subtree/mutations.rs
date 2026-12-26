@@ -54,13 +54,13 @@ impl BlockingWriteDb {
                     pid,
                     n.name,
                     n.mime_type,
-                    if n.is_dir { 1i64 } else { 0i64 },
+                    i64::from(n.is_dir),
                     n.size,
                     n.md5_checksum,
                     n.modified_time,
                     n.shortcut_target_id,
                     n.shortcut_target_mime,
-                    if n.trashed { 1i64 } else { 0i64 },
+                    i64::from(n.trashed),
                 ])?;
             }
         }

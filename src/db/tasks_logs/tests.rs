@@ -831,3 +831,436 @@ fn test_save_or_merge_emby_pending_approval_reconciles_source_and_baseline() {
         .expect("partial breaker_meta row must deserialize");
     assert_eq!(loaded.breaker_meta.unwrap().rule, "");
 }
+
+#[test]
+fn test_cross_drive_move_stash_lifecycle_expiry_claim_and_prune() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("move_stash.db")).unwrap();
+    let bdb = db.blocking();
+
+    let make_stash =
+        |id: &str, file_id: &str, created_at: i64, expires_at: i64| CrossDriveMoveStashRecord {
+            id: id.into(),
+            src_drive_id: "drv-src".into(),
+            src_task_id: "task-src".into(),
+            file_id: file_id.into(),
+            is_dir: false,
+            item_name: format!("{}.mkv", id),
+            src_rel_path: format!("Shows/{}.mkv", id),
+            src_local_path: format!("/local/{}.mkv", id),
+            stash_dir_path: format!("/stash/{}", id),
+            fingerprint_json: "{}".into(),
+            meta_count: 2,
+            created_at,
+            expires_at,
+            claimed_by_drive_id: String::new(),
+            claimed_at: None,
+        };
+
+    // Blank/whitespace file_id must short-circuit to None / false.
+    assert!(bdb
+        .find_unclaimed_move_stash_by_file_id("   ", 1000)
+        .unwrap()
+        .is_none());
+    assert!(!bdb
+        .has_claimed_move_receipt("drv-src", "task-src", "  ", 0)
+        .unwrap());
+
+    bdb.insert_cross_drive_move_stash(&make_stash("st-expired", "f-1", 100, 1000))
+        .unwrap();
+    bdb.insert_cross_drive_move_stash(&make_stash("st-active", "f-2", 200, 1001))
+        .unwrap();
+    bdb.insert_cross_drive_move_stash(&make_stash("st-old-claim", "f-3", 150, 2000))
+        .unwrap();
+
+    // At now_ts = 1000: expires_at == 1000 is expired, expires_at == 1001 is active.
+    assert!(bdb
+        .find_unclaimed_move_stash_by_file_id("f-1", 1000)
+        .unwrap()
+        .is_none());
+    let found = bdb
+        .find_unclaimed_move_stash_by_file_id("f-2", 1000)
+        .unwrap()
+        .expect("active stash must be found");
+    assert_eq!(found.id, "st-active");
+    assert_eq!(found.meta_count, 2);
+
+    let active_list = bdb.list_unclaimed_move_stashes(1000).unwrap();
+    assert_eq!(active_list.len(), 2);
+    assert_eq!(active_list[0].id, "st-active");
+
+    let expired_list = bdb.list_expired_unclaimed_move_stashes(1000).unwrap();
+    assert_eq!(expired_list.len(), 1);
+    assert_eq!(expired_list[0].id, "st-expired");
+
+    // Claiming succeeds once and rejects duplicate claims.
+    assert!(bdb
+        .mark_move_stash_claimed("st-active", "drv-dst", 1050)
+        .unwrap());
+    assert!(!bdb
+        .mark_move_stash_claimed("st-active", "drv-other", 1060)
+        .unwrap());
+    assert!(bdb
+        .find_unclaimed_move_stash_by_file_id("f-2", 1000)
+        .unwrap()
+        .is_none());
+
+    assert!(bdb
+        .has_claimed_move_receipt("drv-src", "task-src", "f-2", 1050)
+        .unwrap());
+    assert!(!bdb
+        .has_claimed_move_receipt("drv-src", "task-src", "f-2", 1051)
+        .unwrap());
+    assert!(!bdb
+        .has_claimed_move_receipt("drv-other", "task-src", "f-2", 1050)
+        .unwrap());
+
+    // Claim st-old-claim at t=900 and prune claimed stashes with claimed_at < 1000.
+    assert!(bdb
+        .mark_move_stash_claimed("st-old-claim", "drv-dst", 900)
+        .unwrap());
+    assert_eq!(bdb.prune_old_claimed_move_stashes(1000).unwrap(), 1);
+    assert!(bdb
+        .has_claimed_move_receipt("drv-src", "task-src", "f-2", 1050)
+        .unwrap());
+    assert!(!bdb
+        .has_claimed_move_receipt("drv-src", "task-src", "f-3", 0)
+        .unwrap());
+
+    // Direct deletion removes the expired unclaimed row.
+    bdb.delete_move_stash_by_id("st-expired").unwrap();
+    assert!(bdb
+        .list_expired_unclaimed_move_stashes(1000)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn test_media_catalog_cache_overrides_and_migration_rules() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("media_catalog.db")).unwrap();
+    let bdb = db.blocking();
+
+    // Blank keys return None without querying.
+    assert!(bdb.get_media_meta_cache("  ", 100).unwrap().is_none());
+    assert!(bdb.get_media_series_override("").unwrap().is_none());
+
+    let c1 = MediaMetaCacheRecord {
+        cache_key: "tmdb:1".into(),
+        provider: "tmdb".into(),
+        payload_json: "{\"v\":1}".into(),
+        fetched_at: 100,
+        expires_at: 500,
+    };
+    let c2 = MediaMetaCacheRecord {
+        cache_key: "tmdb:2".into(),
+        provider: "tmdb".into(),
+        payload_json: "{\"v\":2}".into(),
+        fetched_at: 100,
+        expires_at: 600,
+    };
+    bdb.upsert_media_meta_cache(&c1).unwrap();
+    bdb.upsert_media_meta_cache(&c2).unwrap();
+
+    // Upsert conflict updates payload and expiry.
+    let mut c1_updated = c1;
+    c1_updated.payload_json = "{\"v\":11}".into();
+    bdb.upsert_media_meta_cache(&c1_updated).unwrap();
+    assert_eq!(
+        bdb.get_media_meta_cache("tmdb:1", 499)
+            .unwrap()
+            .unwrap()
+            .payload_json,
+        "{\"v\":11}"
+    );
+    // Exact boundary expires_at == now_ts is treated as expired.
+    assert!(bdb.get_media_meta_cache("tmdb:1", 500).unwrap().is_none());
+    let fresh = bdb.list_fresh_media_meta_cache(500).unwrap();
+    assert_eq!(fresh.len(), 1);
+    assert!(fresh.contains_key("tmdb:2"));
+    assert_eq!(bdb.prune_expired_media_meta_cache(500).unwrap(), 1);
+    assert_eq!(bdb.list_fresh_media_meta_cache(0).unwrap().len(), 1);
+
+    // Series overrides upsert + conflict update + list.
+    let mut ov = MediaSeriesOverrideRecord {
+        series_key: "show:alpha".into(),
+        tmdb_id: Some(101),
+        bangumi_id: None,
+        grouping_mode: "aired".into(),
+        episode_group_id: String::new(),
+        episode_group_name: String::new(),
+        updated_at: 10,
+    };
+    bdb.upsert_media_series_override(&ov).unwrap();
+    ov.tmdb_id = Some(202);
+    ov.updated_at = 20;
+    bdb.upsert_media_series_override(&ov).unwrap();
+    let loaded_ov = bdb
+        .get_media_series_override("show:alpha")
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded_ov.tmdb_id, Some(202));
+    assert_eq!(bdb.list_media_series_overrides().unwrap().len(), 1);
+
+    // Migration rules: case-insensitive sort, conflict update, malformed JSON skip, delete bool.
+    let r_b = MediaMigrationRule {
+        id: "r-b".into(),
+        name: "beta".into(),
+        ..Default::default()
+    };
+    let r_a = MediaMigrationRule {
+        id: "r-a".into(),
+        name: "Alpha".into(),
+        ..Default::default()
+    };
+    bdb.upsert_media_migration_rule(&r_b).unwrap();
+    bdb.upsert_media_migration_rule(&r_a).unwrap();
+    {
+        let conn = bdb.lock_writer();
+        conn.execute(
+            "INSERT INTO media_migration_rules (id, name, enabled, json) VALUES (?1, ?2, 1, ?3)",
+            params!["r-corrupt", "AAA", "{not-json"],
+        )
+        .unwrap();
+    }
+
+    let rules = bdb.list_media_migration_rules().unwrap();
+    let names: Vec<&str> = rules.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, vec!["Alpha", "beta"]);
+    assert!(bdb.get_media_migration_rule("r-corrupt").unwrap().is_none());
+    assert!(bdb.get_media_migration_rule("r-missing").unwrap().is_none());
+
+    assert!(bdb.delete_media_migration_rule("r-a").unwrap());
+    assert!(!bdb.delete_media_migration_rule("r-a").unwrap());
+}
+
+#[test]
+fn test_logs_retention_caps_action_filtering_and_malformed_history() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("logs_retention.db")).unwrap();
+    let bdb = db.blocking();
+
+    // Empty actions and empty records slice are safe no-ops.
+    bdb.append_media_activities(&[]).unwrap();
+    assert!(bdb.list_media_activities(&[], 10).unwrap().is_empty());
+
+    // Append 615 media activity rows and verify retention cap of 600.
+    let batch: Vec<MediaActivityRecord> = (0..615)
+        .map(|i| MediaActivityRecord {
+            id: 0,
+            created_at: "2026-06-15T12:00:00Z".into(),
+            task_id: "t1".into(),
+            task_name: "Task".into(),
+            action: if i % 2 == 0 {
+                "added".into()
+            } else {
+                "deleted".into()
+            },
+            media_title: format!("Title {}", i),
+            episode_label: String::new(),
+            file_name: format!("f{}.strm", i),
+            rel_path: format!("/Shows/f{}.strm", i),
+            file_size: i as i64,
+            meta_gc_count: 0,
+            poster_url: None,
+            emby_web_url: None,
+            release_summary: None,
+        })
+        .collect();
+    bdb.append_media_activities(&batch).unwrap();
+
+    let all_kept = bdb
+        .list_media_activities(&["added", "deleted"], 1000)
+        .unwrap();
+    assert_eq!(all_kept.len(), 600);
+    assert_eq!(all_kept[0].media_title, "Title 614");
+    assert_eq!(all_kept[599].media_title, "Title 15");
+
+    let only_added_5 = bdb.list_media_activities(&["added"], 5).unwrap();
+    assert_eq!(only_added_5.len(), 5);
+    assert!(only_added_5.iter().all(|r| r.action == "added"));
+
+    // Append 505 history entries + malformed row; verify 500-row cap and malformed skip.
+    for i in 0..505 {
+        bdb.append_history(&SyncExecutionStats {
+            task_id: "t1".into(),
+            task_name: format!("Run {}", i),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let history = bdb.list_history(600).unwrap();
+    assert_eq!(history.len(), 500);
+    assert_eq!(history[0].1.task_name, "Run 504");
+    assert_eq!(history[499].1.task_name, "Run 5");
+
+    {
+        let conn = bdb.lock_writer();
+        conn.execute(
+            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+            params!["2026-06-15T12:00:00Z", "t1", "{bad-history"],
+        )
+        .unwrap();
+    }
+    // Limit 2 fetches the corrupt row + Run 504; corrupt row is skipped leaving 1 valid entry.
+    let limited = bdb.list_history(2).unwrap();
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].1.task_name, "Run 504");
+}
+
+#[test]
+fn test_pending_approvals_dedupe_merge_cap_take_replace_and_ignored_meta() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("approvals_edges.db")).unwrap();
+    let bdb = db.blocking();
+
+    // Order-insensitive deduplication for DeleteCircuitBreaker batches.
+    let del1 = PendingApprovalBatch {
+        id: "del-1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: "t1".into(),
+        task_name: "Task 1".into(),
+        created_at: Utc::now(),
+        reason: "r1".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec!["/b.strm".into(), "/a.strm".into()],
+        delete_folder_paths: vec!["/d2".into(), "/d1".into()],
+        delete_meta_paths: vec!["/m2.nfo".into(), "/m1.nfo".into()],
+        oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
+    };
+    let mut del2 = del1.clone();
+    del2.id = "del-2".into();
+    del2.delete_strm_paths.reverse();
+    del2.delete_folder_paths.reverse();
+    del2.delete_meta_paths.reverse();
+
+    bdb.save_pending_approval(&del1).unwrap();
+    bdb.save_pending_approval(&del2).unwrap();
+    assert!(bdb.get_pending_approval("del-1").unwrap().is_none());
+    assert!(bdb.get_pending_approval("del-2").unwrap().is_some());
+
+    // OversizedMeta merges across saves, sorts by file_size DESC then rel_path ASC, caps at 200.
+    let make_ov_item = |idx: usize, size: i64| PendingOversizedMetaItem {
+        item_key: format!("k-{:03}", idx),
+        drive_id: "drv-1".into(),
+        file_id: format!("f-{}", idx),
+        rel_path: format!("path/{:03}.nfo", idx),
+        full_cloud_path: format!("/path/{:03}.nfo", idx),
+        dst_path: format!("/dst/{:03}.nfo", idx),
+        local_mount_root: String::new(),
+        use_local_mount: false,
+        file_size: size,
+        limit_mb: 50,
+    };
+    let ov1 = PendingApprovalBatch {
+        id: "ov-1".into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: "t1".into(),
+        task_name: "Task 1".into(),
+        created_at: Utc::now(),
+        reason: String::new(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: (0..150).map(|i| make_ov_item(i, (i as i64) * 10)).collect(),
+        media_migration_items: Vec::new(),
+    };
+    let ov2 = PendingApprovalBatch {
+        id: "ov-2".into(),
+        oversized_meta_items: (100..220)
+            .map(|i| make_ov_item(i, (i as i64) * 10))
+            .collect(),
+        ..ov1.clone()
+    };
+    bdb.save_pending_approval(&ov1).unwrap();
+    bdb.save_pending_approval(&ov2).unwrap();
+    assert!(bdb.get_pending_approval("ov-1").unwrap().is_none());
+    let merged_ov = bdb.get_pending_approval("ov-2").unwrap().unwrap();
+    assert_eq!(merged_ov.oversized_meta_items.len(), 200);
+    assert_eq!(merged_ov.oversized_meta_items[0].item_key, "k-219");
+    assert_eq!(merged_ov.oversized_meta_items[199].item_key, "k-020");
+
+    // MediaMigration batches are stored independently without deduplicating each other.
+    let mig1 = PendingApprovalBatch {
+        id: "mig-1".into(),
+        kind: ApprovalBatchKind::MediaMigration,
+        ..del1.clone()
+    };
+    let mig2 = PendingApprovalBatch {
+        id: "mig-2".into(),
+        ..mig1.clone()
+    };
+    bdb.save_pending_approval(&mig1).unwrap();
+    bdb.save_pending_approval(&mig2).unwrap();
+    assert!(bdb.get_pending_approval("mig-1").unwrap().is_some());
+    assert!(bdb.get_pending_approval("mig-2").unwrap().is_some());
+
+    // replace_pending_approval overwrites in place; take_pending_approval removes atomically.
+    let mut replaced = mig1;
+    replaced.reason = "updated-reason".into();
+    bdb.replace_pending_approval(&replaced).unwrap();
+    let taken = bdb.take_pending_approval("mig-1").unwrap().unwrap();
+    assert_eq!(taken.reason, "updated-reason");
+    assert!(bdb.take_pending_approval("mig-1").unwrap().is_none());
+
+    // Corrupt row in pending_approvals causes take_pending_approval to return Err without deleting.
+    {
+        let conn = bdb.lock_writer();
+        conn.execute(
+            "INSERT INTO pending_approvals (id, json) VALUES (?1, ?2)",
+            params!["corrupt-appr", "{bad-json"],
+        )
+        .unwrap();
+    }
+    assert!(bdb.take_pending_approval("corrupt-appr").is_err());
+
+    // Multiple pre-existing duplicate Emby batches collapse into one on save_or_merge.
+    let emby_base = PendingApprovalBatch {
+        id: "emby-dup-1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: "t-emby-dup".into(),
+        task_name: "EmbyTask".into(),
+        created_at: Utc::now(),
+        reason: format!("{}单次删除", EMBY_DELETE_APPROVAL_REASON_PREFIX),
+        breaker_meta: None,
+        delete_strm_paths: vec!["/e1.strm".into()],
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
+    };
+    let emby_dup2 = PendingApprovalBatch {
+        id: "emby-dup-2".into(),
+        delete_strm_paths: vec!["/e2.strm".into()],
+        ..emby_base.clone()
+    };
+    bdb.replace_pending_approval(&emby_base).unwrap();
+    bdb.replace_pending_approval(&emby_dup2).unwrap();
+
+    let emby_inc = PendingApprovalBatch {
+        id: "emby-dup-3".into(),
+        delete_strm_paths: vec!["/e3.strm".into()],
+        ..emby_base
+    };
+    let kept_id = bdb.save_or_merge_emby_pending_approval(&emby_inc).unwrap();
+    let kept = bdb.get_pending_approval(&kept_id).unwrap().unwrap();
+    assert_eq!(kept.delete_strm_paths.len(), 3);
+    assert!(kept.delete_strm_paths.contains(&"/e1.strm".to_string()));
+    assert!(kept.delete_strm_paths.contains(&"/e2.strm".to_string()));
+    assert!(kept.delete_strm_paths.contains(&"/e3.strm".to_string()));
+
+    // Ignored oversized meta: empty slice no-op, upsert conflict update, and task scoping.
+    bdb.record_ignored_oversized_meta("t1", &[]).unwrap();
+    bdb.record_ignored_oversized_meta("t1", &[("k1".into(), 100), ("k2".into(), 200)])
+        .unwrap();
+    bdb.record_ignored_oversized_meta("t1", &[("k1".into(), 150)])
+        .unwrap();
+    bdb.record_ignored_oversized_meta("t2", &[("k1".into(), 999)])
+        .unwrap();
+    let t1_ignored = bdb.list_ignored_oversized_meta("t1").unwrap();
+    assert_eq!(t1_ignored.len(), 2);
+    assert_eq!(t1_ignored.get("k1"), Some(&150));
+    assert_eq!(t1_ignored.get("k2"), Some(&200));
+}

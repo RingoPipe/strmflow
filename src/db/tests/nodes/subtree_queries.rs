@@ -439,3 +439,82 @@ fn test_list_active_descendants_for_dirs_nested_trashed_cycles_and_single_reader
     assert_eq!(first_direct, HashSet::from(["dir_a1".to_string()]));
     assert_eq!(second_direct, first_direct);
 }
+
+#[test]
+fn test_siblings_queries_chunking_and_browse_children_edge_cases() {
+    let (_tmp, db) = open_blocking_test_db("siblings_browse.db");
+    db.upsert_drive(&sample_drive("drv_sib", "SibDrive"))
+        .unwrap();
+
+    let mut dup_trashed = sample_node("dup_trashed", "drv_sib", "dir_a", "same.mkv", false);
+    dup_trashed.trashed = true;
+    let mut nodes = vec![
+        sample_node("drv_sib", "drv_sib", "drv_sib", "SibDrive", true),
+        sample_node("dir_z", "drv_sib", "drv_sib", "ZDir", true),
+        sample_node("dir_a", "drv_sib", "drv_sib", "ADir", true),
+        sample_node("dup_1", "drv_sib", "dir_a", "same.mkv", false),
+        sample_node("dup_2", "drv_sib", "dir_a", "same.mkv", false),
+        dup_trashed,
+    ];
+    for i in 0..520 {
+        nodes.push(sample_node(
+            &format!("f_{:03}", i),
+            "drv_sib",
+            "dir_z",
+            &format!("ep_{:03}.mkv", i),
+            false,
+        ));
+    }
+    db.upsert_nodes_batch(&nodes).unwrap();
+
+    // browse_children with empty parent_id defaults to drive_id, excludes root self-row, sorts dirs first.
+    let browsed = db.browse_children("drv_sib", "").unwrap();
+    let browsed_ids: Vec<&str> = browsed.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(browsed_ids, vec!["dir_a", "dir_z"]);
+
+    // list_siblings_by_name returns only non-trashed matching siblings.
+    let sibs = db
+        .list_siblings_by_name("drv_sib", "dir_a", "same.mkv")
+        .unwrap();
+    assert_eq!(sibs.len(), 2);
+
+    // find_surviving_sibling excludes the specified ID and trashed siblings.
+    let survivor = db
+        .find_surviving_sibling("drv_sib", "dir_a", "same.mkv", "dup_1")
+        .unwrap()
+        .expect("dup_2 must survive");
+    assert_eq!(survivor.id, "dup_2");
+    assert!(db
+        .find_surviving_sibling("drv_sib", "dir_a", "only_missing.mkv", "dup_1")
+        .unwrap()
+        .is_none());
+
+    // list_sibling_ids_by_parent_and_names: empty/blank filtering, dedupe, and >500 chunking.
+    assert!(db
+        .list_sibling_ids_by_parent_and_names("drv_sib", &[])
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .list_sibling_ids_by_parent_and_names(
+            "drv_sib",
+            &[("".into(), "x".into()), ("dir_a".into(), "".into())],
+        )
+        .unwrap()
+        .is_empty());
+
+    let mut pairs: Vec<(String, String)> = (0..520)
+        .map(|i| ("dir_z".to_string(), format!("ep_{:03}.mkv", i)))
+        .collect();
+    pairs.push(("dir_a".into(), "same.mkv".into()));
+    pairs.push(("dir_a".into(), "same.mkv".into()));
+
+    let grouped = db
+        .list_sibling_ids_by_parent_and_names("drv_sib", &pairs)
+        .unwrap();
+    assert_eq!(grouped.len(), 521);
+    assert_eq!(grouped[&("dir_a".into(), "same.mkv".into())].len(), 2);
+    assert_eq!(
+        grouped[&("dir_z".into(), "ep_519.mkv".into())],
+        vec!["f_519"]
+    );
+}

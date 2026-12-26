@@ -32,13 +32,13 @@ pub(super) fn upsert_nodes_on_tx(tx: &Transaction<'_>, upserts: &[CloudNode]) ->
             n.parent_id,
             n.name,
             n.mime_type,
-            if n.is_dir { 1 } else { 0 },
+            i32::from(n.is_dir),
             n.size,
             n.md5_checksum,
             n.modified_time,
             n.shortcut_target_id,
             n.shortcut_target_mime,
-            if n.trashed { 1 } else { 0 },
+            i32::from(n.trashed),
         ])?;
     }
     Ok(())
