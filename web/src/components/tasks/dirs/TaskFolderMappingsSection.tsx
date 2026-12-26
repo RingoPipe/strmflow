@@ -35,7 +35,7 @@ export function TaskFolderMappingsSection({
       group
     >
       <div className="space-y-2.5">
-        <div className="rounded-md border border-border-default overflow-hidden">
+        <div className="rounded-md border border-border-default">
           <ScrollableTable label="监控目录映射列表">
             <thead>
               <tr>

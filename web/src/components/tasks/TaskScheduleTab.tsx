@@ -6,18 +6,27 @@ import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
 import { FieldInput, FormRow, Switch } from '../ui/FormControls';
 import { inputCls } from '../ui/styles';
 import { countWritableAccountsForDrive } from './taskFormHelpers';
+import type { TaskFieldErrors } from './taskValidation';
+
+function parseNonNegativeInt(raw: string): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.floor(parsed);
+}
 
 export function TaskScheduleTab({
   editing,
   drives,
   pools,
   accounts,
+  fieldErrors = {},
   onChange,
 }: {
   editing: SyncTask;
   drives: DriveRecord[];
   pools: AccountPool[];
   accounts: GoogleAccount[];
+  fieldErrors?: TaskFieldErrors;
   onChange: (next: SyncTask) => void;
 }) {
   const drv = drives.find((d) => d.drive_id === editing.drive_id);
@@ -34,29 +43,39 @@ export function TaskScheduleTab({
           />
         </div>
       </FormRow>
-      <FormRow label="增量轮询间隔 (秒)" tip="填 0 停用定时轮询；推荐 180 ~ 600">
+      <FormRow
+        label="增量轮询间隔 (秒)"
+        tip="填 0 停用定时轮询；推荐 180 ~ 600"
+        error={fieldErrors.poll_interval_seconds}
+      >
         <FieldInput
           type="number"
           min={0}
+          step={1}
           value={editing.poll_interval_seconds}
           onChange={(e) =>
             onChange({
               ...editing,
-              poll_interval_seconds: Math.max(0, Number(e.target.value) || 0),
+              poll_interval_seconds: parseNonNegativeInt(e.target.value),
             })
           }
           className={`${inputCls} font-mono text-xs w-44`}
         />
       </FormRow>
-      <FormRow label="定期全量对账 (小时)" tip="填 0 停用定期全量比对">
+      <FormRow
+        label="定期全量对账 (小时)"
+        tip="填 0 停用定期全量比对"
+        error={fieldErrors.full_sync_interval_hours}
+      >
         <FieldInput
           type="number"
           min={0}
+          step={1}
           value={editing.full_sync_interval_hours}
           onChange={(e) =>
             onChange({
               ...editing,
-              full_sync_interval_hours: Math.max(0, Number(e.target.value) || 0),
+              full_sync_interval_hours: parseNonNegativeInt(e.target.value),
             })
           }
           className={`${inputCls} font-mono text-xs w-44`}

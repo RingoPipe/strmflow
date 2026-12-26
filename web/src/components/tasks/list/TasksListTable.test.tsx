@@ -766,4 +766,35 @@ describe('TasksListTable', () => {
       );
     });
   });
+
+  it('omits invalid last_run_at timestamps and exposes atomic live status while busy', () => {
+    const taskWithBadDate = makeTask({
+      id: 'task-bad-date',
+      name: 'Bad Date Task',
+      last_status: '最近同步成功',
+      last_run_at: 'not-a-real-date',
+    });
+    const busyTask = makeTask({
+      id: 'task-atomic-busy',
+      name: 'Atomic Busy Task',
+    });
+
+    renderTable({
+      tasks: [taskWithBadDate, busyTask],
+      filtered: [taskWithBadDate, busyTask],
+      runningTaskId: 'task-atomic-busy',
+      runningLabel: '按目录树同步',
+    });
+
+    expect(screen.queryByText('Invalid Date')).not.toBeInTheDocument();
+    const busyRow = screen.getByText('Atomic Busy Task').closest('tr');
+    expect(busyRow).not.toBeNull();
+    const statusRegion = within(busyRow as HTMLElement).getByRole('status');
+    expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(statusRegion).toHaveAttribute('aria-atomic', 'true');
+    expect(within(busyRow as HTMLElement).getByRole('button', { name: '树同步' })).toHaveAttribute(
+      'aria-busy',
+      'true'
+    );
+  });
 });

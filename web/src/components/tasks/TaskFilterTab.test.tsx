@@ -1,16 +1,19 @@
 import { useState } from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { SyncTask } from '../../types/tasks';
 import { makeTask } from '../../test/fixtures';
 import { TaskFilterTab } from './TaskFilterTab';
+import type { TaskFieldErrors } from './taskValidation';
 
 function Harness({
   initialTask,
+  fieldErrors,
   onChangeSpy,
 }: {
   initialTask: SyncTask;
+  fieldErrors?: TaskFieldErrors;
   onChangeSpy?: (next: SyncTask) => void;
 }) {
   const [editing, setEditing] = useState(initialTask);
@@ -18,6 +21,7 @@ function Harness({
   return (
     <TaskFilterTab
       editing={editing}
+      fieldErrors={fieldErrors}
       onChange={(next) => {
         setEditing(next);
         onChangeSpy?.(next);
@@ -77,5 +81,23 @@ describe('TaskFilterTab', () => {
     expect(lastTask.exclude_keywords).toBe('sample;trailer');
     expect(lastTask.skip_bdmv_fragments).toBe(false);
     expect(lastTask.force_overwrite_strm).toBe(true);
+  });
+
+  it('clamps negative min_video_size_mb and renders inline validation errors', () => {
+    const onChangeSpy = vi.fn();
+    render(
+      <Harness
+        initialTask={makeTask({ min_video_size_mb: 10 })}
+        fieldErrors={{ min_video_size_mb: '最小文件体积不能小于 0' }}
+        onChangeSpy={onChangeSpy}
+      />
+    );
+
+    const minSizeInput = screen.getByLabelText(/最小文件体积/, { selector: 'input' });
+    expect(minSizeInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('最小文件体积不能小于 0');
+
+    fireEvent.change(minSizeInput, { target: { value: '-20' } });
+    expect(onChangeSpy).toHaveBeenLastCalledWith(expect.objectContaining({ min_video_size_mb: 0 }));
   });
 });

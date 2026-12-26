@@ -50,7 +50,7 @@ export function TaskDirsBasicFields({
           {drives.map((d) => (
             <option key={d.drive_id} value={d.drive_id}>
               {isOpenListDrive(d) ? '[OpenList] ' : ''}
-              {d.drive_name} ({d.total_nodes.toLocaleString()} 节点)
+              {d.drive_name} ({(d.total_nodes ?? 0).toLocaleString()} 节点)
             </option>
           ))}
         </FieldSelect>

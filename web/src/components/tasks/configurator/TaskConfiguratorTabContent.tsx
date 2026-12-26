@@ -68,6 +68,7 @@ export function TaskConfiguratorTabContent({
               drives={drives}
               pools={pools}
               accounts={accounts}
+              fieldErrors={fieldErrors}
               onChange={onChange}
             />
           )}
@@ -90,7 +91,9 @@ export function TaskConfiguratorTabContent({
           label="过滤条件"
           fallback={<ConfigTabLoadingFallback />}
           resetKey={editTab}
-          render={(TaskFilterTab) => <TaskFilterTab editing={editing} onChange={onChange} />}
+          render={(TaskFilterTab) => (
+            <TaskFilterTab editing={editing} fieldErrors={fieldErrors} onChange={onChange} />
+          )}
         />
       )}
       {editTab === 'meta' && (
@@ -116,7 +119,9 @@ export function TaskConfiguratorTabContent({
           label="清理与保护"
           fallback={<ConfigTabLoadingFallback />}
           resetKey={editTab}
-          render={(TaskCleanTab) => <TaskCleanTab editing={editing} onChange={onChange} />}
+          render={(TaskCleanTab) => (
+            <TaskCleanTab editing={editing} fieldErrors={fieldErrors} onChange={onChange} />
+          )}
         />
       )}
     </TabPanel>

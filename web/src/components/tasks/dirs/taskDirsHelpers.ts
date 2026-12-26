@@ -11,15 +11,16 @@ export function createEmptyFolderMapping(): TaskFolderMapping {
 }
 
 export function updateLocalMountRoot(editing: SyncTask, nextRoot: string): SyncTask {
-  const prevRoot = editing.local_mount_root.trim();
-  const existingMappings = editing.folder_mappings ?? [];
+  const prevRoot = (editing.local_mount_root ?? '').trim();
+  const existingMappings = Array.isArray(editing.folder_mappings) ? editing.folder_mappings : [];
   const hasMatchingOverride =
-    prevRoot.length > 0 && existingMappings.some((m) => m.local_mount_path.trim() === prevRoot);
+    prevRoot.length > 0 &&
+    existingMappings.some((m) => (m?.local_mount_path ?? '').trim() === prevRoot);
   if (!hasMatchingOverride) {
     return { ...editing, local_mount_root: nextRoot };
   }
   const nextMappings = existingMappings.map((m) =>
-    m.local_mount_path.trim() === prevRoot ? { ...m, local_mount_path: '' } : m
+    (m?.local_mount_path ?? '').trim() === prevRoot ? { ...m, local_mount_path: '' } : m
   );
   return {
     ...editing,
@@ -48,7 +49,7 @@ export function switchTaskDrive(
       realtime_webhook_enabled: false,
       strm_mode: 'cloud',
       cloud_link_type: 'alist',
-      cloud_base_url: editing.cloud_base_url.trim() ? editing.cloud_base_url : cfg.host,
+      cloud_base_url: (editing.cloud_base_url ?? '').trim() ? editing.cloud_base_url : cfg.host,
     };
   }
   return base;
@@ -59,6 +60,7 @@ export function updateFolderMappingAt(
   idx: number,
   patch: Partial<TaskFolderMapping>
 ): TaskFolderMapping[] {
+  if (idx < 0 || idx >= mappings.length) return mappings;
   const list = [...mappings];
   list[idx] = { ...list[idx], ...patch };
   return list;

@@ -336,4 +336,44 @@ describe('TaskReportModal', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('handles malformed or partial report payloads safely and exposes named conflict/oversized regions', () => {
+    const malformedReport = {
+      ...makeReport({
+        task_name: '',
+        mode: '',
+        strm_created: Number.NaN,
+        duplicate_conflicts_skipped: -5,
+        meta_oversize_skipped: Number.POSITIVE_INFINITY,
+        oversized_meta_items: [
+          {
+            rel_path: 'Anime/huge.mka',
+            file_size: Number.NaN,
+            limit_mb: 100,
+          },
+        ],
+      }),
+      sample_actions: undefined as unknown as string[],
+      duplicate_conflicts: undefined as unknown as SyncExecutionStats['duplicate_conflicts'],
+    };
+
+    render(
+      <ConfirmProvider>
+        <TaskReportModal
+          report={malformedReport}
+          taskForReport={makeTask({ name: 'Fallback Task' })}
+          onClose={vi.fn()}
+          onOpenDriveDuplicates={vi.fn()}
+          onRunTask={vi.fn().mockResolvedValue(undefined)}
+        />
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByText('运行结果 - Fallback Task (sync)')).toBeInTheDocument();
+    expect(screen.getByText('0.0 MB / 上限 100 MB')).toBeInTheDocument();
+    expect(screen.getByText('无变更')).toBeInTheDocument();
+    expect(
+      screen.getByRole('region', { name: /已跳过 1 个超过单文件体积上限的元数据/ })
+    ).toBeInTheDocument();
+  });
 });

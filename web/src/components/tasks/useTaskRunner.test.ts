@@ -395,4 +395,75 @@ describe('useTaskRunner', () => {
     });
     expect(statusSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores duplicate runTask calls while a tracked run is active and handles malformed or stats-less outcomes', async () => {
+    vi.useFakeTimers();
+    const task = makeTask({ id: 'task-tracked-guard', name: 'Tracked Guard' });
+    const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
+
+    installFetchRouter({
+      'GET /api/tasks': () => [],
+      'GET /api/overview': () => ({}),
+      'GET /api/approvals': () => [],
+    });
+
+    const startSpy = vi
+      .spyOn(tasksApi, 'startRunTask')
+      .mockResolvedValueOnce({
+        started: true,
+        job_id: 'job-tracked-1',
+        message: 'started',
+      })
+      .mockResolvedValueOnce({
+        started: true,
+        job_id: 'job-malformed-1',
+        message: 'started',
+      });
+
+    const statusSpy = vi
+      .spyOn(tasksApi, 'getTaskRunStatus')
+      .mockResolvedValueOnce({
+        job_id: 'job-tracked-1',
+        task_id: 'task-tracked-guard',
+        task_name: 'Tracked Guard',
+        status: 'completed',
+        stats: null,
+        error: null,
+        finished_at: '2026-12-22T10:05:00Z',
+      })
+      .mockResolvedValueOnce(
+        null as unknown as Awaited<ReturnType<typeof tasksApi.getTaskRunStatus>>
+      );
+
+    const { result } = renderHook(() => useTaskRunner({ tasks: [task], activeJobs: [] }));
+
+    await act(async () => {
+      await result.current.runTask(task, 'full_tree', false);
+    });
+    // Second run while job-tracked-1 is still tracked must be ignored.
+    await act(async () => {
+      await result.current.runTask(task, 'incremental_api', false);
+    });
+    expect(startSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Tracked Guard 同步已完成' })
+    );
+    expect(result.current.runningTaskId).toBe('');
+
+    // Malformed null outcome must clear busy state without throwing.
+    await act(async () => {
+      await result.current.runTask(task, 'full_tree', false);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(startSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.runningTaskId).toBe('');
+    expect(result.current.runningLabel).toBe('');
+    expect(onTriggerJobPoll).toHaveBeenCalled();
+  });
 });

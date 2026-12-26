@@ -71,6 +71,7 @@ export function TaskReportFooter({
                 ) {
                   return;
                 }
+                if (!mountedRef.current) return;
                 onClose();
                 void onRunTask(taskForReport, 'full_tree', false, 'force_generate');
               } finally {

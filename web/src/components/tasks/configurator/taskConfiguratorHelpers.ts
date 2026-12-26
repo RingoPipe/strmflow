@@ -30,6 +30,11 @@ export function buildTaskConfiguratorTabs(
   fieldErrors: TaskFieldErrors
 ): UnderlineTabItem<TaskEditTab>[] {
   const { hasDirsError, hasStrmError } = getTaskConfiguratorTabErrors(fieldErrors);
+  const hasScheduleError = Boolean(
+    fieldErrors.poll_interval_seconds || fieldErrors.full_sync_interval_hours
+  );
+  const hasFilterError = Boolean(fieldErrors.min_video_size_mb);
+  const hasCleanError = Boolean(fieldErrors.max_delete_count || fieldErrors.max_delete_ratio);
   return [
     {
       key: 'dirs',
@@ -37,10 +42,10 @@ export function buildTaskConfiguratorTabs(
       count: getEffectiveMappings(editing).length,
       hasError: hasDirsError,
     },
-    { key: 'schedule', label: '调度触发' },
+    { key: 'schedule', label: '调度触发', hasError: hasScheduleError },
     { key: 'strm', label: 'STRM 规则', hasError: hasStrmError },
-    { key: 'filter', label: '过滤条件' },
+    { key: 'filter', label: '过滤条件', hasError: hasFilterError },
     { key: 'meta', label: '元数据同步' },
-    { key: 'clean', label: '清理与保护' },
+    { key: 'clean', label: '清理与保护', hasError: hasCleanError },
   ];
 }

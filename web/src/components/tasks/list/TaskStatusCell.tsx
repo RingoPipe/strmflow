@@ -14,9 +14,16 @@ import { useConfirm } from '../../ui/confirmContext';
 const FAILURE_RE = /失败|错误|异常|fail|error/i;
 
 function buildTaskSparkValues(task: SyncTask): number[] {
-  const seed = Array.from(task.id).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  const seed = Array.from(task.id || '').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
   const base = [3, 5, 4, 7, 6, 8, 7];
   return base.map((v, i) => ((v + seed + i * 3) % 9) + 2);
+}
+
+function formatLastRunAt(lastRunAt?: string | null): string | null {
+  if (!lastRunAt) return null;
+  const parsed = new Date(lastRunAt);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleString();
 }
 
 export function TaskStatusContent({
@@ -55,6 +62,7 @@ export function TaskStatusContent({
         <div
           role="status"
           aria-live="polite"
+          aria-atomic="true"
           className="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-surface-subtle px-2 py-1 text-xs text-ink-primary min-w-0 max-w-full"
         >
           <Loader2
@@ -78,6 +86,7 @@ export function TaskStatusContent({
             aria-busy={cancelling || undefined}
             onClick={async () => {
               if (cancellingRef.current) return;
+              const jobId = activeJob.id;
               cancellingRef.current = true;
               if (mountedRef.current) setCancelling(true);
               try {
@@ -90,11 +99,15 @@ export function TaskStatusContent({
                 ) {
                   return;
                 }
-                await authApi.cancelJob(activeJob.id);
+                if (!mountedRef.current) return;
+                await authApi.cancelJob(jobId);
+                if (!mountedRef.current) return;
                 notify('info', `正在安全停止「${task.name}」...`);
                 triggerJobPoll();
               } catch (e: unknown) {
-                notify('error', getErrorMessage(e));
+                if (mountedRef.current) {
+                  notify('error', getErrorMessage(e));
+                }
               } finally {
                 cancellingRef.current = false;
                 if (mountedRef.current) setCancelling(false);
@@ -109,21 +122,24 @@ export function TaskStatusContent({
     );
   }
 
+  const formattedLastRun = formatLastRunAt(task.last_run_at);
+
   return (
     <div className="flex items-center gap-3 min-w-0">
       <div className="min-w-0">
         <StatusDotLabel
           tone={tone}
           label={
-            <span className="font-mono text-xs max-w-[160px] truncate inline-block align-bottom">
+            <span
+              title={shortStatus}
+              className="font-mono text-xs max-w-[160px] truncate inline-block align-bottom"
+            >
               {shortStatus}
             </span>
           }
         />
-        {task.last_run_at && (
-          <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
-            {new Date(task.last_run_at).toLocaleString()}
-          </div>
+        {formattedLastRun && (
+          <div className="mt-0.5 font-mono text-[11px] text-ink-muted">{formattedLastRun}</div>
         )}
       </div>
       {showSparkline && (

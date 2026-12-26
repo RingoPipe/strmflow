@@ -141,6 +141,14 @@ describe('tasksListHelpers', () => {
       expect(formatTaskModeLabel(makeTask({ strm_mode: 'cloud', cloud_link_type: 'alist' }))).toBe(
         'ALIST 直链'
       );
+      expect(
+        formatTaskModeLabel(
+          makeTask({
+            strm_mode: 'cloud',
+            cloud_link_type: undefined as unknown as 'cd2',
+          })
+        )
+      ).toBe('CLOUD 直链');
     });
 
     it('formats schedule label across webhook, polling, and manual combinations', () => {

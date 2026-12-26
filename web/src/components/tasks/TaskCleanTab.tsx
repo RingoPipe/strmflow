@@ -1,12 +1,33 @@
 import type { SyncTask } from '../../types/tasks';
 import { FieldInput, FormRow, Switch } from '../ui/FormControls';
 import { inputCls } from '../ui/styles';
+import type { TaskFieldErrors } from './taskValidation';
+
+const MAX_DELETE_COUNT_UPPER = 1_000_000;
+
+function parseMaxDeleteCount(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 200;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return 200;
+  return Math.min(MAX_DELETE_COUNT_UPPER, Math.max(0, Math.floor(parsed)));
+}
+
+function parseMaxDeleteRatio(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 0.15;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return 0.15;
+  return Math.min(1, Math.max(0, parsed));
+}
 
 export function TaskCleanTab({
   editing,
+  fieldErrors = {},
   onChange,
 }: {
   editing: SyncTask;
+  fieldErrors?: TaskFieldErrors;
   onChange: (next: SyncTask) => void;
 }) {
   return (
@@ -56,31 +77,37 @@ export function TaskCleanTab({
       </FormRow>
       {editing.circuit_breaker_enabled && (
         <>
-          <FormRow label="单次删除数量上限">
+          <FormRow label="单次删除数量上限" error={fieldErrors.max_delete_count}>
             <FieldInput
               type="number"
-              min={1}
+              min={0}
+              max={MAX_DELETE_COUNT_UPPER}
+              step={1}
               value={editing.max_delete_count}
               onChange={(e) =>
                 onChange({
                   ...editing,
-                  max_delete_count: Number(e.target.value) || 200,
+                  max_delete_count: parseMaxDeleteCount(e.target.value),
                 })
               }
               className={`${inputCls} font-mono text-xs w-44`}
             />
           </FormRow>
-          <FormRow label="单次删除比例上限" tip="0.01 ~ 1.0，如 0.15 表示 15%">
+          <FormRow
+            label="单次删除比例上限"
+            tip="0.0 ~ 1.0，如 0.15 表示 15%"
+            error={fieldErrors.max_delete_ratio}
+          >
             <FieldInput
               type="number"
-              step="0.01"
-              min={0.01}
+              step="any"
+              min={0}
               max={1}
               value={editing.max_delete_ratio}
               onChange={(e) =>
                 onChange({
                   ...editing,
-                  max_delete_ratio: Number(e.target.value) || 0.15,
+                  max_delete_ratio: parseMaxDeleteRatio(e.target.value),
                 })
               }
               className={`${inputCls} font-mono text-xs w-44`}

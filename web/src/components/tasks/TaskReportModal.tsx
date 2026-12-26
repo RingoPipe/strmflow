@@ -33,16 +33,30 @@ export function TaskReportModal({
     duplicatePolicy?: DuplicateStrmPolicy
   ) => Promise<void>;
 }) {
-  const dupConflicts: DuplicateStrmConflict[] = report.duplicate_conflicts || [];
-  const dupSkippedCount = report.duplicate_conflicts_skipped ?? 0;
-  const oversizedItems = report.oversized_meta_items || [];
-  const oversizedSkippedCount = report.meta_oversize_skipped ?? oversizedItems.length;
+  const dupConflicts: DuplicateStrmConflict[] = Array.isArray(report.duplicate_conflicts)
+    ? report.duplicate_conflicts
+    : [];
+  const dupSkippedCount =
+    typeof report.duplicate_conflicts_skipped === 'number' &&
+    Number.isFinite(report.duplicate_conflicts_skipped)
+      ? Math.max(0, report.duplicate_conflicts_skipped)
+      : 0;
+  const oversizedItems = Array.isArray(report.oversized_meta_items)
+    ? report.oversized_meta_items
+    : [];
+  const oversizedSkippedCount =
+    typeof report.meta_oversize_skipped === 'number' &&
+    Number.isFinite(report.meta_oversize_skipped)
+      ? Math.max(0, report.meta_oversize_skipped)
+      : oversizedItems.length;
   const groupedConflicts = groupDuplicateConflicts(dupConflicts);
+  const reportTitleName = report.task_name || taskForReport?.name || '未命名任务';
+  const reportModeLabel = report.dry_run ? '演练' : report.mode || 'sync';
 
   return (
     <Modal
       open={open}
-      title={`运行结果 - ${report.task_name} (${report.dry_run ? '演练' : report.mode})`}
+      title={`运行结果 - ${reportTitleName} (${reportModeLabel})`}
       widthCls={dupConflicts.length > 0 || oversizedItems.length > 0 ? 'max-w-3xl' : 'max-w-2xl'}
       onClose={onClose}
       footer={

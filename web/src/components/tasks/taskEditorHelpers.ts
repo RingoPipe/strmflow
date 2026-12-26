@@ -21,7 +21,14 @@ export function applyMappingsToTask(task: SyncTask, mappings: TaskFolderMapping[
 export function mergePickedDirs(task: SyncTask, picked: TaskFolderMapping[]): TaskFolderMapping[] {
   const current = getEffectiveMappings(task).filter((m) => m.cloud_path && m.cloud_path !== '/');
   const existingPaths = new Set(current.map((m) => m.cloud_path));
-  return [...current, ...picked.filter((p) => !existingPaths.has(p.cloud_path))];
+  const merged = [...current];
+  for (const item of picked) {
+    const cloudPath = item?.cloud_path;
+    if (!cloudPath || existingPaths.has(cloudPath)) continue;
+    existingPaths.add(cloudPath);
+    merged.push(item);
+  }
+  return merged;
 }
 
 export function cloneTaskAsDraft(task: SyncTask): SyncTask {
@@ -47,8 +54,8 @@ export function filterTasks(
     if (driveFilter && t.drive_id !== driveFilter) return false;
     if (
       trimmedKw &&
-      !t.name.toLowerCase().includes(trimmedKw) &&
-      !t.strm_output_dir.toLowerCase().includes(trimmedKw)
+      !(t.name ?? '').toLowerCase().includes(trimmedKw) &&
+      !(t.strm_output_dir ?? '').toLowerCase().includes(trimmedKw)
     ) {
       return false;
     }
@@ -72,20 +79,29 @@ export function formatTaskRunLabel(
   return dryRun ? `演练 · ${modeName}` : modeName;
 }
 
+function safeNonNegativeCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 export function formatTaskRunCompletionToast(
   taskName: string,
   rep: SyncExecutionStats
 ): { type: 'info' | 'success'; message: string } {
   const skipParts: string[] = [];
-  if ((rep.duplicate_conflicts_skipped ?? 0) > 0) {
-    skipParts.push(`跳过重名冲突 ${rep.duplicate_conflicts_skipped}`);
+  const dupSkipped = safeNonNegativeCount(rep.duplicate_conflicts_skipped);
+  const metaSkipped = safeNonNegativeCount(rep.meta_oversize_skipped);
+  if (dupSkipped > 0) {
+    skipParts.push(`跳过重名冲突 ${dupSkipped}`);
   }
-  if ((rep.meta_oversize_skipped ?? 0) > 0) {
-    skipParts.push(`跳过超大元数据 ${rep.meta_oversize_skipped}`);
+  if (metaSkipped > 0) {
+    skipParts.push(`跳过超大元数据 ${metaSkipped}`);
   }
   const skipSuffix = skipParts.length > 0 ? `，${skipParts.join('，')}` : '';
+  const created = safeNonNegativeCount(rep.strm_created);
+  const deleted = safeNonNegativeCount(rep.strm_deleted);
+  const durationMs = safeNonNegativeCount(rep.duration_ms);
   return {
     type: skipParts.length > 0 ? 'info' : 'success',
-    message: `${taskName}: +${rep.strm_created} / -${rep.strm_deleted}${skipSuffix} (${rep.duration_ms}ms)`,
+    message: `${taskName}: +${created} / -${deleted}${skipSuffix} (${durationMs}ms)`,
   };
 }

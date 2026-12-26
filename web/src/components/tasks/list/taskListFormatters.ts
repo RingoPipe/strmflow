@@ -21,7 +21,9 @@ export function formatTaskSourceLabel(task: SyncTask, drive?: DriveRecord): stri
 }
 
 export function formatTaskModeLabel(task: SyncTask): string {
-  return task.strm_mode === 'local' ? '本地路径' : `${task.cloud_link_type.toUpperCase()} 直链`;
+  return task.strm_mode === 'local'
+    ? '本地路径'
+    : `${(task.cloud_link_type || 'cloud').toUpperCase()} 直链`;
 }
 
 export function formatTaskScheduleLabel(task: SyncTask): string {

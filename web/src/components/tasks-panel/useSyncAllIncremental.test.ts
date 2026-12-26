@@ -94,4 +94,22 @@ describe('useSyncAllIncremental', () => {
       expect.objectContaining({ type: 'success', text: '已触发 2 个任务增量同步' })
     );
   });
+
+  it('falls back to a default success message when response message is missing', async () => {
+    vi.spyOn(integrationsApi, 'actionSyncAllIncremental').mockResolvedValue({
+      triggered_drives: 1,
+      message: '',
+    });
+    vi.spyOn(appDomainsStore, 'triggerJobPoll').mockImplementation(() => {});
+    vi.spyOn(appDomainsStore, 'refreshTasksDomain').mockResolvedValue(undefined);
+
+    const { result } = renderHook(() => useSyncAllIncremental());
+    await act(async () => {
+      await result.current.handleSyncAllIncremental();
+    });
+
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已触发全盘增量同步' })
+    );
+  });
 });
