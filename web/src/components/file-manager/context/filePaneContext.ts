@@ -58,6 +58,7 @@ export type FilePaneSearchSlice = Pick<
   | 'globalResults'
   | 'setGlobalResults'
   | 'searchingGlobal'
+  | 'cancelGlobalSearch'
   | 'handleGlobalSearch'
   | 'kindFilter'
   | 'setKindFilter'

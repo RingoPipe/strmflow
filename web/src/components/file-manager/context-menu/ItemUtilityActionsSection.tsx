@@ -12,6 +12,7 @@ import {
 interface ItemUtilityActionsSectionProps {
   readOnly: boolean;
   isGdrive: boolean;
+  busyAction: boolean;
   selectedItems: FmEntry[];
   targetEntry: FmEntry;
   onClose: (restoreFocus: boolean) => void;
@@ -23,6 +24,7 @@ interface ItemUtilityActionsSectionProps {
 export function ItemUtilityActionsSection({
   readOnly,
   isGdrive,
+  busyAction,
   selectedItems,
   targetEntry,
   onClose,
@@ -36,23 +38,29 @@ export function ItemUtilityActionsSection({
 
       {isGdrive ? (
         <ContextMenuItem
+          disabled={busyAction}
           onSelect={() => {
-            const paths = selectedItems.map((i) => i.path);
+            const paths = (selectedItems.length > 0 ? selectedItems : [targetEntry]).map(
+              (i) => i.path
+            );
             onClose(true);
             void onNotifyRefresh(true, false, paths);
           }}
-          className={CONTEXT_MENU_ITEM_CLS}
+          className={`${CONTEXT_MENU_ITEM_CLS} data-[disabled]:opacity-45 data-[disabled]:cursor-not-allowed`}
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 刷 Rclone 缓存
         </ContextMenuItem>
       ) : (
         <ContextMenuItem
+          disabled={busyAction}
           onSelect={() => {
-            const paths = selectedItems.map((i) => i.path);
+            const paths = (selectedItems.length > 0 ? selectedItems : [targetEntry]).map(
+              (i) => i.path
+            );
             onClose(true);
             void onNotifyRefresh(false, true, paths);
           }}
-          className={CONTEXT_MENU_ITEM_CLS}
+          className={`${CONTEXT_MENU_ITEM_CLS} data-[disabled]:opacity-45 data-[disabled]:cursor-not-allowed`}
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 刷 Emby 媒体库
         </ContextMenuItem>
@@ -72,12 +80,13 @@ export function ItemUtilityActionsSection({
         <>
           <DropdownMenu.Separator className={CONTEXT_MENU_SEPARATOR_CLS} />
           <ContextMenuItem
+            disabled={busyAction}
             onSelect={() => {
-              const batch = [...selectedItems];
+              const batch = selectedItems.length > 0 ? [...selectedItems] : [targetEntry];
               onClose(false);
               void onDelete(batch);
             }}
-            className={CONTEXT_MENU_DANGER_ITEM_CLS}
+            className={`${CONTEXT_MENU_DANGER_ITEM_CLS} data-[disabled]:opacity-45 data-[disabled]:cursor-not-allowed`}
           >
             <span className="flex items-center gap-2">
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{' '}

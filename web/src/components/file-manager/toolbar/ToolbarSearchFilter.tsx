@@ -24,8 +24,16 @@ export function ToolbarSearchFilter() {
     entryCounts,
     globalResults,
     setGlobalResults,
+    cancelGlobalSearch,
     handleGlobalSearch,
   } = useFilePaneSearch();
+  const clearGlobalSearch = () => {
+    if (cancelGlobalSearch) {
+      cancelGlobalSearch();
+    } else {
+      setGlobalResults(null);
+    }
+  };
   const filteredCount = listing ? entryCounts?.total : undefined;
   const hasGlobalResults = Boolean(globalResults);
   const { label, placeholder } = getSearchFieldConfig(searchMode, isGdrive);
@@ -57,7 +65,7 @@ export function ToolbarSearchFilter() {
           pressed={searchMode === 'local'}
           onClick={() => {
             setSearchMode('local');
-            setGlobalResults(null);
+            clearGlobalSearch();
           }}
           className={`px-2.5 lg:px-2 h-10 lg:h-6 rounded-[5px] text-xs lg:text-[11px] font-medium transition-[color,background-color,box-shadow] duration-150 ${
             searchMode === 'local'
@@ -84,11 +92,11 @@ export function ToolbarSearchFilter() {
         value={searchInput}
         onChange={(next) => {
           setSearchInput(next);
-          if (!next.trim()) setGlobalResults(null);
+          if (!next.trim()) clearGlobalSearch();
         }}
         onClear={() => {
           setSearchInput('');
-          setGlobalResults(null);
+          clearGlobalSearch();
         }}
         label={label}
         placeholder={placeholder}

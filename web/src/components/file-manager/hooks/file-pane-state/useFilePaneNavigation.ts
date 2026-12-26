@@ -7,7 +7,7 @@ export interface UseFilePaneNavigationParams {
   loadDirectory: (
     m: FmStorageMedium,
     opts?: { path?: string; folderId?: string; live?: boolean }
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   setPreviewTarget: (entry: FmEntry | null) => void;
 }
 
@@ -34,14 +34,14 @@ export function useFilePaneNavigation({
     [activeMedium, loadDirectory, setPreviewTarget]
   );
 
-  const handleGoParent = () => {
+  const handleGoParent = useCallback(() => {
     if (!activeMedium || !listing || listing.breadcrumbs.length <= 1) return;
     const parent = listing.breadcrumbs[listing.breadcrumbs.length - 2];
     void loadDirectory(activeMedium, {
       path: parent.path,
       folderId: parent.id,
     });
-  };
+  }, [activeMedium, listing, loadDirectory]);
 
   return {
     editingPath,

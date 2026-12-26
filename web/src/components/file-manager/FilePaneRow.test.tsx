@@ -496,4 +496,56 @@ describe('FilePaneRow', () => {
     fireEvent.keyDown(row, { key: 'ContextMenu' });
     expect(handlers.onOpenRowContextMenuFromElement).toHaveBeenCalledWith(row, 1, dirEntry);
   });
+
+  it('navigates focus across rows with ArrowDown, ArrowUp, Home, and End and disables delete while busy', () => {
+    const handlers = makeHandlers();
+    const entries = [
+      makeFmEntry({ id: 'r0', name: 'Alpha.mkv', path: '/data/strm/Alpha.mkv' }),
+      makeFmEntry({ id: 'r1', name: 'Beta.mkv', path: '/data/strm/Beta.mkv' }),
+      makeFmEntry({ id: 'r2', name: 'Gamma.mkv', path: '/data/strm/Gamma.mkv' }),
+    ];
+
+    render(
+      <table>
+        <tbody>
+          {entries.map((entry, idx) => (
+            <FilePaneRow
+              key={entry.id}
+              idx={idx}
+              entry={entry}
+              checked={false}
+              isDropFolder={false}
+              isMenuOpen={false}
+              viewFlags={{
+                compact: false,
+                readOnly: false,
+                isGdrive: false,
+                busyAction: true,
+                showGlobalPath: false,
+              }}
+              handlers={handlers}
+            />
+          ))}
+        </tbody>
+      </table>
+    );
+
+    expect(screen.getByRole('button', { name: '删除 Alpha.mkv' })).toBeDisabled();
+
+    const rows = screen.getAllByRole('row');
+    rows[0].focus();
+    expect(rows[0]).toHaveFocus();
+
+    fireEvent.keyDown(rows[0], { key: 'ArrowDown' });
+    expect(rows[1]).toHaveFocus();
+
+    fireEvent.keyDown(rows[1], { key: 'End' });
+    expect(rows[2]).toHaveFocus();
+
+    fireEvent.keyDown(rows[2], { key: 'ArrowUp' });
+    expect(rows[1]).toHaveFocus();
+
+    fireEvent.keyDown(rows[1], { key: 'Home' });
+    expect(rows[0]).toHaveFocus();
+  });
 });

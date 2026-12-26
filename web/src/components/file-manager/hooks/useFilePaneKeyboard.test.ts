@@ -26,6 +26,7 @@ function setupKeyboardHook(overrides: HarnessOverrides = {}) {
   const setSelectedIds = vi.fn();
   const setRenameTarget = vi.fn();
   const setRenameDraft = vi.fn();
+  const setRenameError = vi.fn();
   const closeContextMenu = vi.fn();
   const handleDelete = vi.fn().mockResolvedValue(undefined);
 
@@ -42,6 +43,7 @@ function setupKeyboardHook(overrides: HarnessOverrides = {}) {
     setSelectedIds,
     setRenameTarget,
     setRenameDraft,
+    setRenameError,
     closeContextMenu,
     handleDelete,
     ...overrides,
@@ -55,6 +57,7 @@ function setupKeyboardHook(overrides: HarnessOverrides = {}) {
     setSelectedIds,
     setRenameTarget,
     setRenameDraft,
+    setRenameError,
     closeContextMenu,
     handleDelete,
   };
@@ -227,5 +230,45 @@ describe('useFilePaneKeyboard', () => {
     expect(active.setRenameTarget).not.toHaveBeenCalled();
     expect(active.handleDelete).not.toHaveBeenCalled();
     active.unmount();
+  });
+
+  it('ignores contentEditable targets, blocks Ctrl+A/F2/Delete while context menu is open, and clears renameError on F2', () => {
+    const ready = setupKeyboardHook({ readOnly: false, selectedItems: [entries[0]] });
+
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    Object.defineProperty(editable, 'isContentEditable', { value: true, configurable: true });
+    document.body.appendChild(editable);
+    try {
+      const ev = new KeyboardEvent('keydown', {
+        key: 'a',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      editable.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+      expect(ready.setSelectedIds).not.toHaveBeenCalled();
+    } finally {
+      editable.remove();
+    }
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', cancelable: true }));
+    expect(ready.setRenameError).toHaveBeenCalledWith('');
+    ready.unmount();
+
+    const withMenu = setupKeyboardHook({
+      ctxMenu: { x: 10, y: 20, kind: 'item', targetEntry: entries[0] },
+      selectedItems: [entries[0]],
+    });
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, cancelable: true })
+    );
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', cancelable: true }));
+    expect(withMenu.setSelectedIds).not.toHaveBeenCalled();
+    expect(withMenu.setRenameTarget).not.toHaveBeenCalled();
+    expect(withMenu.handleDelete).not.toHaveBeenCalled();
+    withMenu.unmount();
   });
 });

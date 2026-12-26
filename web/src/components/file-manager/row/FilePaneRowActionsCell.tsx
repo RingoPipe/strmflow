@@ -75,10 +75,11 @@ export function FilePaneRowActionsCell({
             </button>
             <button
               type="button"
+              disabled={busyAction}
               onClick={() => void onDeleteEntry([entry])}
               title={isGdrive ? '移入回收站 (Del)' : '删除 (Del)'}
               aria-label={isGdrive ? `将 ${entry.name} 移入回收站` : `删除 ${entry.name}`}
-              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-danger hover:bg-surface-danger text-ink-muted hover:text-ink-danger focus-visible:outline-focus-ring-danger transition-colors"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-danger hover:bg-surface-danger text-ink-muted hover:text-ink-danger focus-visible:outline-focus-ring-danger transition-colors disabled:opacity-40"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>

@@ -16,6 +16,7 @@ export function useFilePaneKeyboard({
   setSelectedIds,
   setRenameTarget,
   setRenameDraft,
+  setRenameError,
   closeContextMenu,
   handleDelete,
 }: {
@@ -31,6 +32,7 @@ export function useFilePaneKeyboard({
   setSelectedIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   setRenameTarget: React.Dispatch<React.SetStateAction<FmEntry | null>>;
   setRenameDraft: React.Dispatch<React.SetStateAction<string>>;
+  setRenameError?: React.Dispatch<React.SetStateAction<string>>;
   closeContextMenu: (restoreFocus?: boolean) => void;
   handleDelete: (items: FmEntry[]) => Promise<void>;
 }) {
@@ -41,10 +43,22 @@ export function useFilePaneKeyboard({
       if (
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement ||
-        (target instanceof HTMLInputElement && target.type !== 'checkbox')
+        (target instanceof HTMLInputElement && target.type !== 'checkbox') ||
+        (target instanceof HTMLElement && target.isContentEditable)
       ) {
         return;
       }
+
+      if (e.key === 'Escape') {
+        if (ctxMenu) closeContextMenu(true);
+        else if (selectedIdsSize > 0) {
+          setSelectedIds(new Set());
+          anchorIdxRef.current = null;
+        }
+        return;
+      }
+
+      if (ctxMenu) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
@@ -54,15 +68,10 @@ export function useFilePaneKeyboard({
         e.preventDefault();
         setRenameTarget(selectedItems[0]);
         setRenameDraft(selectedItems[0].name);
+        setRenameError?.('');
       } else if (e.key === 'Delete' && !readOnly && selectedItems.length > 0 && !busyAction) {
         e.preventDefault();
         void handleDelete(selectedItems);
-      } else if (e.key === 'Escape') {
-        if (ctxMenu) closeContextMenu(true);
-        else if (selectedIdsSize > 0) {
-          setSelectedIds(new Set());
-          anchorIdxRef.current = null;
-        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -80,6 +89,7 @@ export function useFilePaneKeyboard({
     setSelectedIds,
     setRenameTarget,
     setRenameDraft,
+    setRenameError,
     closeContextMenu,
     handleDelete,
   ]);

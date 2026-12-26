@@ -251,4 +251,27 @@ describe('useFilePaneSelection', () => {
       triggerBtn.remove();
     }
   });
+
+  it('selects all displayed entries when selectedIds contains stale ids and clamps out-of-bounds shift anchor', () => {
+    const { result } = renderSelectionHook();
+
+    // Stale selectedIds with same cardinality as displayedEntries should still select all visible entries
+    act(() => {
+      result.current.setSelectedIds(new Set(['stale-1', 'stale-2', 'stale-3', 'stale-4']));
+    });
+    act(() => {
+      result.current.toggleSelectAll();
+    });
+    expect(Array.from(result.current.selectedIds)).toEqual(['e1', 'e2', 'e3', 'e4']);
+
+    // Out-of-bounds anchorIdxRef is clamped safely during Shift-click range selection
+    act(() => {
+      result.current.setSelectedIds(new Set());
+      result.current.anchorIdxRef.current = 99;
+    });
+    act(() => {
+      result.current.handleRowSelect(1, entries[1], { ...plainMod, shiftKey: true });
+    });
+    expect(Array.from(result.current.selectedIds)).toEqual(['e2', 'e3', 'e4']);
+  });
 });

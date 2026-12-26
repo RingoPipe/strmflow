@@ -50,6 +50,7 @@ export function useFilePaneLoader({
     globalResults: search.globalResults,
     setGlobalResults: search.setGlobalResults,
     searchingGlobal: search.searchingGlobal,
+    cancelGlobalSearch: search.cancelGlobalSearch,
     pathDraft: directory.pathDraft,
     setPathDraft: directory.setPathDraft,
     loadDirectory: directory.loadDirectory,

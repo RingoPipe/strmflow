@@ -31,11 +31,13 @@ export function useCompareStrmModal({
   const [tab, setTab] = useState<CompareStrmTab>('missing');
   const mountedRef = useRef(true);
   const fixingRef = useRef(false);
+  const compareSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      compareSeqRef.current += 1;
     };
   }, []);
 
@@ -51,6 +53,7 @@ export function useCompareStrmModal({
       ) {
         return;
       }
+      const seq = ++compareSeqRef.current;
       setLoading(true);
       try {
         const res = await fileManagerApi.fmCompareStrm({
@@ -59,15 +62,15 @@ export function useCompareStrmModal({
           task_id: taskId,
           local_strm_dir: localDir.trim(),
         });
-        if (mountedRef.current) {
+        if (mountedRef.current && compareSeqRef.current === seq) {
           setResult(res);
         }
       } catch (err: unknown) {
-        if (mountedRef.current) {
+        if (mountedRef.current && compareSeqRef.current === seq) {
           setSubmitError(getErrorMessage(err, '对照失败'));
         }
       } finally {
-        if (mountedRef.current) {
+        if (mountedRef.current && compareSeqRef.current === seq) {
           setLoading(false);
         }
       }

@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { fileManagerApi } from '../../../api/filemanager';
 import { notify } from '../../../stores/toastStore';
@@ -44,6 +44,14 @@ export function useFilePaneActions({
   onMediaChanged: () => Promise<void>;
 }) {
   const confirmDialog = useConfirm();
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const { handleDownloadArchive, handleDownloadDirect } = useFilePaneDownloads({
     activeMedium,
@@ -65,57 +73,94 @@ export function useFilePaneActions({
     onMediaChanged,
   });
 
-  const handleMkdir = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeMedium || !listing || !mkdirName.trim()) return;
-    setMkdirError?.('');
-    setMkdirBusy(true);
-    try {
-      await fileManagerApi.fmMkdir({
-        medium: activeMedium.medium,
-        drive_id: activeMedium.drive_id,
-        parent_path: listing.current_path,
-        parent_id: listing.current_id,
-        name: mkdirName.trim(),
-      });
-      notify('success', `已新建文件夹「${mkdirName.trim()}」`);
-      setMkdirName('');
+  const handleMkdir = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const trimmed = mkdirName.trim();
+      if (!activeMedium || !listing || !trimmed) return;
       setMkdirError?.('');
-      setShowMkdir(false);
-      onAnyPaneShouldReload();
-    } catch (err: unknown) {
-      const msg = getErrorMessage(err, '新建文件夹失败');
-      setMkdirError?.(msg);
-      notify('error', msg);
-    } finally {
-      setMkdirBusy(false);
-    }
-  };
+      setMkdirBusy(true);
+      try {
+        await fileManagerApi.fmMkdir({
+          medium: activeMedium.medium,
+          drive_id: activeMedium.drive_id,
+          parent_path: listing.current_path,
+          parent_id: listing.current_id,
+          name: trimmed,
+        });
+        notify('success', `已新建文件夹「${trimmed}」`);
+        if (mountedRef.current) {
+          setMkdirName('');
+          setMkdirError?.('');
+          setShowMkdir(false);
+          onAnyPaneShouldReload();
+        }
+      } catch (err: unknown) {
+        const msg = getErrorMessage(err, '新建文件夹失败');
+        if (mountedRef.current) {
+          setMkdirError?.(msg);
+        }
+        notify('error', msg);
+      } finally {
+        if (mountedRef.current) {
+          setMkdirBusy(false);
+        }
+      }
+    },
+    [
+      activeMedium,
+      listing,
+      mkdirName,
+      onAnyPaneShouldReload,
+      setMkdirBusy,
+      setMkdirError,
+      setMkdirName,
+      setShowMkdir,
+    ]
+  );
 
-  const handleSingleRename = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeMedium || !renameTarget || !renameDraft.trim()) return;
-    setRenameError?.('');
-    setRenameBusy(true);
-    try {
-      await fileManagerApi.fmRename({
-        medium: activeMedium.medium,
-        drive_id: activeMedium.drive_id,
-        item_id: renameTarget.id,
-        new_name: renameDraft.trim(),
-      });
-      notify('success', `已重命名为「${renameDraft.trim()}」`);
+  const handleSingleRename = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const trimmed = renameDraft.trim();
+      if (!activeMedium || !renameTarget || !trimmed) return;
       setRenameError?.('');
-      setRenameTarget(null);
-      onAnyPaneShouldReload();
-    } catch (err: unknown) {
-      const msg = getErrorMessage(err, '重命名失败');
-      setRenameError?.(msg);
-      notify('error', msg);
-    } finally {
-      setRenameBusy(false);
-    }
-  };
+      setRenameBusy(true);
+      try {
+        await fileManagerApi.fmRename({
+          medium: activeMedium.medium,
+          drive_id: activeMedium.drive_id,
+          item_id: renameTarget.id,
+          new_name: trimmed,
+        });
+        notify('success', `已重命名为「${trimmed}」`);
+        if (mountedRef.current) {
+          setRenameError?.('');
+          setRenameTarget(null);
+          onAnyPaneShouldReload();
+        }
+      } catch (err: unknown) {
+        const msg = getErrorMessage(err, '重命名失败');
+        if (mountedRef.current) {
+          setRenameError?.(msg);
+        }
+        notify('error', msg);
+      } finally {
+        if (mountedRef.current) {
+          setRenameBusy(false);
+        }
+      }
+    },
+    [
+      activeMedium,
+      onAnyPaneShouldReload,
+      renameDraft,
+      renameTarget,
+      setRenameBusy,
+      setRenameError,
+      setRenameTarget,
+    ]
+  );
 
   const handleDelete = useCallback(
     async (itemsToDelete: FmEntry[]) => {
@@ -124,6 +169,7 @@ export function useFilePaneActions({
       if (!(await confirmDialog(buildDeleteConfirmOptions(activeMedium, itemsToDelete)))) {
         return;
       }
+      if (!mountedRef.current) return;
 
       setBusyAction(true);
       try {
@@ -134,11 +180,15 @@ export function useFilePaneActions({
         });
         const feedback = formatBatchOpFeedback('删除', gd ? '移入回收站' : '删除', res);
         notify(feedback.type, feedback.text);
-        onAnyPaneShouldReload();
+        if (mountedRef.current) {
+          onAnyPaneShouldReload();
+        }
       } catch (err: unknown) {
         notify('error', getErrorMessage(err, '删除失败'));
       } finally {
-        setBusyAction(false);
+        if (mountedRef.current) {
+          setBusyAction(false);
+        }
       }
     },
     [activeMedium, confirmDialog, onAnyPaneShouldReload, setBusyAction]

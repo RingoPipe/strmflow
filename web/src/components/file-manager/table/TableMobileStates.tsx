@@ -20,7 +20,8 @@ export function TableMobileStates({ displayState }: TableMobileStatesProps) {
 
   if (displayState === 'loading') {
     return (
-      <div className="p-3 space-y-2.5">
+      <div className="p-3 space-y-2.5" role="status" aria-live="polite" aria-busy="true">
+        <span className="sr-only">正在加载目录列表</span>
         {[0, 1, 2, 3].map((idx) => (
           <Skeleton key={`m-skel-${idx}`} className="h-12 w-full rounded-lg" />
         ))}
