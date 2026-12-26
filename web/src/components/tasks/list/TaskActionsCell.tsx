@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Edit3,
@@ -22,12 +22,22 @@ import { useTasksListContext } from './tasksListContext';
 export function TaskActionButtons({ task, isTaskBusy }: { task: SyncTask; isTaskBusy: boolean }) {
   const { onRunTask, onEditTask, onCloneTask, onOpenLibraryAudit } = useTasksListContext();
   const confirmDialog = useConfirm();
+  const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
+  const mountedRef = useRef(true);
   const hasLocalMount = hasLocalMountTarget(task);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const handleDelete = async () => {
     if (deletingRef.current) return;
     deletingRef.current = true;
+    if (mountedRef.current) setDeleting(true);
     try {
       if (
         !(await confirmDialog({
@@ -38,12 +48,14 @@ export function TaskActionButtons({ task, isTaskBusy }: { task: SyncTask; isTask
       ) {
         return;
       }
+      if (!mountedRef.current) return;
       await runMutation(async () => {
         await tasksApi.deleteTask(task.id);
         await refreshTasksDomain();
       }, notify);
     } finally {
       deletingRef.current = false;
+      if (mountedRef.current) setDeleting(false);
     }
   };
 
@@ -124,6 +136,7 @@ export function TaskActionButtons({ task, isTaskBusy }: { task: SyncTask; isTask
       label: '删除任务',
       icon: <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />,
       danger: true,
+      disabled: deleting,
       separatorBefore: true,
       onSelect: () => {
         void handleDelete();
@@ -138,6 +151,7 @@ export function TaskActionButtons({ task, isTaskBusy }: { task: SyncTask; isTask
           type="button"
           title="按本地目录树全量对齐生成 STRM"
           disabled={isTaskBusy}
+          aria-busy={isTaskBusy || undefined}
           onClick={() => onRunTask(task, 'full_tree', false)}
           className={btnGhostCls}
         >
@@ -148,6 +162,7 @@ export function TaskActionButtons({ task, isTaskBusy }: { task: SyncTask; isTask
           type="button"
           title="直接遍历本地 Rclone 挂载目录执行对账"
           disabled={isTaskBusy}
+          aria-busy={isTaskBusy || undefined}
           onClick={() => onRunTask(task, 'full_local', false)}
           className={btnGhostCls}
         >

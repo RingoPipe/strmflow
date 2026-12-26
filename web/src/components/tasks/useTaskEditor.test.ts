@@ -724,4 +724,30 @@ describe('useTaskEditor', () => {
       expect.objectContaining({ type: 'success', text: '同步任务已保存' })
     );
   });
+
+  it('resets pickerDriveId when closing a draft or switching the draft drive_id', () => {
+    const params = makeParams();
+    const { result } = renderHook(() => useTaskEditor(params));
+
+    act(() => {
+      result.current.openEditTask(params.tasks[0]);
+      result.current.setPickerDriveId('drv-1');
+    });
+    expect(result.current.pickerDriveId).toBe('drv-1');
+
+    act(() => {
+      result.current.setEditing({ ...result.current.editing!, drive_id: 'drv-2' });
+    });
+    expect(result.current.pickerDriveId).toBeNull();
+
+    act(() => {
+      result.current.setPickerDriveId('drv-2');
+    });
+    expect(result.current.pickerDriveId).toBe('drv-2');
+
+    act(() => {
+      result.current.setEditing(null);
+    });
+    expect(result.current.pickerDriveId).toBeNull();
+  });
 });

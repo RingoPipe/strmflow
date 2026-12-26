@@ -57,4 +57,16 @@ describe('taskReportHelpers', () => {
     );
     expect(getSampleActionClassName('[META] A.nfo')).toBeUndefined();
   });
+
+  it('guards formatMetaSize, groupDuplicateConflicts, and getSampleActionClassName against malformed inputs', () => {
+    expect(formatMetaSize(Number.NaN)).toBe('0.0 MB');
+    expect(formatMetaSize(Number.POSITIVE_INFINITY)).toBe('0.0 MB');
+    expect(groupDuplicateConflicts(null as unknown as [])).toEqual([]);
+    expect(
+      groupDuplicateConflicts([
+        null as unknown as Parameters<typeof groupDuplicateConflicts>[0][number],
+      ])
+    ).toEqual([]);
+    expect(getSampleActionClassName(undefined as unknown as string)).toBeUndefined();
+  });
 });

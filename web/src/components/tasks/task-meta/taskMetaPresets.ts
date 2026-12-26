@@ -63,5 +63,7 @@ export function applyMetaDownloadSourceChange(editing: SyncTask, value: string):
 }
 
 export function normalizeMaxMetaSizeMb(rawValue: string): number {
-  return Math.max(0, Number(rawValue) || 0);
+  const parsed = Number(rawValue);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return parsed;
 }

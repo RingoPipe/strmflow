@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { PathDisplay } from '../../ui/PathDisplay';
 import { ScrollableRegion } from '../../ui/ScrollableRegion';
@@ -14,16 +15,20 @@ export function TaskReportDuplicateConflictsSection({
   dupSkippedCount,
   groupedConflicts,
 }: TaskReportDuplicateConflictsSectionProps) {
+  const headingId = useId();
   return (
-    <section className="rounded-md border border-border-default bg-surface-card overflow-hidden">
+    <section
+      aria-labelledby={headingId}
+      className="rounded-md border border-border-default bg-surface-card overflow-hidden"
+    >
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border-default bg-surface-subtle text-xs">
         <div className="flex items-center gap-1.5 min-w-0 font-medium text-amber-700 dark:text-amber-400">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate">
+          <h3 id={headingId} className="truncate font-medium">
             {dupSkippedCount > 0
               ? `发现 ${dupSkippedCount} 个重名冲突 STRM，已跳过生成（建议先合并同名目录）`
               : `已强制生成 ${totalConflicts} 个存在重名冲突的 STRM`}
-          </span>
+          </h3>
         </div>
         <span className="text-[11px] text-ink-muted shrink-0 font-mono tabular-nums">
           {groupedConflicts.length} 组

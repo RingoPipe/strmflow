@@ -216,4 +216,74 @@ describe('TaskDirPickerModal', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('aborts in-flight browseTree requests on close and normalizes trailing slashes in picked paths', async () => {
+    const user = userEvent.setup();
+    let capturedSignal: AbortSignal | undefined;
+    let rejectPending!: (err: Error) => void;
+    const onConfirm = vi.fn();
+
+    vi.spyOn(drivesApi, 'browseTree')
+      .mockImplementationOnce(
+        (_rootId, _parentId, opts) =>
+          new Promise((_resolve, reject) => {
+            capturedSignal = opts?.signal;
+            rejectPending = reject;
+          })
+      )
+      .mockResolvedValueOnce({
+        parent_id: 'drv-norm',
+        current_path: '/Media/',
+        items: [
+          makeNode({ id: 'dir-1', name: 'Movies', drive_id: 'drv-norm', parent_id: 'drv-norm' }),
+        ],
+      });
+
+    const { rerender } = render(
+      <TaskDirPickerModal
+        open
+        driveId="drv-norm"
+        driveName="Norm Drive"
+        onConfirm={onConfirm}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(capturedSignal?.aborted).toBe(false);
+
+    rerender(
+      <TaskDirPickerModal
+        open={false}
+        driveId="drv-norm"
+        driveName="Norm Drive"
+        onConfirm={onConfirm}
+        onClose={vi.fn()}
+      />
+    );
+    expect(capturedSignal?.aborted).toBe(true);
+
+    rejectPending(new Error('stale browse error'));
+    await Promise.resolve();
+    expect(getToasts()).toEqual([]);
+
+    rerender(
+      <TaskDirPickerModal
+        open
+        driveId="drv-norm"
+        driveName="Norm Drive"
+        onConfirm={onConfirm}
+        onClose={vi.fn()}
+      />
+    );
+
+    await screen.findByText('Movies');
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: '添加所选目录' }));
+    expect(onConfirm).toHaveBeenCalledWith([
+      expect.objectContaining({
+        cloud_path: '/Media/Movies',
+        cloud_folder_id: 'dir-1',
+      }),
+    ]);
+  });
 });

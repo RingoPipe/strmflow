@@ -1,16 +1,19 @@
 import { useState } from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { SyncTask } from '../../types/tasks';
 import { makeAccount, makeDrive, makePool, makeTask } from '../../test/fixtures';
 import { TaskScheduleTab } from './TaskScheduleTab';
+import type { TaskFieldErrors } from './taskValidation';
 
 function Harness({
   initialTask,
+  fieldErrors,
   onChangeSpy,
 }: {
   initialTask: SyncTask;
+  fieldErrors?: TaskFieldErrors;
   onChangeSpy?: (next: SyncTask) => void;
 }) {
   const [editing, setEditing] = useState(initialTask);
@@ -24,6 +27,7 @@ function Harness({
         makeAccount({ id: 'acc-1', enabled: true, read_only_lock: false }),
         makeAccount({ id: 'acc-2', enabled: true, read_only_lock: false }),
       ]}
+      fieldErrors={fieldErrors}
       onChange={(next) => {
         setEditing(next);
         onChangeSpy?.(next);
@@ -117,5 +121,43 @@ describe('TaskScheduleTab', () => {
     const afterCaps = onChangeSpy.mock.calls[onChangeSpy.mock.calls.length - 1]?.[0] as SyncTask;
     expect(afterCaps.meta_download_cap).toBe(16);
     expect(afterCaps.meta_upload_cap).toBe(14);
+  });
+
+  it('clamps negative or fractional intervals and exposes inline validation alerts', () => {
+    const onChangeSpy = vi.fn();
+    render(
+      <Harness
+        initialTask={makeTask({
+          poll_interval_seconds: 300,
+          full_sync_interval_hours: 12,
+        })}
+        fieldErrors={{
+          poll_interval_seconds: '增量轮询间隔须为大于等于 0 的整数',
+          full_sync_interval_hours: '定期全量对账间隔须为大于等于 0 的整数',
+        }}
+        onChangeSpy={onChangeSpy}
+      />
+    );
+
+    const pollInput = screen.getByLabelText(/增量轮询间隔/, { selector: 'input' });
+    const fullSyncInput = screen.getByLabelText(/定期全量对账/, { selector: 'input' });
+    expect(pollInput).toHaveAttribute('aria-invalid', 'true');
+    expect(fullSyncInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getAllByRole('alert')).toHaveLength(2);
+
+    fireEvent.change(pollInput, { target: { value: '-10' } });
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ poll_interval_seconds: 0 })
+    );
+
+    fireEvent.change(pollInput, { target: { value: '180.9' } });
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ poll_interval_seconds: 180 })
+    );
+
+    fireEvent.change(fullSyncInput, { target: { value: '6.8' } });
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ full_sync_interval_hours: 6 })
+    );
   });
 });

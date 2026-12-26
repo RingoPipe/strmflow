@@ -23,24 +23,35 @@ export function TaskDirPickerModal({
 }) {
   const [checkedDirs, setCheckedDirs] = useState<Record<string, TaskFolderMapping>>({});
 
-  const { currentPath, breadcrumbs, items, loading, browse } = useCloudTreeBrowser<CloudNode>({
-    initialRootId: driveId,
-    onError: (err) => notify('error', err.message),
-  });
+  const { currentPath, breadcrumbs, items, loading, browse, reset } =
+    useCloudTreeBrowser<CloudNode>({
+      initialRootId: driveId,
+      onError: (err) => notify('error', err.message),
+    });
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      reset();
+      return;
+    }
     setCheckedDirs({});
     void browse(driveId, driveName || driveId);
-  }, [open, driveId, driveName, browse]);
+    return () => {
+      reset();
+    };
+  }, [open, driveId, driveName, browse, reset]);
 
   const pickerDirs = useMemo(
-    () => items.filter((i) => i.is_dir).sort((a, b) => FILE_NAME_COLLATOR.compare(a.name, b.name)),
+    () =>
+      (Array.isArray(items) ? items : [])
+        .filter((i) => i && i.is_dir)
+        .sort((a, b) => FILE_NAME_COLLATOR.compare(a.name, b.name)),
     [items]
   );
 
   const toggleDir = (dir: CloudNode) => {
-    const full = currentPath === '/' ? `/${dir.name}` : `${currentPath}/${dir.name}`;
+    const normalizedBase = (currentPath || '/').replace(/\/+$/, '');
+    const full = !normalizedBase ? `/${dir.name}` : `${normalizedBase}/${dir.name}`;
     setCheckedDirs((prev) => {
       const next = { ...prev };
       if (next[dir.id]) delete next[dir.id];

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ActiveJob } from '../../types/common';
 import type { AppConfig } from '../../types/config';
 import type { DriveRecord } from '../../types/drives';
@@ -70,6 +70,19 @@ export function useTaskEditor({
 
   const [pickerDriveId, setPickerDriveId] = useState<string | null>(null);
   const pickerDrive = pickerDriveId ? drives.find((d) => d.drive_id === pickerDriveId) : undefined;
+  const prevEditingRef = useRef<SyncTask | null>(editing);
+
+  useEffect(() => {
+    const prev = prevEditingRef.current;
+    prevEditingRef.current = editing;
+    if (prev && !editing) {
+      setPickerDriveId(null);
+      return;
+    }
+    if (prev && editing && prev.drive_id !== editing.drive_id) {
+      setPickerDriveId(null);
+    }
+  }, [editing]);
 
   return {
     kw,

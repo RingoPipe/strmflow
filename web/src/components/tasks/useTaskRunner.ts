@@ -16,6 +16,7 @@ interface TrackedTaskRun {
   dryRun: boolean;
   seenActive: boolean;
   inFlight: boolean;
+  pollSeq: number;
 }
 
 interface UseTaskRunnerParams {
@@ -93,6 +94,8 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
       abortPollRequest(jobId);
       const controller = new AbortController();
       pollControllersRef.current.set(jobId, controller);
+      const pollSeq = entry.pollSeq + 1;
+      entry.pollSeq = pollSeq;
       entry.inFlight = true;
       try {
         const outcome = await tasksApi.getTaskRunStatus(jobId, { signal: controller.signal });
@@ -101,8 +104,16 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
         }
         if (!mountedRef.current || controller.signal.aborted) return;
         const current = trackedRunsRef.current.get(jobId);
-        if (!current) return;
+        if (!current || current.pollSeq !== pollSeq) return;
         current.inFlight = false;
+
+        if (!outcome || typeof outcome !== 'object') {
+          trackedRunsRef.current.delete(jobId);
+          setRunningTaskId((prev) => (prev === current.task.id ? '' : prev));
+          setRunningLabel((prev) => (trackedRunsRef.current.size === 0 ? '' : prev));
+          triggerJobPoll();
+          return;
+        }
 
         if (outcome.status === 'running') {
           const timer = setTimeout(() => {
@@ -122,6 +133,8 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
           setReportCtx({ task: current.task, mode: current.mode, dryRun: current.dryRun });
           const toast = formatTaskRunCompletionToast(current.task.name, rep);
           notify(toast.type, toast.message);
+        } else if (outcome.status === 'completed') {
+          notify('success', `${current.task.name} 同步已完成`);
         } else if (outcome.status === 'failed') {
           notify('error', outcome.error || `${current.task.name} 执行失败`);
         }
@@ -140,7 +153,8 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
           return;
         }
         const current = trackedRunsRef.current.get(jobId);
-        if (current) {
+        if (current && current.pollSeq === pollSeq) {
+          current.inFlight = false;
           trackedRunsRef.current.delete(jobId);
           setRunningTaskId((prev) => (prev === current.task.id ? '' : prev));
           setRunningLabel((prev) => (trackedRunsRef.current.size === 0 ? '' : prev));
@@ -171,6 +185,9 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
       duplicatePolicy: DuplicateStrmPolicy = 'skip'
     ) => {
       if (inFlightStartsRef.current.has(task.id)) return;
+      for (const tracked of trackedRunsRef.current.values()) {
+        if (tracked.task.id === task.id) return;
+      }
       inFlightStartsRef.current.add(task.id);
       const label = formatTaskRunLabel(mode, dryRun, duplicatePolicy);
       setRunningTaskId(task.id);
@@ -185,8 +202,8 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
         );
         if (!mountedRef.current) return;
         scheduleJobPoll(250);
-        if (!startedRes.started) {
-          notify('info', startedRes.message || `任务「${task.name}」已有正在运行的后台同步任务`);
+        if (!startedRes || !startedRes.started) {
+          notify('info', startedRes?.message || `任务「${task.name}」已有正在运行的后台同步任务`);
           setRunningTaskId((prev) => (prev === task.id ? '' : prev));
           setRunningLabel((prev) => (trackedRunsRef.current.size === 0 ? '' : prev));
           return;
@@ -194,6 +211,7 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
         notify('info', `已启动「${task.name}」${label}，可在顶部状态栏或日志中心查看实时进度`);
         if (startedRes.job_id) {
           clearPollTimer(startedRes.job_id);
+          abortPollRequest(startedRes.job_id);
           trackedRunsRef.current.set(startedRes.job_id, {
             jobId: startedRes.job_id,
             task,
@@ -201,6 +219,7 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
             dryRun,
             seenActive: false,
             inFlight: false,
+            pollSeq: 0,
           });
           const timer = setTimeout(() => {
             void checkTrackedRun(startedRes.job_id);
@@ -220,7 +239,7 @@ export function useTaskRunner({ tasks, activeJobs }: UseTaskRunnerParams) {
         inFlightStartsRef.current.delete(task.id);
       }
     },
-    [checkTrackedRun, clearPollTimer, scheduleJobPoll, triggerJobPoll]
+    [abortPollRequest, checkTrackedRun, clearPollTimer, scheduleJobPoll, triggerJobPoll]
   );
 
   const taskForReport = report

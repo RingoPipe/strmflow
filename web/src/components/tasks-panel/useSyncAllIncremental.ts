@@ -22,7 +22,7 @@ export function useSyncAllIncremental() {
     setSyncingAll(true);
     try {
       const res = await integrationsApi.actionSyncAllIncremental();
-      notify('success', res.message);
+      notify('success', res?.message || '已触发全盘增量同步');
       triggerJobPoll();
       void Promise.resolve(refreshTasksDomain()).catch(() => undefined);
     } catch (e: unknown) {

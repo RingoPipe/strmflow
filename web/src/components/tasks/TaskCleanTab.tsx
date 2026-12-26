@@ -1,12 +1,31 @@
 import type { SyncTask } from '../../types/tasks';
 import { FieldInput, FormRow, Switch } from '../ui/FormControls';
 import { inputCls } from '../ui/styles';
+import type { TaskFieldErrors } from './taskValidation';
+
+function parseMaxDeleteCount(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 200;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed === 0) return 200;
+  return Math.max(1, Math.floor(parsed));
+}
+
+function parseMaxDeleteRatio(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 0.15;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed === 0) return 0.15;
+  return Math.min(1, Math.max(0.01, parsed));
+}
 
 export function TaskCleanTab({
   editing,
+  fieldErrors = {},
   onChange,
 }: {
   editing: SyncTask;
+  fieldErrors?: TaskFieldErrors;
   onChange: (next: SyncTask) => void;
 }) {
   return (
@@ -56,21 +75,26 @@ export function TaskCleanTab({
       </FormRow>
       {editing.circuit_breaker_enabled && (
         <>
-          <FormRow label="单次删除数量上限">
+          <FormRow label="单次删除数量上限" error={fieldErrors.max_delete_count}>
             <FieldInput
               type="number"
               min={1}
+              step={1}
               value={editing.max_delete_count}
               onChange={(e) =>
                 onChange({
                   ...editing,
-                  max_delete_count: Number(e.target.value) || 200,
+                  max_delete_count: parseMaxDeleteCount(e.target.value),
                 })
               }
               className={`${inputCls} font-mono text-xs w-44`}
             />
           </FormRow>
-          <FormRow label="单次删除比例上限" tip="0.01 ~ 1.0，如 0.15 表示 15%">
+          <FormRow
+            label="单次删除比例上限"
+            tip="0.01 ~ 1.0，如 0.15 表示 15%"
+            error={fieldErrors.max_delete_ratio}
+          >
             <FieldInput
               type="number"
               step="0.01"
@@ -80,7 +104,7 @@ export function TaskCleanTab({
               onChange={(e) =>
                 onChange({
                   ...editing,
-                  max_delete_ratio: Number(e.target.value) || 0.15,
+                  max_delete_ratio: parseMaxDeleteRatio(e.target.value),
                 })
               }
               className={`${inputCls} font-mono text-xs w-44`}

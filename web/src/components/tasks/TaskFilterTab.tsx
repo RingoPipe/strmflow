@@ -1,12 +1,21 @@
 import type { SyncTask } from '../../types/tasks';
 import { FieldInput, FormRow, Switch } from '../ui/FormControls';
 import { inputCls } from '../ui/styles';
+import type { TaskFieldErrors } from './taskValidation';
+
+function parseNonNegativeNumber(raw: string): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return parsed;
+}
 
 export function TaskFilterTab({
   editing,
+  fieldErrors = {},
   onChange,
 }: {
   editing: SyncTask;
+  fieldErrors?: TaskFieldErrors;
   onChange: (next: SyncTask) => void;
 }) {
   return (
@@ -18,7 +27,11 @@ export function TaskFilterTab({
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>
-      <FormRow label="最小文件体积 (MB)" tip="小于该值的视频文件将跳过">
+      <FormRow
+        label="最小文件体积 (MB)"
+        tip="小于该值的视频文件将跳过"
+        error={fieldErrors.min_video_size_mb}
+      >
         <FieldInput
           type="number"
           min={0}
@@ -26,7 +39,7 @@ export function TaskFilterTab({
           onChange={(e) =>
             onChange({
               ...editing,
-              min_video_size_mb: Math.max(0, Number(e.target.value) || 0),
+              min_video_size_mb: parseNonNegativeNumber(e.target.value),
             })
           }
           className={`${inputCls} font-mono text-xs w-44`}

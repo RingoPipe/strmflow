@@ -14,23 +14,33 @@ export interface TaskReportMetricItem {
   warn: boolean;
 }
 
+function safeNonNegativeCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 export function formatMetaSize(bytes: number): string {
-  const mb = Math.max(0, bytes) / (1024 * 1024);
+  const safeBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  const mb = safeBytes / (1024 * 1024);
   return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
 }
 
 export function groupDuplicateConflicts(
   conflicts: DuplicateStrmConflict[]
 ): GroupedDuplicateConflict[] {
+  if (!Array.isArray(conflicts)) return [];
   return Object.values(
     conflicts.reduce<Record<string, GroupedDuplicateConflict>>((acc, item) => {
-      const key = `${item.conflict_kind}::${item.conflict_target}::${item.duplicate_count}`;
+      if (!item || typeof item !== 'object') return acc;
+      const kind = item.conflict_kind || 'duplicate_file';
+      const target = item.conflict_target || '';
+      const count = safeNonNegativeCount(item.duplicate_count);
+      const key = `${kind}::${target}::${count}`;
       if (!acc[key]) {
         acc[key] = {
           key,
-          conflict_kind: item.conflict_kind,
-          conflict_target: item.conflict_target,
-          duplicate_count: item.duplicate_count,
+          conflict_kind: kind,
+          conflict_target: target,
+          duplicate_count: count,
           items: [],
         };
       }
@@ -45,22 +55,25 @@ export function buildReportMetricItems(
   dupSkippedCount: number,
   oversizedSkippedCount: number
 ): TaskReportMetricItem[] {
+  const safeDupSkipped = safeNonNegativeCount(dupSkippedCount);
+  const safeOversizedSkipped = safeNonNegativeCount(oversizedSkippedCount);
   return [
-    { k: '新建', v: report.strm_created, warn: false },
-    { k: '更新', v: report.strm_updated, warn: false },
-    { k: '删除', v: report.strm_deleted, warn: false },
-    { k: '目录合并删', v: report.folders_fast_deleted, warn: false },
-    { k: '下载元数据', v: report.meta_downloaded, warn: false },
-    { k: '上传元数据', v: report.meta_uploaded, warn: false },
-    { k: '清理元数据', v: report.meta_deleted_or_gc, warn: false },
-    ...(dupSkippedCount > 0 ? [{ k: '跳过重名', v: dupSkippedCount, warn: true }] : []),
-    ...(oversizedSkippedCount > 0
-      ? [{ k: '跳过超大元数据', v: oversizedSkippedCount, warn: true }]
+    { k: '新建', v: safeNonNegativeCount(report.strm_created), warn: false },
+    { k: '更新', v: safeNonNegativeCount(report.strm_updated), warn: false },
+    { k: '删除', v: safeNonNegativeCount(report.strm_deleted), warn: false },
+    { k: '目录合并删', v: safeNonNegativeCount(report.folders_fast_deleted), warn: false },
+    { k: '下载元数据', v: safeNonNegativeCount(report.meta_downloaded), warn: false },
+    { k: '上传元数据', v: safeNonNegativeCount(report.meta_uploaded), warn: false },
+    { k: '清理元数据', v: safeNonNegativeCount(report.meta_deleted_or_gc), warn: false },
+    ...(safeDupSkipped > 0 ? [{ k: '跳过重名', v: safeDupSkipped, warn: true }] : []),
+    ...(safeOversizedSkipped > 0
+      ? [{ k: '跳过超大元数据', v: safeOversizedSkipped, warn: true }]
       : []),
   ];
 }
 
 export function getSampleActionClassName(action: string): string | undefined {
+  if (typeof action !== 'string') return undefined;
   if (action.startsWith('[+STRM]')) {
     return 'text-emerald-700 dark:text-emerald-400';
   }
