@@ -13,11 +13,18 @@ export function sanitizeButtonsDraft(
           url: btn.url.trim(),
           style: (btn.style ?? '').trim(),
         }))
-        .filter(
-          (btn) => btn.text.length > 0 && btn.url.length > 0 && isSafeTelegramButtonUrl(btn.url)
-        )
+        .filter((btn) => btn.text.length > 0 && btn.url.length > 0)
     )
     .filter((row) => row.length > 0);
+}
+
+export function hasUnsafeTelegramButtonUrl(rows: TelegramInlineButtonTemplate[][]): boolean {
+  return rows.some((row) =>
+    row.some((btn) => {
+      const url = btn.url.trim();
+      return url.length > 0 && !isSafeTelegramButtonUrl(url);
+    })
+  );
 }
 
 export function serializeButtons(rows: TelegramInlineButtonTemplate[][]): string {

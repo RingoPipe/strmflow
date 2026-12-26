@@ -10,7 +10,8 @@ const HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const SENSITIVE_HEADER_RE =
   /(?:authorization|cookie|token|secret|key|password|passwd|credential|auth)/i;
 const SAFE_TELEGRAM_BUTTON_SCHEME_RE = /^(?:https?:\/\/|tg:\/\/)/i;
-const TEMPLATE_TOKEN_PREFIX_RE = /^\{\{[a-zA-Z0-9_.-]+\}\}/;
+const TEMPLATE_TOKEN_PREFIX_RE = /^\{\{\s*(?:#if\s+[^}]+|[a-zA-Z0-9_.-]+)\s*\}\}/;
+const UNSAFE_BUTTON_SCHEME_RE = /(?:^|[\s}])(?:javascript|data|vbscript|file):/i;
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -181,27 +182,6 @@ export function validateTemplatePayload(
   if (text.includes('\u0000')) {
     return '模板内容不能包含空字节控制字符';
   }
-  let idx = 0;
-  let depth = 0;
-  while (idx < text.length) {
-    if (text[idx] === '{' && text[idx + 1] === '{') {
-      depth += 1;
-      idx += 2;
-      continue;
-    }
-    if (text[idx] === '}' && text[idx + 1] === '}') {
-      if (depth === 0) {
-        return '模板占位符 {{ }} 未正确闭合';
-      }
-      depth -= 1;
-      idx += 2;
-      continue;
-    }
-    idx += 1;
-  }
-  if (depth !== 0) {
-    return '模板占位符 {{ }} 未正确闭合';
-  }
   return undefined;
 }
 
@@ -209,6 +189,7 @@ export function isSafeTelegramButtonUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return true;
   if (hasControlChar(trimmed)) return false;
+  if (UNSAFE_BUTTON_SCHEME_RE.test(trimmed)) return false;
   if (TEMPLATE_TOKEN_PREFIX_RE.test(trimmed)) return true;
   return SAFE_TELEGRAM_BUTTON_SCHEME_RE.test(trimmed);
 }

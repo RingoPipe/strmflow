@@ -536,14 +536,14 @@ describe('NotifyPipelinesPanel', () => {
     });
     expect(axeResults.violations).toEqual([]);
 
-    // Switch to Custom Notify tab and enter an unsafe URL scheme + unclosed template placeholder
+    // Switch to Custom Notify tab and enter an unsafe URL scheme + NUL byte in body template
     await user.click(screen.getByRole('tab', { name: '自定义推送' }));
     const urlInput = screen.getByLabelText(/请求 URL/);
     await user.clear(urlInput);
     await user.type(urlInput, 'javascript:alert(1)');
 
     const bodyInput = screen.getByLabelText('Body 模板');
-    fireEvent.change(bodyInput, { target: { value: '{"msg":"{{unclosed"}' } });
+    fireEvent.change(bodyInput, { target: { value: '{"msg":"bad\u0000value"}' } });
 
     await user.click(screen.getAllByRole('button', { name: /保存配置/ })[0]);
     expect(onSaveConfig).not.toHaveBeenCalled();
@@ -552,10 +552,12 @@ describe('NotifyPipelinesPanel', () => {
     expect(bodyInput).toHaveAttribute('aria-invalid', 'true');
     expect(bodyInput).toHaveAttribute('aria-describedby');
 
-    // Fix URL and template; saving normalizes redacted secrets to empty string so server preserves them
+    // Fix URL and use compact nested DingTalk JSON; saving normalizes redacted secrets to empty string
     await user.clear(urlInput);
     await user.type(urlInput, 'https://hooks.example.com/v2');
-    fireEvent.change(bodyInput, { target: { value: '{"msg":"{{content}}"}' } });
+    fireEvent.change(bodyInput, {
+      target: { value: '{"msgtype":"text","text":{"content":"{{title}}\\n{{content}}"}}' },
+    });
 
     expect(urlInput).not.toHaveAttribute('aria-invalid', 'true');
     expect(bodyInput).not.toHaveAttribute('aria-invalid', 'true');

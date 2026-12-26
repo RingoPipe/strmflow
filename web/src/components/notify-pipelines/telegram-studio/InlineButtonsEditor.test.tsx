@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { sanitizeButtonsDraft } from './draft-helpers/buttonHelpers';
+import { hasUnsafeTelegramButtonUrl, sanitizeButtonsDraft } from './draft-helpers/buttonHelpers';
 import { InlineButtonsEditor } from './InlineButtonsEditor';
 import {
   MAX_INLINE_BUTTONS_PER_ROW,
@@ -129,12 +129,20 @@ describe('InlineButtonsEditor', () => {
     expect(screen.queryByRole('button', { name: /填入/ })).not.toBeInTheDocument();
   });
 
-  it('flags unsafe button URL schemes with aria-invalid and strips them in sanitizeButtonsDraft', () => {
+  it('flags unsafe button URL schemes with aria-invalid, accepts conditional/spaced templates, and does not silently drop buttons', () => {
+    const conditionalUrl = '{{#if emby_url}}{{emby_url}}{{else}}{{tmdb_url}}{{/if}}';
+    const spacedUrl = '{{ emby_url }}';
     render(
       <InlineButtonsEditor
         event="emby_event"
         viewMode="split"
-        buttonsDraft={[[{ text: '危险链接', url: 'javascript:alert(1)', style: '' }]]}
+        buttonsDraft={[
+          [
+            { text: '危险链接', url: 'javascript:alert(1)', style: '' },
+            { text: '条件链接', url: conditionalUrl, style: 'primary' },
+            { text: '空格变量', url: spacedUrl, style: '' },
+          ],
+        ]}
         inlineButtonsDisabled={false}
         onAddRow={vi.fn()}
         onAddButtonInRow={vi.fn()}
@@ -144,26 +152,25 @@ describe('InlineButtonsEditor', () => {
       />
     );
 
-    const urlInput = screen.getByLabelText('第 1 行按钮 1 链接');
-    expect(urlInput).toHaveAttribute('aria-invalid', 'true');
-    const errorId = urlInput.getAttribute('aria-describedby');
+    const unsafeUrlInput = screen.getByLabelText('第 1 行按钮 1 链接');
+    expect(unsafeUrlInput).toHaveAttribute('aria-invalid', 'true');
+    const errorId = unsafeUrlInput.getAttribute('aria-describedby');
     expect(errorId).toBeTruthy();
     expect(screen.getByRole('alert')).toHaveAttribute('id', errorId);
     expect(screen.getByRole('alert')).toHaveTextContent('按钮链接仅支持');
 
-    expect(
-      sanitizeButtonsDraft([
-        [
-          { text: '危险链接', url: 'javascript:alert(1)', style: '' },
-          { text: '安全链接', url: 'https://emby.example.com', style: 'primary' },
-          { text: '模板变量', url: '{{emby_url}}', style: '' },
-        ],
-      ])
-    ).toEqual([
+    expect(screen.getByLabelText('第 1 行按钮 2 链接')).not.toHaveAttribute('aria-invalid');
+    expect(screen.getByLabelText('第 1 行按钮 3 链接')).not.toHaveAttribute('aria-invalid');
+
+    const rows = [
       [
-        { text: '安全链接', url: 'https://emby.example.com', style: 'primary' },
-        { text: '模板变量', url: '{{emby_url}}', style: '' },
+        { text: '危险链接', url: 'javascript:alert(1)', style: '' },
+        { text: '条件链接', url: conditionalUrl, style: 'primary' },
+        { text: '空格变量', url: spacedUrl, style: '' },
       ],
-    ]);
+    ];
+    expect(hasUnsafeTelegramButtonUrl(rows)).toBe(true);
+    expect(hasUnsafeTelegramButtonUrl([[rows[0][1], rows[0][2]]])).toBe(false);
+    expect(sanitizeButtonsDraft(rows)).toEqual(rows);
   });
 });

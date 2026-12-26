@@ -260,12 +260,12 @@ describe('OutboundWebhookModal', () => {
           item: makeWebhook({
             url: 'javascript:alert(1)',
             format: 'custom_template',
-            custom_body_template: '{{unclosed',
+            custom_body_template: 'bad\u0000tpl',
           }),
         }}
         fieldErrors={{
           url: '仅支持 http:// 或 https:// 协议的 URL',
-          custom_body_template: '模板占位符 {{ }} 未正确闭合',
+          custom_body_template: '模板内容不能包含空字节控制字符',
         }}
         onChange={vi.fn()}
         onSave={vi.fn()}
@@ -291,13 +291,15 @@ describe('OutboundWebhookModal', () => {
         .some((el) => el.textContent?.includes('http://'))
     ).toBe(true);
 
-    // Valid URL with redacted secret/header sanitizes before calling API and handles malformed response
+    // Valid URL with empty custom_body_template and redacted secret/header passes preflight, sanitizes secrets, and handles malformed response
     rerender(
       <OutboundWebhookModal
         editing={{
           idx: 0,
           item: makeWebhook({
             url: 'https://example.com/hook',
+            format: 'custom_template',
+            custom_body_template: '',
             secret: '[REDACTED]',
             headers: { Authorization: '[REDACTED]', 'X-App': 'strmflow' },
           }),

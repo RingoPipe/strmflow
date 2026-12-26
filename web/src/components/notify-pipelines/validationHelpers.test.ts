@@ -77,26 +77,47 @@ describe('validationHelpers', () => {
     expect(validateCustomHeaders({ 'X-Test': 'abc\u0000def' })).toContain('换行或控制字符');
   });
 
-  it('validates payload templates for required content, null bytes, and balanced placeholders', () => {
+  it('validates payload templates for required content, null bytes, and compact nested JSON', () => {
     expect(validateTemplatePayload('{"action":"{{ACTION}}"}', { required: true })).toBeUndefined();
+    expect(
+      validateTemplatePayload('{"msg_type":"text","content":{"text":"{{title}}\\n{{content}}"}}', {
+        required: true,
+      })
+    ).toBeUndefined();
+    expect(
+      validateTemplatePayload('{"msgtype":"text","text":{"content":"{{title}}\\n{{content}}"}}', {
+        required: true,
+      })
+    ).toBeUndefined();
+    expect(
+      validateTemplatePayload('{"event":{"action":"{{ACTION}}"}}', { required: false })
+    ).toBeUndefined();
     expect(validateTemplatePayload('', { required: false })).toBeUndefined();
+    expect(validateTemplatePayload('   ', { required: false })).toBeUndefined();
     expect(
       validateTemplatePayload('   ', { required: true, requiredMessage: '请填写自定义 Body 模板' })
     ).toBe('请填写自定义 Body 模板');
     expect(validateTemplatePayload('hello\u0000world')).toContain('空字节');
-    expect(validateTemplatePayload('{"a":"{{ACTION}"}')).toContain('未正确闭合');
-    expect(validateTemplatePayload('{"a":"ACTION}}"}')).toContain('未正确闭合');
   });
 
-  it('validates Telegram inline button URLs against unsafe schemes', () => {
+  it('validates Telegram inline button URLs against unsafe schemes while allowing template expressions', () => {
     expect(isSafeTelegramButtonUrl('')).toBe(true);
     expect(isSafeTelegramButtonUrl('https://emby.example.com/item/1')).toBe(true);
     expect(isSafeTelegramButtonUrl('http://127.0.0.1:8096')).toBe(true);
     expect(isSafeTelegramButtonUrl('tg://resolve?domain=strmflow')).toBe(true);
     expect(isSafeTelegramButtonUrl('{{emby_url}}')).toBe(true);
+    expect(isSafeTelegramButtonUrl('{{ emby_url }}')).toBe(true);
+    expect(isSafeTelegramButtonUrl('{{#if emby_url}}{{emby_url}}{{else}}{{tmdb_url}}{{/if}}')).toBe(
+      true
+    );
+    expect(
+      isSafeTelegramButtonUrl('{{#if emby_url}}https://emby.test{{else}}https://tmdb.org{{/if}}')
+    ).toBe(true);
     expect(isSafeTelegramButtonUrl('javascript:alert(1)')).toBe(false);
     expect(isSafeTelegramButtonUrl('data:text/html,<h1>x</h1>')).toBe(false);
     expect(isSafeTelegramButtonUrl('vbscript:msgbox(1)')).toBe(false);
+    expect(isSafeTelegramButtonUrl('file:///etc/passwd')).toBe(false);
+    expect(isSafeTelegramButtonUrl('{{#if emby_url}}javascript:alert(1){{/if}}')).toBe(false);
     expect(isSafeTelegramButtonUrl('https://example.com/\nfoo')).toBe(false);
   });
 

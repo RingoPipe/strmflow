@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { integrationsApi } from '../../../../api/integrations';
 import { notify } from '../../../../stores/toastStore';
 import type { TelegramConfig } from '../../types';
-import { saveNamedTemplate, startBlankTemplate } from './studioDraftSaveActions';
+import { saveNamedTemplate, saveOrApplyDraft, startBlankTemplate } from './studioDraftSaveActions';
 import type { UseTelegramStudioActionsParams } from './types';
 import { useTelegramStudioRemoteActions } from './useTelegramStudioRemoteActions';
 
@@ -191,5 +191,37 @@ describe('telegram studio action submodules', () => {
       })
     );
     expect(mockedNotify).toHaveBeenCalledWith('success', '测试消息已发送');
+  });
+
+  it('blocks saving unsafe button URLs instead of silently dropping them and preserves conditional/spaced URLs', () => {
+    const unsafeParams = makeParams({
+      activeTab: 'standard',
+      buttonsDraft: [[{ text: 'Bad', url: 'javascript:alert(1)', style: '' }]],
+    });
+    saveOrApplyDraft(unsafeParams);
+    expect(unsafeParams.onApply).not.toHaveBeenCalled();
+    expect(unsafeParams.onClose).not.toHaveBeenCalled();
+    expect(unsafeParams.handleSelectTab).toHaveBeenCalledWith('buttons');
+    expect(mockedNotify).toHaveBeenCalledWith(
+      'error',
+      '底部按钮存在不合法的链接协议，请修正后再保存'
+    );
+
+    const conditionalButtons = [
+      [
+        {
+          text: 'Play',
+          url: '{{#if emby_url}}{{emby_url}}{{else}}{{tmdb_url}}{{/if}}',
+          style: 'primary',
+        },
+        { text: 'Alt', url: '{{ emby_url }}', style: '' },
+      ],
+    ];
+    const validParams = makeParams({ buttonsDraft: conditionalButtons });
+    saveOrApplyDraft(validParams);
+    expect(validParams.onApply).toHaveBeenCalledWith(
+      expect.objectContaining({ inlineButtons: conditionalButtons })
+    );
+    expect(validParams.onClose).toHaveBeenCalled();
   });
 });

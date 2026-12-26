@@ -45,8 +45,7 @@ export function validateOutboundWebhookFields(item: OutboundWebhookConfig) {
     custom_body_template:
       item.format === 'custom_template'
         ? validateTemplatePayload(item.custom_body_template, {
-            required: true,
-            requiredMessage: '请填写自定义 Body 模板',
+            required: false,
           })
         : undefined,
   };

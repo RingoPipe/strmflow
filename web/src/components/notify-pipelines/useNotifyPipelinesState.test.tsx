@@ -255,7 +255,7 @@ describe('useNotifyPipelinesState', () => {
       enabled: true,
       url: 'https://hooks.example.com/notify',
       headers: { Authorization: '[REDACTED]', 'Bad Header': 'val' },
-      body_template: '{"msg":"{{unclosed"}',
+      body_template: '{"msg":"bad\u0000value"}',
     };
 
     vi.spyOn(authApi, 'getOverview').mockResolvedValue(makeOverview());
@@ -270,9 +270,9 @@ describe('useNotifyPipelinesState', () => {
     expect(saveSpy).not.toHaveBeenCalled();
     expect(result.current.channelErrors['telegram.api_base_url']).toContain('http://');
     expect(result.current.channelErrors['custom.headers']).toContain('非法字符');
-    expect(result.current.channelErrors['custom.body_template']).toContain('未正确闭合');
+    expect(result.current.channelErrors['custom.body_template']).toContain('空字节');
 
-    // Fix invalid fields and verify redacted secrets are normalized to empty string on save
+    // Fix invalid fields with compact nested Feishu JSON and verify redacted secrets are normalized
     act(() => {
       result.current.updateTelegram({
         ...result.current.channelDraft.telegram,
@@ -281,7 +281,7 @@ describe('useNotifyPipelinesState', () => {
       result.current.updateCustomNotify({
         ...result.current.channelDraft.custom_notify,
         headers: { Authorization: '[REDACTED]' },
-        body_template: '{"msg":"{{content}}"}',
+        body_template: '{"msg_type":"text","content":{"text":"{{title}}\\n{{content}}"}}',
       });
     });
 
