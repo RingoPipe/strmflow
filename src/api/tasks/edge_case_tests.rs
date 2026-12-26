@@ -618,3 +618,94 @@ async fn test_approvals_conflict_payload_validation_and_shutdown() {
         .unwrap();
     assert_eq!(resp_shutdown.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[tokio::test]
+async fn test_tasks_and_approvals_hardening_redaction_preconditions_and_shutdown() {
+    // Internal error helper must never leak SQL or secret details.
+    let (status, axum::Json(body)) =
+        super::task_internal_err("rusqlite error: table tasks_secret bearer abc");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let msg = body["error"].as_str().unwrap_or_default();
+    assert!(!msg.contains("rusqlite"));
+    assert!(!msg.contains("tasks_secret"));
+    assert!(!msg.contains("bearer"));
+
+    // drive_id traversal and overlong text fields are rejected by validate_task_payload.
+    let mut bad_drive = SyncTask {
+        name: "Valid".into(),
+        drive_id: "../escape".into(),
+        ..Default::default()
+    };
+    assert!(validate_task_payload(&bad_drive).is_err());
+
+    bad_drive.drive_id = "drv-ok".into();
+    bad_drive.exclude_keywords = "k".repeat(4097);
+    assert!(validate_task_payload(&bad_drive).is_err());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut state = build_test_api_state(tmp.path(), &test_config());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    state.shutdown_rx = shutdown_rx;
+    let batch = PendingApprovalBatch {
+        id: "batch-precond".into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: "task-1".into(),
+        task_name: "Task 1".into(),
+        created_at: chrono::Utc::now(),
+        reason: "oversized".into(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
+        media_migration_items: Vec::new(),
+    };
+    state.coord.db.save_pending_approval(&batch).await.unwrap();
+    let app = build_router(state);
+
+    // Empty selected_keys, oversized key, and merge_target_overrides on non-MediaMigration batch return 400.
+    for (label, payload) in [
+        ("empty selected_keys", json!({ "selected_keys": [] })),
+        (
+            "oversized selected_key",
+            json!({ "selected_keys": ["k".repeat(1025)] }),
+        ),
+        (
+            "oversized override target",
+            json!({ "merge_target_overrides": { "k1": "t".repeat(2049) } }),
+        ),
+        (
+            "overrides on non-media batch",
+            json!({ "merge_target_overrides": { "k1": "target-1" } }),
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request(
+                "POST",
+                "/api/approvals/batch-precond/approve",
+                Some(payload),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "case={label}");
+    }
+
+    // Shutdown returns 503 on approve and reject as well.
+    shutdown_tx.send(true).unwrap();
+    for (method, uri) in [
+        ("POST", "/api/approvals/batch-precond/approve"),
+        ("DELETE", "/api/approvals/batch-precond"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request(method, uri, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{method} {uri}"
+        );
+    }
+}

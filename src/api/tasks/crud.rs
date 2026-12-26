@@ -1,9 +1,10 @@
+use super::task_internal_err;
 use super::validation::{
     normalize_task_fields, upsert_task_checked, validate_resource_id, validate_task_local_roots,
     validate_task_mount_check_group, validate_task_payload,
 };
 use crate::api::config::validate_sync_task;
-use crate::api::{bad_request_err, internal_err, ApiResult, ApiState};
+use crate::api::{bad_request_err, ApiResult, ApiState};
 use crate::models::SyncTask;
 use axum::{
     extract::{Path as AxumPath, State},
@@ -13,7 +14,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 pub(super) async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
-    Ok(Json(st.coord.db.list_tasks().await.map_err(internal_err)?))
+    Ok(Json(
+        st.coord.db.list_tasks().await.map_err(task_internal_err)?,
+    ))
 }
 
 pub(super) async fn create_task(
@@ -57,6 +60,10 @@ pub(super) async fn delete_task(
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
     let id = validate_resource_id("task_id", &id)?;
-    st.coord.db.delete_task(&id).await.map_err(internal_err)?;
+    st.coord
+        .db
+        .delete_task(&id)
+        .await
+        .map_err(task_internal_err)?;
     Ok(Json(json!({ "ok": true })))
 }

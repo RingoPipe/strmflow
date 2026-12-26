@@ -1,8 +1,8 @@
 use super::{
-    drive_internal_err, validate_drive_id, validate_optional_identifier, MAX_DEDUPE_CONCURRENCY,
-    MAX_DRIVE_IDENTIFIER_CHARS, MAX_PATH_PREFIX_CHARS,
+    drive_action_err, drive_internal_err, validate_drive_id, validate_optional_identifier,
+    MAX_DEDUPE_CONCURRENCY, MAX_DRIVE_IDENTIFIER_CHARS, MAX_PATH_PREFIX_CHARS,
 };
-use crate::api::{bad_request_err, err_resp, ApiResult, ApiState};
+use crate::api::{err_resp, ApiResult, ApiState};
 use crate::models::{DriveDedupeOptions, DriveDedupeReport, DriveDuplicatesSummary};
 use axum::{
     extract::{Path as AxumPath, State},
@@ -88,13 +88,19 @@ pub(super) async fn run_drive_dedupe(
     Json(mut opts): Json<DriveDedupeOptions>,
 ) -> ApiResult<DriveDedupeReport> {
     let drive_id = validate_drive_id(&id)?;
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，无法执行去重任务",
+        ));
+    }
     validate_dedupe_options(&mut opts)?;
     ensure_dedupe_capable_drive(&st, drive_id).await?;
     let report = st
         .coord
         .reconcile_drive_duplicates(drive_id, &opts)
         .await
-        .map_err(bad_request_err)?;
+        .map_err(drive_action_err)?;
     Ok(Json(report))
 }
 
@@ -104,13 +110,19 @@ pub(super) async fn start_drive_dedupe(
     Json(mut opts): Json<DriveDedupeOptions>,
 ) -> ApiResult<serde_json::Value> {
     let drive_id = validate_drive_id(&id)?;
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，无法启动去重任务",
+        ));
+    }
     validate_dedupe_options(&mut opts)?;
     ensure_dedupe_capable_drive(&st, drive_id).await?;
     let started = st
         .coord
         .spawn_reconcile_drive_duplicates(drive_id, opts)
         .await
-        .map_err(bad_request_err)?;
+        .map_err(drive_action_err)?;
     Ok(Json(serde_json::json!({
         "started": started,
         "message": if started {

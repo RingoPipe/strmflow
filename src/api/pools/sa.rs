@@ -29,7 +29,8 @@ pub(super) async fn get_pool_sa_emails(
                     let email = acc.email.trim();
                     if acc.is_service_account()
                         && !email.is_empty()
-                        && seen.insert(email.to_string())
+                        && !email.chars().any(char::is_control)
+                        && seen.insert(email.to_ascii_lowercase())
                     {
                         emails.push(email.to_string());
                     }
@@ -203,7 +204,8 @@ mod unit_tests {
 
         for (id, email) in [
             ("sa-dup-1", "shared@demo.iam.gserviceaccount.com"),
-            ("sa-dup-2", "  shared@demo.iam.gserviceaccount.com  "),
+            ("sa-dup-2", "  SHARED@demo.iam.gserviceaccount.com  "),
+            ("sa-ctrl-bad", "evil\r\n@demo.iam.gserviceaccount.com"),
             ("sa-uniq-3", "unique@demo.iam.gserviceaccount.com"),
         ] {
             let acc = GoogleAccount {
@@ -232,7 +234,12 @@ mod unit_tests {
                 id: "pool-dup-emails".into(),
                 name: "Dup Email Pool".into(),
                 description: String::new(),
-                account_ids: vec!["sa-dup-1".into(), "sa-dup-2".into(), "sa-uniq-3".into()],
+                account_ids: vec![
+                    "sa-dup-1".into(),
+                    "sa-dup-2".into(),
+                    "sa-ctrl-bad".into(),
+                    "sa-uniq-3".into(),
+                ],
                 strategy: PoolScheduleStrategy::LeastInflight,
                 max_concurrency: 4,
                 cooldown_base_secs: 15,

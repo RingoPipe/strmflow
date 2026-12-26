@@ -1,4 +1,7 @@
 use crate::models::GoogleAccount;
+use std::time::Duration;
+
+const WATCH_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) async fn stop_watch_channel_best_effort(
     coord: &crate::engine::SyncCoordinator,
@@ -11,18 +14,32 @@ pub(super) async fn stop_watch_channel_best_effort(
     if channel_id.is_empty() || resource_id.is_empty() {
         return;
     }
-    if let Err(stop_err) = coord
-        .gdrive
-        .drive()
-        .stop_watch_channel_interactive(acc, channel_id, resource_id)
-        .await
+    match tokio::time::timeout(
+        WATCH_STOP_TIMEOUT,
+        coord
+            .gdrive
+            .drive()
+            .stop_watch_channel_interactive(acc, channel_id, resource_id),
+    )
+    .await
     {
-        tracing::warn!(
-            drive_id = %drive_id,
-            channel_id = %channel_id,
-            error = %stop_err,
-            "{warn_message}"
-        );
+        Ok(Ok(())) => {}
+        Ok(Err(stop_err)) => {
+            tracing::warn!(
+                drive_id = %drive_id,
+                channel_id = %channel_id,
+                error = %stop_err,
+                "{warn_message}"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                drive_id = %drive_id,
+                channel_id = %channel_id,
+                timeout_secs = WATCH_STOP_TIMEOUT.as_secs(),
+                "{warn_message} (timed out)"
+            );
+        }
     }
 }
 
@@ -45,23 +62,35 @@ pub(crate) async fn stop_cleared_watch_targets(
             );
             continue;
         };
-        if let Err(err) = coord
-            .gdrive
-            .drive()
-            .stop_watch_channel_interactive(
+        match tokio::time::timeout(
+            WATCH_STOP_TIMEOUT,
+            coord.gdrive.drive().stop_watch_channel_interactive(
                 acc,
                 &target.watch.channel_id,
                 &target.watch.resource_id,
-            )
-            .await
+            ),
+        )
+        .await
         {
-            tracing::warn!(
-                drive_id = %target.drive_id,
-                account_id = %acc.id,
-                channel_id = %target.watch.channel_id,
-                error = %err,
-                "Best-effort remote watch channel teardown failed after local cleanup"
-            );
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    drive_id = %target.drive_id,
+                    account_id = %acc.id,
+                    channel_id = %target.watch.channel_id,
+                    error = %err,
+                    "Best-effort remote watch channel teardown failed after local cleanup"
+                );
+            }
+            Err(_) => {
+                tracing::warn!(
+                    drive_id = %target.drive_id,
+                    account_id = %acc.id,
+                    channel_id = %target.watch.channel_id,
+                    timeout_secs = WATCH_STOP_TIMEOUT.as_secs(),
+                    "Best-effort remote watch channel teardown timed out after local cleanup"
+                );
+            }
         }
     }
 }

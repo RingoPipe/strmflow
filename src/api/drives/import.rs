@@ -3,8 +3,8 @@ use super::{
     MAX_IMPORT_PATH_CHARS,
 };
 use crate::api::services::drives::{import_existing_sqlite_tree_service, ImportSqliteTreeInput};
-use crate::api::{bad_request_err, service_err, ApiResult, ApiState};
-use axum::{extract::State, Json};
+use crate::api::{bad_request_err, err_resp, service_err, ApiResult, ApiState};
+use axum::{extract::State, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
@@ -36,6 +36,12 @@ pub(super) async fn import_existing_sqlite_tree_impl(
     fs_timeout: Duration,
     #[cfg(test)] on_sqlite_scan: Option<Box<dyn FnOnce() + Send>>,
 ) -> ApiResult<serde_json::Value> {
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，无法导入目录树快照",
+        ));
+    }
     let sqlite_path =
         validate_drive_text(&req.sqlite_path, MAX_IMPORT_PATH_CHARS, true, "SQLite 路径")?
             .to_string();

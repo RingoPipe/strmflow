@@ -1,5 +1,6 @@
 use super::{
-    drive_internal_err, validate_drive_id, validate_optional_identifier, MAX_NODE_ID_CHARS,
+    drive_action_err, drive_internal_err, validate_drive_id, validate_optional_identifier,
+    MAX_NODE_ID_CHARS,
 };
 use crate::api::{bad_request_err, err_resp, ApiResult, ApiState};
 use crate::models::{CloudProviderType, DriveRecord, SyncExecutionStats};
@@ -8,8 +9,39 @@ use axum::{
     http::StatusCode,
     Json,
 };
+use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+static IN_FLIGHT_PULL_STARTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn pull_start_registry() -> &'static Mutex<HashSet<String>> {
+    IN_FLIGHT_PULL_STARTS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct PullTreeStartGuard {
+    drive_id: String,
+}
+
+impl PullTreeStartGuard {
+    fn try_acquire(drive_id: &str) -> Option<Self> {
+        let mut set = pull_start_registry().lock();
+        if !set.insert(drive_id.to_string()) {
+            return None;
+        }
+        Some(Self {
+            drive_id: drive_id.to_string(),
+        })
+    }
+}
+
+impl Drop for PullTreeStartGuard {
+    fn drop(&mut self) {
+        pull_start_registry().lock().remove(&self.drive_id);
+    }
+}
 
 #[derive(Deserialize)]
 pub(super) struct PullTreeQuery {
@@ -25,6 +57,12 @@ pub(super) async fn trigger_pull_tree(
     Query(q): Query<PullTreeQuery>,
 ) -> ApiResult<serde_json::Value> {
     let drive_id = validate_drive_id(&id)?;
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，无法启动全量拉树",
+        ));
+    }
     let drive = st
         .coord
         .db
@@ -33,6 +71,14 @@ pub(super) async fn trigger_pull_tree(
         .map_err(drive_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     let continue_round = q.continue_calibrate && !q.recalibrate;
+    let Some(_start_guard) = PullTreeStartGuard::try_acquire(drive_id) else {
+        return Ok(Json(json!({
+            "started": false,
+            "recalibrate": q.recalibrate,
+            "continue_calibrate": continue_round,
+            "message": "该网盘已在全量拉取目录树中，请勿重复启动"
+        })));
+    };
     if st.coord.has_active_job("tree_pull", drive_id) {
         return Ok(Json(json!({
             "started": false,
@@ -52,7 +98,7 @@ pub(super) async fn trigger_pull_tree(
         .coord
         .spawn_pull_drive_full_tree_ex(drive_id, continue_round)
         .await
-        .map_err(bad_request_err)?;
+        .map_err(drive_action_err)?;
     Ok(Json(json!({
         "started": started,
         "recalibrate": q.recalibrate,
@@ -76,6 +122,24 @@ pub(super) async fn recalibrate_drive(
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<DriveRecord> {
     let drive_id = validate_drive_id(&id)?.to_string();
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，无法重置探顶并发",
+        ));
+    }
+    let _start_guard = PullTreeStartGuard::try_acquire(&drive_id).ok_or_else(|| {
+        err_resp(
+            StatusCode::CONFLICT,
+            "该网盘正在启动全量拉树，请稍后再重置探顶并发",
+        )
+    })?;
+    if st.coord.has_active_job("tree_pull", &drive_id) {
+        return Err(err_resp(
+            StatusCode::CONFLICT,
+            "该网盘正在执行全量拉树，无法重置探顶并发",
+        ));
+    }
     let existing = st
         .coord
         .db
@@ -119,6 +183,12 @@ pub(super) async fn trigger_drive_incremental(
     Query(q): Query<DryRunQuery>,
 ) -> ApiResult<Vec<SyncExecutionStats>> {
     let drive_id = validate_drive_id(&id)?;
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，无法执行增量同步",
+        ));
+    }
     let drive = st
         .coord
         .db
@@ -139,7 +209,7 @@ pub(super) async fn trigger_drive_incremental(
         .coord
         .run_drive_incremental_sync(drive_id, "ManualIncremental", q.dry_run)
         .await
-        .map_err(bad_request_err)?;
+        .map_err(drive_action_err)?;
     Ok(Json(res))
 }
 
