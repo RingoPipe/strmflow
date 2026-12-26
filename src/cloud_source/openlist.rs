@@ -74,7 +74,9 @@ fn parse_rfc3339_epoch(raw: Option<&str>) -> i64 {
 fn parse_retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
     let secs: u64 = raw.trim().parse().ok()?;
-    Some(Duration::from_secs(secs))
+    Some(Duration::from_secs(
+        secs.min(super::throttle::MAX_BACKOFF_SECS),
+    ))
 }
 
 fn is_openlist_rate_limit(code: i64, message: &str) -> bool {
@@ -553,7 +555,18 @@ impl CloudSourceProvider for OpenListProvider {
 
                     for entry in entries {
                         let name = entry.name.trim();
-                        if name.is_empty() || name == "." || name == ".." {
+                        if name.is_empty()
+                            || name == "."
+                            || name == ".."
+                            || name.contains('/')
+                            || name.contains('\\')
+                            || name.chars().any(|c| c.is_control())
+                        {
+                            tracing::warn!(
+                                drive_id = %req.drive.drive_id,
+                                parent = %dir_path,
+                                "Skipping OpenList entry with unsafe name"
+                            );
                             continue;
                         }
                         let child_remote_path = join_remote_child_path(&dir_path, name);
@@ -656,12 +669,13 @@ impl CloudSourceProvider for OpenListProvider {
 
             let root = cfg.normalized_root_path();
             let norm_rel = normalize_openlist_remote_path(remote_path);
-            let full_remote =
-                if root == "/" || norm_rel == root || norm_rel.starts_with(&format!("{}/", root)) {
-                    norm_rel
-                } else {
-                    format!("{}{}", root, norm_rel)
-                };
+            let full_remote = if root == "/" {
+                norm_rel
+            } else if norm_rel == "/" {
+                root
+            } else {
+                format!("{}{}", root, norm_rel)
+            };
 
             let get_url = join_openlist_url(&cfg.host, "/api/fs/get");
             self.dispatcher
@@ -735,7 +749,9 @@ impl CloudSourceProvider for OpenListProvider {
                 .lan_client
                 .get(&download_url)
                 .timeout(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS));
-            if download_url.starts_with(&cfg.host) && !cfg.token.is_empty() {
+            if crate::outbound::http_origin_matches(&download_url, &cfg.host)
+                && !cfg.token.is_empty()
+            {
                 dl_req = dl_req.header("Authorization", &cfg.token);
             }
             let dl_resp = dl_req
@@ -991,5 +1007,148 @@ mod tests {
         );
 
         srv.abort();
+    }
+
+    #[test]
+    fn test_openlist_defaults_path_normalization_and_retry_after_clamping() {
+        let defaults = OpenListSourceConfig::default();
+        assert!(!defaults.prune_unchanged_dirs);
+
+        assert_eq!(
+            normalize_openlist_remote_path("/Media/../Secret/./a.mkv"),
+            "/Secret/a.mkv"
+        );
+        assert_eq!(
+            normalize_openlist_remote_path("/../../etc/passwd"),
+            "/etc/passwd"
+        );
+        assert_eq!(normalize_openlist_remote_path("/.."), "/");
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("18446744073709551615"),
+        );
+        assert_eq!(
+            parse_retry_after_header(&headers),
+            Some(Duration::from_secs(
+                crate::cloud_source::throttle::MAX_BACKOFF_SECS
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_download_file_to_path_same_origin_auth_and_nested_same_name_root() {
+        let seen_get_path = Arc::new(parking_lot::Mutex::new(String::new()));
+        let seen_get_path_srv = Arc::clone(&seen_get_path);
+        let third_party_auth = Arc::new(parking_lot::Mutex::new(Option::<String>::None));
+        let third_party_auth_srv = Arc::clone(&third_party_auth);
+        let same_origin_auth = Arc::new(parking_lot::Mutex::new(Option::<String>::None));
+        let same_origin_auth_srv = Arc::clone(&same_origin_auth);
+
+        let third_party_app = Router::new().route(
+            "/external/movie.nfo",
+            get(move |headers: axum::http::HeaderMap| {
+                let auth_slot = Arc::clone(&third_party_auth_srv);
+                async move {
+                    *auth_slot.lock() = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    "external-nfo"
+                }
+            }),
+        );
+        let tp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tp_addr = tp_listener.local_addr().unwrap();
+        let tp_srv = tokio::spawn(async move {
+            let _ = axum::serve(tp_listener, third_party_app).await;
+        });
+        let tp_url = format!("http://{}/external/movie.nfo", tp_addr);
+        let tp_url_for_get = tp_url.clone();
+
+        let ol_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ol_addr = ol_listener.local_addr().unwrap();
+        let same_url = format!("http://{}/d/local.nfo", ol_addr);
+        let same_url_for_get = same_url.clone();
+
+        let ol_app = Router::new()
+            .route(
+                "/api/fs/get",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let path_slot = Arc::clone(&seen_get_path_srv);
+                    let ext_url = tp_url_for_get.clone();
+                    let loc_url = same_url_for_get.clone();
+                    async move {
+                        let p = body
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        *path_slot.lock() = p.clone();
+                        let raw_url = if p.ends_with("local.nfo") {
+                            loc_url
+                        } else {
+                            ext_url
+                        };
+                        Json(json!({
+                            "code": 200,
+                            "message": "success",
+                            "data": { "raw_url": raw_url }
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/d/local.nfo",
+                get(move |headers: axum::http::HeaderMap| {
+                    let auth_slot = Arc::clone(&same_origin_auth_srv);
+                    async move {
+                        *auth_slot.lock() = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        "same-origin-nfo"
+                    }
+                }),
+            );
+        let ol_srv = tokio::spawn(async move {
+            let _ = axum::serve(ol_listener, ol_app).await;
+        });
+
+        let host = format!("http://{}", ol_addr);
+        let drive = sample_openlist_drive(&host, "/Media");
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+        let tmp = tempfile::TempDir::new().unwrap();
+
+        let ext_dst = tmp.path().join("ext.nfo");
+        provider
+            .download_file_to_path(&drive, "Media/movie.nfo", &ext_dst, None)
+            .await
+            .unwrap();
+        assert_eq!(seen_get_path.lock().as_str(), "/Media/Media/movie.nfo");
+        assert_eq!(
+            *third_party_auth.lock(),
+            None,
+            "Authorization header must not be sent to different-origin raw_url"
+        );
+
+        let loc_dst = tmp.path().join("loc.nfo");
+        provider
+            .download_file_to_path(&drive, "local.nfo", &loc_dst, None)
+            .await
+            .unwrap();
+        assert_eq!(third_party_auth.lock().as_deref(), None);
+        assert_eq!(
+            same_origin_auth.lock().as_deref(),
+            Some("secret-openlist-token"),
+            "Authorization header should be sent for same-origin raw_url"
+        );
+
+        ol_srv.abort();
+        tp_srv.abort();
     }
 }

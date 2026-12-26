@@ -1,13 +1,19 @@
 import type { AppConfig } from '../../types/config';
+import { isOpenListDrive, parseOpenListConfig, type DriveRecord } from '../../types/drives';
 import type { SyncTask, TaskFolderMapping } from '../../types/tasks';
 
 export function createEmptyTask(
   config: AppConfig,
   driveId = '',
-  presetMappings: TaskFolderMapping[] = []
+  presetMappings: TaskFolderMapping[] = [],
+  selectedDrive?: DriveRecord
 ): SyncTask {
   const defs = config.strm_defaults;
   const firstPath = presetMappings[0]?.cloud_path || '/';
+  const isOpenList = Boolean(selectedDrive && isOpenListDrive(selectedDrive));
+  const openListHost = isOpenList
+    ? parseOpenListConfig(selectedDrive?.provider_config_json).host
+    : '';
   return {
     id: '',
     name:
@@ -24,16 +30,18 @@ export function createEmptyTask(
     strm_output_dir: defs?.default_strm_output_root || './strm_output',
     folder_mappings: presetMappings,
     mount_check_group_id: '',
-    realtime_webhook_enabled: true,
-    poll_interval_seconds: 300,
+    realtime_webhook_enabled: !isOpenList,
+    poll_interval_seconds: isOpenList ? 0 : 300,
     full_sync_interval_hours: 0,
     num_threads: 0, // 0 = 自动适配（按载体规模与项目数计算元数据下载流）
     meta_download_cap: 0,
     meta_upload_streams: 0, // 0 = 自动适配（按可写载体计算元数据上传流）
     meta_upload_cap: 0,
-    strm_mode: defs?.default_strm_mode || 'cloud',
-    cloud_link_type: defs?.default_cloud_link_type || 'cd2',
-    cloud_base_url: defs?.default_cloud_base_url || 'http://127.0.0.1:19798',
+    strm_mode: isOpenList ? 'cloud' : defs?.default_strm_mode || 'cloud',
+    cloud_link_type: isOpenList ? 'alist' : defs?.default_cloud_link_type || 'cd2',
+    cloud_base_url: isOpenList
+      ? openListHost || defs?.default_cloud_base_url || 'http://127.0.0.1:19798'
+      : defs?.default_cloud_base_url || 'http://127.0.0.1:19798',
     cloud_url_suffix: defs?.default_cloud_url_suffix || '',
     strm_strip_prefix: '',
     strm_exts:

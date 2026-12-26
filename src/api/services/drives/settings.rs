@@ -41,6 +41,14 @@ async fn prepare_drive_settings_update(
                 let Some(current) = db.get_drive(&id_owned)? else {
                     return Ok(Err(ServiceError::NotFound("网盘不存在".to_string())));
                 };
+                if req
+                    .provider_type
+                    .is_some_and(|pt| pt != current.provider_type)
+                {
+                    return Ok(Err(ServiceError::BadRequest(
+                        "不支持修改已有网盘的源类型，请删除后重新创建".to_string(),
+                    )));
+                }
 
                 let mut new_acc_name: Option<String> = None;
                 if let Some(new_acc_id) = req

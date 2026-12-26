@@ -179,6 +179,7 @@ pub(super) async fn run_scheduler_tick(
     schedule_task_syncs(
         coord,
         &snapshot.tasks,
+        &snapshot.drives,
         &state.in_flight,
         &mut state.scheduled_tasks,
         now,

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 const MIN_QPS: f64 = 0.1;
 const MAX_QPS: f64 = 20.0;
-const MAX_BACKOFF_SECS: u64 = 30;
+pub(super) const MAX_BACKOFF_SECS: u64 = 30;
 
 #[derive(Debug)]
 struct TokenBucketState {
@@ -68,8 +68,9 @@ impl DriveRateLimiter {
                     target = backoff;
                 }
             }
-            let wait = target.saturating_duration_since(now) + jitter;
-            st.next_allowed_at = target + interval + jitter;
+            let wait = target.saturating_duration_since(now).saturating_add(jitter);
+            let step = interval.saturating_add(jitter);
+            st.next_allowed_at = target.checked_add(step).unwrap_or(target);
             wait
         };
 
@@ -84,15 +85,17 @@ impl DriveRateLimiter {
         true
     }
 
-    /// Computes and applies an exponential backoff window (or honors server `retry_after`)
-    /// after an HTTP 429 or upstream rate-limit error. Returns `false` if cancelled while waiting.
+    /// Computes and applies an exponential backoff window (or honors server `retry_after`,
+    /// clamped to `MAX_BACKOFF_SECS`) after an HTTP 429 or upstream rate-limit error.
+    /// Returns `false` if cancelled while waiting.
     pub async fn backoff_on_rate_limit(
         &self,
         attempt: usize,
         retry_after: Option<Duration>,
         control: Option<&JobControl>,
     ) -> bool {
-        let base_delay = retry_after.unwrap_or_else(|| {
+        let max_backoff = Duration::from_secs(MAX_BACKOFF_SECS);
+        let base_delay = retry_after.map(|d| d.min(max_backoff)).unwrap_or_else(|| {
             let exp_secs = (1u64 << attempt.min(5)).min(MAX_BACKOFF_SECS);
             Duration::from_secs(exp_secs)
         });
@@ -100,13 +103,14 @@ impl DriveRateLimiter {
             let st = self.state.lock();
             Duration::from_millis(sample_jitter_ms(st.jitter_min_ms, st.jitter_max_ms))
         };
-        let total = base_delay + extra_jitter;
+        let total = base_delay.saturating_add(extra_jitter);
         {
             let mut st = self.state.lock();
-            let until = Instant::now() + total;
-            st.backoff_until = Some(st.backoff_until.map_or(until, |prev| prev.max(until)));
-            if until > st.next_allowed_at {
-                st.next_allowed_at = until;
+            if let Some(until) = Instant::now().checked_add(total) {
+                st.backoff_until = Some(st.backoff_until.map_or(until, |prev| prev.max(until)));
+                if until > st.next_allowed_at {
+                    st.next_allowed_at = until;
+                }
             }
         }
         sleep_cancellable(total, control).await
@@ -217,5 +221,40 @@ mod tests {
             .expect("cancel must unblock acquire promptly")
             .expect("task join");
         assert!(!acquired);
+    }
+
+    #[tokio::test]
+    async fn test_backoff_on_rate_limit_clamps_huge_retry_after_without_overflow() {
+        let limiter = Arc::new(DriveRateLimiter::new(5.0, 0, 0));
+        let ctrl = Arc::new(JobControl::new());
+        let limiter_bg = Arc::clone(&limiter);
+        let ctrl_bg = Arc::clone(&ctrl);
+
+        let before = Instant::now();
+        let handle = tokio::spawn(async move {
+            limiter_bg
+                .backoff_on_rate_limit(0, Some(Duration::from_secs(u64::MAX)), Some(&ctrl_bg))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        ctrl.cancel();
+
+        let completed = tokio::time::timeout(Duration::from_millis(600), handle)
+            .await
+            .expect("cancel must unblock backoff promptly")
+            .expect("task join");
+        assert!(!completed);
+
+        let backoff_until = limiter
+            .state
+            .lock()
+            .backoff_until
+            .expect("backoff_until must be set");
+        let bounded = backoff_until.saturating_duration_since(before);
+        assert!(
+            bounded <= Duration::from_secs(MAX_BACKOFF_SECS + 1),
+            "backoff_until must be clamped to MAX_BACKOFF_SECS, got {:?}",
+            bounded
+        );
     }
 }

@@ -36,10 +36,6 @@ fn default_openlist_max_depth() -> usize {
     12
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudProviderType {
@@ -95,7 +91,7 @@ pub struct OpenListSourceConfig {
     pub max_depth: usize,
     #[serde(default)]
     pub force_refresh: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub prune_unchanged_dirs: bool,
 }
 
@@ -112,7 +108,7 @@ impl Default for OpenListSourceConfig {
             per_page: default_openlist_per_page(),
             max_depth: default_openlist_max_depth(),
             force_refresh: false,
-            prune_unchanged_dirs: true,
+            prune_unchanged_dirs: false,
         }
     }
 }
@@ -184,15 +180,25 @@ impl OpenListSourceConfig {
         out
     }
 
-    /// Preserves stored secrets when the incoming update passes the masked sentinel `"***"`.
+    /// Preserves stored secrets when the incoming update passes the masked sentinel `"***"`
+    /// AND targets the exact same `(scheme, host, port)` origin as `existing`.
     pub fn merge_preserving_secrets(&self, existing: Option<&OpenListSourceConfig>) -> Self {
         let mut next = self.sanitized();
-        if let Some(prev) = existing {
+        let same_origin =
+            existing.is_some_and(|prev| openlist_origin_matches(&next.host, &prev.host));
+        if let Some(prev) = existing.filter(|_| same_origin) {
             if next.token == OPENLIST_MASKED_SECRET {
                 next.token = prev.token.clone();
             }
             if next.password == OPENLIST_MASKED_SECRET {
                 next.password = prev.password.clone();
+            }
+        } else {
+            if next.token == OPENLIST_MASKED_SECRET {
+                next.token.clear();
+            }
+            if next.password == OPENLIST_MASKED_SECRET {
+                next.password.clear();
             }
         }
         next
@@ -212,9 +218,45 @@ impl OpenListSourceConfig {
     }
 }
 
+fn openlist_origin_matches(incoming: &str, existing: &str) -> bool {
+    fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+            return None;
+        }
+        let parsed = url::Url::parse(trimmed).ok()?;
+        let scheme = parsed.scheme();
+        if !matches!(scheme, "http" | "https") {
+            return None;
+        }
+        let host = parsed.host_str()?.trim();
+        if host.is_empty() {
+            return None;
+        }
+        let port = parsed
+            .port()
+            .unwrap_or(if scheme == "https" { 443 } else { 80 });
+        Some((scheme.to_string(), host.to_ascii_lowercase(), port))
+    }
+    match (parse_origin(incoming), parse_origin(existing)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 pub fn normalize_openlist_remote_path(raw: &str) -> String {
     let replaced = raw.trim().replace('\\', "/");
-    let parts: Vec<&str> = replaced.split('/').filter(|s| !s.is_empty()).collect();
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in replaced.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            parts.pop();
+            continue;
+        }
+        parts.push(seg);
+    }
     if parts.is_empty() {
         "/".to_string()
     } else {

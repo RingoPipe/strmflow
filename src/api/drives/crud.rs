@@ -1,7 +1,8 @@
 use super::watch::stop_cleared_watch_targets;
+use crate::api::config::target_origin_matches;
 use crate::api::services::drives::{update_drive_remark_service, DriveUpdateInput};
 use crate::api::{
-    bad_request_err, default_true_fn, internal_err, service_err, ApiResult, ApiState,
+    bad_request_err, default_true_fn, err_resp, internal_err, service_err, ApiResult, ApiState,
 };
 use crate::cloud_source::SourceTestResult;
 use crate::db::DriveMetadataUpsert;
@@ -96,7 +97,9 @@ pub(super) async fn test_drive_source(
                     .await
                     .ok()
                     .flatten()
+                    .filter(|d| d.is_openlist())
                     .and_then(|d| d.parse_openlist_config().ok())
+                    .filter(|prev| target_origin_matches(&incoming.host, &prev.host))
             } else {
                 None
             };
@@ -127,6 +130,22 @@ pub(super) async fn upsert_drive(
     let drive_name = req.drive_name.trim().to_string();
     let mut drive_id = req.drive_id.trim().to_string();
     let mut is_team_drive = req.is_team_drive;
+    let existing_drive = if !drive_id.is_empty() {
+        st.coord
+            .db
+            .get_drive(&drive_id)
+            .await
+            .map_err(internal_err)?
+    } else {
+        None
+    };
+    if let Some(ref existing) = existing_drive {
+        if existing.provider_type != req.provider_type {
+            return Err(bad_request_err(
+                "不支持修改已有网盘的源类型，请删除后重新创建",
+            ));
+        }
+    }
     let provider_config_json = match req.provider_type {
         CloudProviderType::OpenList => {
             if drive_id.is_empty() {
@@ -138,14 +157,11 @@ pub(super) async fn upsert_drive(
                 req.provider_config_json.as_deref(),
             )
             .map_err(bad_request_err)?;
-            let existing_cfg = st
-                .coord
-                .db
-                .get_drive(&drive_id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|d| d.parse_openlist_config().ok());
+            let existing_cfg = existing_drive
+                .as_ref()
+                .filter(|d| d.is_openlist())
+                .and_then(|d| d.parse_openlist_config().ok())
+                .filter(|prev| target_origin_matches(&incoming.host, &prev.host));
             let merged = incoming.merge_preserving_secrets(existing_cfg.as_ref());
             if merged.host.is_empty() {
                 return Err(bad_request_err("请填写 OpenList / Alist 服务地址"));
@@ -210,20 +226,31 @@ pub(super) async fn update_drive_remark(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<UpdateDriveRemarkReq>,
 ) -> ApiResult<serde_json::Value> {
-    let resolved_provider_config_json = if req.provider_config.is_some()
-        || req.provider_config_json.is_some()
+    let existing_drive = st
+        .coord
+        .db
+        .get_drive(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
+    if let Some(req_pt) = req.provider_type {
+        if req_pt != existing_drive.provider_type {
+            return Err(bad_request_err(
+                "不支持修改已有网盘的源类型，请删除后重新创建",
+            ));
+        }
+    }
+
+    let resolved_provider_config_json = if existing_drive.is_openlist()
+        && (req.provider_config.is_some() || req.provider_config_json.is_some())
     {
         let incoming =
             resolve_openlist_config_input(req.provider_config, req.provider_config_json.as_deref())
                 .map_err(bad_request_err)?;
-        let existing_cfg = st
-            .coord
-            .db
-            .get_drive(&id)
-            .await
+        let existing_cfg = existing_drive
+            .parse_openlist_config()
             .ok()
-            .flatten()
-            .and_then(|d| d.parse_openlist_config().ok());
+            .filter(|prev| target_origin_matches(&incoming.host, &prev.host));
         let merged = incoming.merge_preserving_secrets(existing_cfg.as_ref());
         if merged.host.is_empty() {
             return Err(bad_request_err("请填写 OpenList / Alist 服务地址"));

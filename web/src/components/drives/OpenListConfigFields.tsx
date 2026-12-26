@@ -103,25 +103,34 @@ export function OpenListConfigFields({
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>
-      <FormRow label="请求限速 (QPS)" tip="建议 2 ~ 8，避免触发上游网盘风控">
+      <FormRow label="请求限速 (QPS)" tip="建议 1 ~ 5（上限 20），避免触发上游网盘风控">
         <FieldInput
           type="number"
-          min={0.5}
-          max={50}
+          min={0.1}
+          max={20}
           step={0.5}
           value={config.qps_limit}
           onChange={(e) => {
             const val = Number.parseFloat(e.target.value);
-            patch({ qps_limit: Number.isFinite(val) ? val : 5 });
+            patch({ qps_limit: Number.isFinite(val) ? val : 1 });
           }}
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>
-      <FormRow label="目录时间戳剪枝" tip="全量拉取时跳过修改时间未变化的已缓存子目录">
+      <FormRow
+        label="目录时间戳剪枝"
+        tip="仅当上游网盘会更新父目录修改时间时启用；115/阿里/夸克等深层子目录变更可能漏扫，默认关闭"
+      >
         <Switch
           checked={config.prune_unchanged_dirs}
           onChange={(v) => patch({ prune_unchanged_dirs: v })}
         />
+      </FormRow>
+      <FormRow
+        label="强制刷新上游缓存"
+        tip="全量拉取时向 OpenList 传递 refresh=true 绕过服务端目录缓存（会增加上游请求耗时）"
+      >
+        <Switch checked={config.force_refresh} onChange={(v) => patch({ force_refresh: v })} />
       </FormRow>
       <FormRow label="连接测试">
         <div className="space-y-2">

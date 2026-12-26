@@ -147,18 +147,26 @@ describe('OpenList drive UI support', () => {
     expect(screen.queryByText('重名检测与整合')).not.toBeInTheDocument();
   });
 
-  it('defaults task link type to alist and prefills cloud_base_url when selecting an OpenList drive', () => {
+  it('defaults task link type to alist, disables incremental polling, and prefills cloud_base_url when selecting an OpenList drive', () => {
     const olDrive = makeDrive({
       drive_id: 'ol-task-1',
       provider_type: 'open_list',
       provider_config_json: JSON.stringify({ host: 'http://127.0.0.1:5244', root_path: '/Media' }),
     });
-    const baseTask = makeTask({ drive_id: '', cloud_base_url: '', cloud_link_type: 'cd2' });
+    const baseTask = makeTask({
+      drive_id: '',
+      cloud_base_url: '',
+      cloud_link_type: 'cd2',
+      poll_interval_seconds: 300,
+      realtime_webhook_enabled: true,
+    });
     const next = switchTaskDrive(baseTask, olDrive.drive_id, olDrive);
     expect(next.drive_id).toBe('ol-task-1');
     expect(next.strm_mode).toBe('cloud');
     expect(next.cloud_link_type).toBe('alist');
     expect(next.cloud_base_url).toBe('http://127.0.0.1:5244');
+    expect(next.poll_interval_seconds).toBe(0);
+    expect(next.realtime_webhook_enabled).toBe(false);
   });
 
   it('updates OpenListConfigFields inputs, switch, edit placeholders, and handles testSource errors', async () => {
@@ -208,15 +216,19 @@ describe('OpenList drive UI support', () => {
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ password: 'dir-pass' }));
 
     const qpsInput = screen.getByLabelText(/请求限速/, { selector: 'input' });
+    expect(qpsInput).toHaveAttribute('max', '20');
     fireEvent.change(qpsInput, { target: { value: '8.5' } });
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 8.5 }));
     fireEvent.change(qpsInput, { target: { value: '' } });
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 5 }));
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 1 }));
 
-    await user.click(screen.getByRole('switch'));
+    const switches = screen.getAllByRole('switch');
+    await user.click(switches[0]);
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ prune_unchanged_dirs: false })
     );
+    await user.click(switches[1]);
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ force_refresh: true }));
 
     await user.click(screen.getByRole('button', { name: /测试 OpenList 连接/ }));
     expect(await screen.findByText('401 Unauthorized')).toBeInTheDocument();
@@ -253,6 +265,19 @@ describe('OpenList drive UI support', () => {
 
     expect(isEditDriveDirty(null)).toBe(false);
     expect(isEditDriveDirty(baseDraft)).toBe(false);
+    // Backend serde_json serializes floats as 1.0/5.0 while JS uses 1/5.
+    expect(
+      isEditDriveDirty({
+        ...baseDraft,
+        original: {
+          ...original,
+          provider_config_json: JSON.stringify(originalCfg).replace(
+            '"qps_limit":1',
+            '"qps_limit":1.0'
+          ),
+        },
+      })
+    ).toBe(false);
     expect(
       isEditDriveDirty({
         ...baseDraft,

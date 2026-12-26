@@ -44,6 +44,8 @@ export function switchTaskDrive(
     const cfg = parseOpenListConfig(selectedDrive.provider_config_json);
     return {
       ...base,
+      poll_interval_seconds: 0,
+      realtime_webhook_enabled: false,
       strm_mode: 'cloud',
       cloud_link_type: 'alist',
       cloud_base_url: editing.cloud_base_url.trim() ? editing.cloud_base_url : cfg.host,

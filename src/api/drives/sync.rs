@@ -1,5 +1,5 @@
 use crate::api::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
-use crate::models::{DriveRecord, SyncExecutionStats};
+use crate::models::{CloudProviderType, DriveRecord, SyncExecutionStats};
 use axum::{
     extract::{Path as AxumPath, Query, State},
     http::StatusCode,
@@ -21,13 +21,14 @@ pub(super) async fn trigger_pull_tree(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<PullTreeQuery>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord
+    let drive = st
+        .coord
         .db
         .get_drive(&id)
         .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
-    if q.recalibrate {
+    if q.recalibrate && !drive.is_openlist() {
         st.coord
             .db
             .reset_drive_calibration(&id)
@@ -62,6 +63,16 @@ pub(super) async fn recalibrate_drive(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<DriveRecord> {
+    let existing = st
+        .coord
+        .db
+        .get_drive(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
+    if existing.provider_type != CloudProviderType::GoogleDrive {
+        return Err(bad_request_err("当前网盘源类型不支持拉树并发探顶校对"));
+    }
     let drive = st
         .coord
         .db
@@ -80,7 +91,7 @@ pub(super) async fn recalibrate_drive(
             drive.drive_name
         ),
     );
-    Ok(Json(drive))
+    Ok(Json(drive.redacted_for_api()))
 }
 
 #[derive(Deserialize)]

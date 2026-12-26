@@ -795,7 +795,7 @@ async fn test_openlist_drive_crud_redacts_secrets_and_guards_google_only_endpoin
 
     // Google-only dedupe endpoint must return 400 for OpenList drives.
     let (dedupe_status, _, dedupe_body) = call_router(
-        state,
+        state.clone(),
         Request::builder()
             .method("POST")
             .uri("/api/drives/ol-drive-1/dedupe/start")
@@ -811,6 +811,133 @@ async fn test_openlist_drive_crud_redacts_secrets_and_guards_google_only_endpoin
         "body={}",
         dedupe_body
     );
+
+    // Google-only recalibrate endpoint must return 400 and never leak secrets for OpenList drives.
+    let (recal_status, _, recal_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/drives/ol-drive-1/recalibrate")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(recal_status, StatusCode::BAD_REQUEST, "body={}", recal_body);
+    assert!(!recal_body.contains("top-secret-openlist-token"));
+    assert!(!recal_body.contains("top-secret-openlist-password"));
+
+    // Changing host origin with masked "***" must NOT preserve secrets across origins.
+    let cross_origin_update = json!({
+        "drive_name": "My OpenList Renamed",
+        "remark": "cross-origin",
+        "provider_type": "openlist",
+        "provider_config_json": serde_json::to_string(&json!({
+            "host": "http://127.0.0.1:5245",
+            "token": "***",
+            "password": "***",
+            "root_path": "/Movies"
+        })).unwrap()
+    });
+    let (co_status, _, co_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("PUT")
+            .uri("/api/drives/ol-drive-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(cross_origin_update.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(co_status, StatusCode::OK, "body={}", co_body);
+    let stored_after_co = state
+        .coord
+        .db
+        .get_drive("ol-drive-1")
+        .await
+        .unwrap()
+        .unwrap();
+    let cfg_after_co = stored_after_co.parse_openlist_config().unwrap();
+    assert!(cfg_after_co.token.is_empty());
+    assert!(cfg_after_co.password.is_empty());
+
+    // Attempting to switch an existing OpenList drive to GoogleDrive must return 400.
+    let switch_type_payload = json!({
+        "drive_name": "Switch Type",
+        "remark": "",
+        "provider_type": "google_drive"
+    });
+    let (sw_status, _, sw_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("PUT")
+            .uri("/api/drives/ol-drive-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(switch_type_payload.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sw_status, StatusCode::BAD_REQUEST, "body={}", sw_body);
+
+    // Updating an existing Google Drive with provider_config_json: "{}" must succeed.
+    let gd_create = json!({
+        "drive_id": "gd-drive-1",
+        "account_id": "acc-1",
+        "drive_name": "GD Drive",
+        "remark": "initial"
+    });
+    let (gd_st, _, gd_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/drives")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(gd_create.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(gd_st, StatusCode::OK, "body={}", gd_body);
+
+    let gd_update = json!({
+        "remark": "updated remark",
+        "provider_config_json": "{}"
+    });
+    let (gd_upd_st, _, gd_upd_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("PUT")
+            .uri("/api/drives/gd-drive-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(gd_update.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(gd_upd_st, StatusCode::OK, "body={}", gd_upd_body);
+
+    // Running an OpenList task in incremental_api mode must return 400.
+    let task = crate::models::SyncTask {
+        id: "task-ol-inc".to_string(),
+        name: "OpenList Task".to_string(),
+        drive_id: "ol-drive-1".to_string(),
+        ..Default::default()
+    };
+    state.coord.db.upsert_task(&task).await.unwrap();
+    let (run_st, _, run_body) = call_router(
+        state,
+        Request::builder()
+            .method("POST")
+            .uri("/api/tasks/task-ol-inc/run")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(json!({ "mode": "incremental_api" }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(run_st, StatusCode::BAD_REQUEST, "body={}", run_body);
 }
 
 #[tokio::test]

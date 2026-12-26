@@ -92,7 +92,7 @@ export function useTaskDraftState({
   };
 
   const openCreateTask = () => {
-    openDraft(createEmptyTask(config, drives[0]?.drive_id || ''));
+    openDraft(createEmptyTask(config, drives[0]?.drive_id || '', [], drives[0]));
   };
 
   const openEditTask = (task: SyncTask) => {

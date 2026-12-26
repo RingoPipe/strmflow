@@ -56,14 +56,30 @@ export function createDefaultOpenListConfig(): OpenListSourceConfig {
     token: '',
     root_path: '/',
     password: '',
-    qps_limit: 5,
-    jitter_min_ms: 0,
-    jitter_max_ms: 0,
-    per_page: 200,
+    qps_limit: 1,
+    jitter_min_ms: 200,
+    jitter_max_ms: 600,
+    per_page: 100,
     max_depth: 12,
     force_refresh: false,
-    prune_unchanged_dirs: true,
+    prune_unchanged_dirs: false,
   };
+}
+
+export function areOpenListConfigsEqual(a: OpenListSourceConfig, b: OpenListSourceConfig): boolean {
+  return (
+    a.host === b.host &&
+    a.token === b.token &&
+    a.root_path === b.root_path &&
+    a.password === b.password &&
+    a.qps_limit === b.qps_limit &&
+    a.jitter_min_ms === b.jitter_min_ms &&
+    a.jitter_max_ms === b.jitter_max_ms &&
+    a.per_page === b.per_page &&
+    a.max_depth === b.max_depth &&
+    a.force_refresh === b.force_refresh &&
+    a.prune_unchanged_dirs === b.prune_unchanged_dirs
+  );
 }
 
 export function parseOpenListConfig(raw?: string | null): OpenListSourceConfig {

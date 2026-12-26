@@ -1,4 +1,5 @@
 import type { GoogleAccount } from '../../../types/accounts';
+import { areOpenListConfigsEqual, parseOpenListConfig } from '../../../types/drives';
 import type { DriveTreeController } from '../useDriveTree';
 
 export type EditDriveDraft = NonNullable<DriveTreeController['editDrive']>;
@@ -14,12 +15,11 @@ export interface UpdateDrivePayloadOverrides {
 export function isEditDriveDirty(liveEditDrive: EditDriveDraft | null): boolean {
   if (!liveEditDrive) return false;
   if (liveEditDrive.provider_type === 'open_list') {
-    const origCfg = liveEditDrive.original.provider_config_json || '{}';
-    const nextCfg = JSON.stringify(liveEditDrive.openlist_config);
+    const origCfg = parseOpenListConfig(liveEditDrive.original.provider_config_json);
     return (
       liveEditDrive.drive_name !== liveEditDrive.original.drive_name ||
       liveEditDrive.remark !== liveEditDrive.original.remark ||
-      nextCfg !== origCfg
+      !areOpenListConfigsEqual(origCfg, liveEditDrive.openlist_config)
     );
   }
   return Boolean(
