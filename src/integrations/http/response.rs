@@ -11,9 +11,12 @@ pub(in crate::integrations) async fn read_bounded_text(
     mut resp: Response,
     max_bytes: usize,
 ) -> std::result::Result<String, reqwest::Error> {
+    if max_bytes == 0 {
+        return Ok(String::new());
+    }
     let cap = resp
         .content_length()
-        .map(|len| (len as usize).min(max_bytes))
+        .map(|len| usize::try_from(len).unwrap_or(max_bytes).min(max_bytes))
         .unwrap_or(0)
         .min(64 * 1024);
     let mut buf = Vec::with_capacity(cap);
@@ -47,7 +50,7 @@ pub(in crate::integrations) async fn read_bounded_json<T: DeserializeOwned>(
     }
     let cap = resp
         .content_length()
-        .map(|len| (len as usize).min(max_bytes))
+        .map(|len| usize::try_from(len).unwrap_or(max_bytes).min(max_bytes))
         .unwrap_or(0)
         .min(64 * 1024);
     let mut buf = Vec::with_capacity(cap);

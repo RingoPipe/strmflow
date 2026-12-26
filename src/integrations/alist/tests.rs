@@ -354,3 +354,59 @@ async fn notify_alist_handles_auth_header_empty_body_non_json_http_errors_and_ca
     assert!(blocked.has_failures());
     assert!(blocked.logs[0].contains("URL 校验失败"));
 }
+
+#[tokio::test]
+async fn notify_alist_cancels_stalled_success_body_read() {
+    use axum::body::Body;
+    use futures::stream;
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    let body_started = Arc::new(Notify::new());
+    let body_started_srv = Arc::clone(&body_started);
+    let app = Router::new().route(
+        "/api/fs/list",
+        post(move || {
+            let notify = Arc::clone(&body_started_srv);
+            async move {
+                let body = Body::from_stream(stream::unfold(Some(notify), |state| async move {
+                    if let Some(n) = state {
+                        n.notify_one();
+                        return Some((Ok::<Vec<u8>, std::io::Error>(b"{".to_vec()), None));
+                    }
+                    std::future::pending::<Option<(Result<Vec<u8>, std::io::Error>, _)>>().await
+                }));
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .body(body)
+                    .unwrap()
+            }
+        }),
+    );
+    let (base, _srv) = spawn_router(app).await;
+    let disp = IntegrationDispatcher::new().unwrap();
+    let ctrl = Arc::new(JobControl::new());
+    let ctrl_cancel = Arc::clone(&ctrl);
+    let body_wait = Arc::clone(&body_started);
+    let canceller = tokio::spawn(async move {
+        body_wait.notified().await;
+        ctrl_cancel.cancel();
+    });
+
+    let paths = vec![("/Movies/Demo/a.mkv".to_string(), false)];
+    let report = tokio::time::timeout(
+        Duration::from_millis(600),
+        notify_alist_report_with_control(
+            &disp,
+            &[make_target("Stalled", &base, "")],
+            &paths,
+            Some(&ctrl),
+        ),
+    )
+    .await
+    .expect("stalled Alist body read should cancel promptly");
+    assert!(report.has_failures());
+    assert!(report.logs[0].contains("刷新已取消"));
+
+    canceller.await.unwrap();
+}

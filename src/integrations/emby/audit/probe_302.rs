@@ -3,6 +3,7 @@ use super::{
     AUDIT_CONSECUTIVE_429_ABORT, AUDIT_MAX_CONCURRENCY, AUDIT_MAX_SAMPLE_LIMIT,
     AUDIT_MAX_TIMEOUT_MS, AUDIT_MIN_TIMEOUT_MS,
 };
+use crate::integrations::http::{validate_target_url, CancelSignal, IntegrationTarget};
 use crate::integrations::IntegrationDispatcher;
 use crate::outbound::ValidatingDnsResolver;
 use anyhow::Result;
@@ -38,8 +39,12 @@ async fn probe_single_target(
     if aborted.load(Ordering::Acquire) {
         return None;
     }
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
+    if cancel.is_cancelled() {
+        return None;
+    }
     let sanitized_url = sanitize_audit_target_url(&target_url);
-    if let Err(err) = dispatcher.validate_outbound_url(&target_url) {
+    if let Err(err) = validate_target_url(dispatcher, IntegrationTarget::MountProbe, &target_url) {
         consecutive_429.store(0, Ordering::Release);
         return Some(AuditProbeSample {
             local_path,
@@ -50,7 +55,12 @@ async fn probe_single_target(
         });
     }
 
-    match client.head(&target_url).send().await {
+    let send_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return None,
+        res = client.head(&target_url).send() => res,
+    };
+    match send_res {
         Ok(resp) => {
             let status_code = resp.status().as_u16();
             if status_code == reqwest::StatusCode::TOO_MANY_REQUESTS.as_u16() {

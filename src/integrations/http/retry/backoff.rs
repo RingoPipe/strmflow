@@ -37,7 +37,8 @@ pub(in crate::integrations) fn compute_backoff_delay(
         .saturating_mul(factor)
         .min(policy.max_delay);
     let jitter_pct: u64 = rand::thread_rng().gen_range(80..=120);
-    let jittered_ms = (raw.as_millis() as u64).saturating_mul(jitter_pct) / 100;
+    let raw_ms = u64::try_from(raw.as_millis()).unwrap_or(u64::MAX);
+    let jittered_ms = raw_ms.saturating_mul(jitter_pct) / 100;
     Duration::from_millis(jittered_ms).min(policy.max_delay)
 }
 

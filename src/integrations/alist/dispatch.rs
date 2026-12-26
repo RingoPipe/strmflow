@@ -145,11 +145,28 @@ async fn refresh_alist_dir(
     .await;
     match send_res {
         Ok((r, pending_metric)) if r.status().is_success() => {
-            evaluate_refresh_success_response(r, pending_metric, ctx.name, ctx.token, &dir).await
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => (
+                    false,
+                    format!("Alist [{}] 刷新已取消 on '{}'", ctx.name, dir),
+                ),
+                outcome = evaluate_refresh_success_response(
+                    r,
+                    pending_metric,
+                    ctx.name,
+                    ctx.token,
+                    &dir,
+                ) => outcome,
+            }
         }
         Ok((r, _)) => {
             let status = r.status();
-            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = drain_and_discard(r, MAX_DRAIN_BYTES) => {}
+            }
             (
                 false,
                 format!("Alist [{}] HTTP {} on '{}'", ctx.name, status, dir),

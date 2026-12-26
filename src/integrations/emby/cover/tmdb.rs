@@ -1,7 +1,8 @@
 use crate::integrations::emby_dashboard::{fetch_cached_image_url_unlocked, get_poster_fetch_lock};
 use crate::integrations::http::{
     drain_and_discard, outcome_for_body_error, read_bounded_json, send_measured_deferred,
-    IntegrationOutcome, IntegrationTarget, MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
+    validate_target_url, IntegrationOutcome, IntegrationTarget, MAX_DRAIN_BYTES,
+    MAX_JSON_RESPONSE_BYTES,
 };
 use crate::integrations::IntegrationDispatcher;
 use std::time::Duration;
@@ -26,7 +27,11 @@ pub(crate) async fn fetch_tmdb_cover_bytes(
 ) -> Option<(Vec<u8>, &'static str)> {
     let key = tmdb_api_key.trim();
     let tid = tmdb_id.trim();
-    if key.is_empty() || tid.is_empty() || !tid.chars().all(|c| c.is_ascii_digit()) {
+    if key.is_empty()
+        || tid.is_empty()
+        || tid.len() > 16
+        || !tid.chars().all(|c| c.is_ascii_digit())
+    {
         return None;
     }
     let kind = if media_kind.eq_ignore_ascii_case("movie") {
@@ -73,6 +78,7 @@ pub(crate) async fn fetch_tmdb_cover_bytes(
 
     let is_bearer_token = key.starts_with("eyJ") || key.len() > 64;
     let meta_url = format!("{}/3/{}/{}", tmdb_api_base, kind, tid);
+    validate_target_url(dispatcher, IntegrationTarget::Tmdb, &meta_url).ok()?;
     let mut req = http_client.get(&meta_url).timeout(Duration::from_secs(8));
     if is_bearer_token {
         req = req.bearer_auth(key);

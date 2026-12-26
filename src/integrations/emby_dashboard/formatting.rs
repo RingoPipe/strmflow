@@ -70,7 +70,10 @@ pub(in crate::integrations) fn validate_poster_content_type(
         "image/webp" => Ok("image/webp"),
         "image/gif" => Ok("image/gif"),
         "image/avif" => Ok("image/avif"),
-        _ => bail!("不支持的 Emby 海报 Content-Type: {}", value),
+        _ => bail!(
+            "不支持的 Emby 海报 Content-Type: {}",
+            crate::outbound::truncate_body_for_log(value, 64)
+        ),
     }
 }
 

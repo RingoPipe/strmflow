@@ -61,7 +61,11 @@ pub(in crate::integrations) fn filter_webhook_events(
 
 fn escape_json_template_str(raw: &str) -> String {
     let serialized = serde_json::to_string(raw).unwrap_or_else(|_| "\"\"".to_string());
-    serialized[1..serialized.len() - 1].to_string()
+    serialized
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn render_custom_template(tpl: &str, event: &DownstreamChangeEvent, task_name: &str) -> Vec<u8> {
