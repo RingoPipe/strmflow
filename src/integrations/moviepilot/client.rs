@@ -32,11 +32,7 @@ pub(super) fn normalized_base_url(raw: &str) -> Result<String> {
         "http" | "https" => {}
         _ => bail!("MoviePilot 服务地址必须以 http:// 或 https:// 开头"),
     }
-    if parsed
-        .host_str()
-        .map(|h| h.trim().is_empty())
-        .unwrap_or(true)
-    {
+    if parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
         bail!("MoviePilot 服务地址缺少有效主机名");
     }
     parsed.set_query(None);

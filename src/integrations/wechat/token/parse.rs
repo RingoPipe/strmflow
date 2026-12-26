@@ -93,3 +93,84 @@ pub(super) fn parse_token_response(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errcode_predicates_match_documented_codes() {
+        assert!(is_wechat_rate_limit_errcode(45009));
+        assert!(is_wechat_rate_limit_errcode(45033));
+        assert!(!is_wechat_rate_limit_errcode(0));
+        assert!(!is_wechat_rate_limit_errcode(40001));
+
+        assert!(is_wechat_token_expired_errcode(40001));
+        assert!(is_wechat_token_expired_errcode(40014));
+        assert!(is_wechat_token_expired_errcode(42001));
+        assert!(!is_wechat_token_expired_errcode(0));
+        assert!(!is_wechat_token_expired_errcode(45009));
+    }
+
+    #[test]
+    fn parse_token_response_handles_http_errors_json_errors_and_defaults() {
+        match parse_token_response(StatusCode::BAD_GATEWAY, "down", true) {
+            TokenParseResult::HttpStatusError(e) => assert!(e.to_string().contains("HTTP 502")),
+            _ => panic!("expected HttpStatusError"),
+        }
+
+        match parse_token_response(StatusCode::OK, "not-json", true) {
+            TokenParseResult::AppError(e) => assert!(e.to_string().contains("HTTP 200")),
+            _ => panic!("expected AppError on invalid JSON"),
+        }
+
+        match parse_token_response(
+            StatusCode::OK,
+            r#"{"errcode":0,"access_token":"tok-1","expires_in":3600}"#,
+            true,
+        ) {
+            TokenParseResult::Success {
+                access_token,
+                expires_in_secs,
+            } => {
+                assert_eq!(access_token, "tok-1");
+                assert_eq!(expires_in_secs, 3600);
+            }
+            _ => panic!("expected Success"),
+        }
+
+        match parse_token_response(StatusCode::OK, r#"{"access_token":"tok-default"}"#, false) {
+            TokenParseResult::Success {
+                access_token,
+                expires_in_secs,
+            } => {
+                assert_eq!(access_token, "tok-default");
+                assert_eq!(expires_in_secs, WECHAT_TOKEN_DEFAULT_EXPIRES_IN_SECS);
+            }
+            _ => panic!("expected Success with default expiry"),
+        }
+
+        assert!(matches!(
+            parse_token_response(
+                StatusCode::OK,
+                r#"{"errcode":45009,"access_token":""}"#,
+                true
+            ),
+            TokenParseResult::RetryRateLimit
+        ));
+
+        match parse_token_response(StatusCode::OK, r#"{"errcode":45009}"#, false) {
+            TokenParseResult::AppError(e) => assert!(e.to_string().contains("45009")),
+            _ => panic!("expected AppError when retries exhausted"),
+        }
+
+        match parse_token_response(StatusCode::OK, r#"{"errmsg":"no code"}"#, true) {
+            TokenParseResult::AppError(e) => {
+                let s = e.to_string();
+                assert!(s.contains("HTTP 200"));
+                assert!(!s.contains("错误码"));
+            }
+            _ => panic!("expected AppError without errcode"),
+        }
+    }
+}
