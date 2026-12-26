@@ -1,5 +1,6 @@
 mod common;
 
+use chrono::Utc;
 use common::TestHarness;
 use strmflow::media_catalog::{
     approve_media_migration_batch, execute_catalog_migration,
@@ -9,7 +10,7 @@ use strmflow::media_catalog::{
     MediaCatalogMigrateReq, MediaSeriesOverrideReq, MergeVersionsReq,
 };
 use strmflow::models::{
-    CloudNode, MediaMigrationCompletionScope, MediaMigrationExecutionMode,
+    CloudNode, MediaMetaCacheRecord, MediaMigrationCompletionScope, MediaMigrationExecutionMode,
     MediaMigrationGranularity, MediaMigrationRule, MediaMigrationVersionPolicy,
     PendingApprovalBatch,
 };
@@ -94,7 +95,18 @@ async fn test_list_and_detail_error_paths_and_tmdb_source_variants() {
     assert_eq!(list_none.items[0].title, "Frieren");
     assert_eq!(list_none.items[0].year, Some(2023));
 
-    // Telegram TMDB fallback key is reported as telegram_fallback
+    // Telegram TMDB fallback key is reported as telegram_fallback; seed a fresh
+    // negative search cache entry so listing stays offline and spawns no enrichment task.
+    let now = Utc::now().timestamp();
+    h.db.upsert_media_meta_cache(MediaMetaCacheRecord {
+        cache_key: "tmdb:search:tv:frieren:2023".to_string(),
+        provider: "tmdb".to_string(),
+        payload_json: "null".to_string(),
+        fetched_at: now,
+        expires_at: now + 3600,
+    })
+    .await
+    .expect("seed negative tmdb search cache");
     cfg.telegram.tmdb_api_key = "tg-key".to_string();
     h.db.save_config(&cfg)
         .await
@@ -104,6 +116,8 @@ async fn test_list_and_detail_error_paths_and_tmdb_source_variants() {
         .expect("list with telegram fallback");
     assert_eq!(list_tg.tmdb_source, "telegram_fallback");
     assert!(list_tg.has_tmdb_key);
+    assert!(!list_tg.enriching);
+    assert_eq!(list_tg.pending_enrich_count, 0);
 
     // Missing folder_id in get_media_catalog_entry_detail returns an error
     let missing_entry = get_media_catalog_entry_detail(&h.coord, &task_id, "missing-folder", false)
