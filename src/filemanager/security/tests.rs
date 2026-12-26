@@ -1265,3 +1265,152 @@ fn test_confinement_helpers_handle_verbatim_prefixes_and_platform_casing() {
         ));
     }
 }
+
+#[tokio::test]
+async fn test_init_local_root_and_collect_allowed_local_roots_dedup() {
+    use crate::models::{FileManagerRoot, SyncTask};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let root_a = tmp.path().join("root_a");
+    let root_missing = tmp.path().join("root_missing");
+    let root_unconfigured = tmp.path().join("root_unconfigured");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&root_a).unwrap();
+
+    let db = crate::db::Database::open(&data_dir.join("test.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots = vec![
+        FileManagerRoot {
+            id: "r1".into(),
+            name: "RootA".into(),
+            path: root_a.to_string_lossy().to_string(),
+        },
+        FileManagerRoot {
+            id: "r2".into(),
+            name: "RootMissing".into(),
+            path: root_missing.to_string_lossy().to_string(),
+        },
+        FileManagerRoot {
+            id: "r_blank".into(),
+            name: "Blank".into(),
+            path: "   ".into(),
+        },
+        FileManagerRoot {
+            id: "r_data".into(),
+            name: "DataDir".into(),
+            path: data_dir.to_string_lossy().to_string(),
+        },
+    ];
+    cfg.strm_defaults.default_strm_output_root = root_a.to_string_lossy().to_string();
+    db.save_config(&cfg).await.unwrap();
+
+    let task = SyncTask {
+        id: "t_roots".into(),
+        name: "RootsTask".into(),
+        drive_id: "drv1".into(),
+        cloud_monitor_path: "/Drive".into(),
+        cloud_monitor_folder_id: "drv1".into(),
+        local_mount_root: root_a.to_string_lossy().to_string(),
+        strm_output_dir: root_a.to_string_lossy().to_string(),
+        ..SyncTask::default()
+    };
+    db.upsert_task(&task).await.unwrap();
+
+    let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    let coord = crate::engine::SyncCoordinator::new(db, gdrive, dispatcher);
+
+    let roots = collect_allowed_local_roots(&coord).await.unwrap();
+    let canon_a = canonicalize_clean(&root_a).unwrap();
+    let count_a = roots
+        .iter()
+        .filter(|r| crate::path_utils::path_eq(r, &canon_a))
+        .count();
+    assert_eq!(
+        count_a, 1,
+        "duplicate configured roots must be deduplicated"
+    );
+    assert!(!roots.iter().any(|r| is_in_data_dir(&coord, r)));
+
+    let empty_err = init_local_root(&coord, "   ").await.unwrap_err();
+    assert!(empty_err.to_string().contains("不能为空"));
+
+    let unconfigured_err = init_local_root(&coord, &root_unconfigured.to_string_lossy())
+        .await
+        .unwrap_err();
+    assert!(is_access_denied_error(&unconfigured_err.to_string()));
+    assert!(!root_unconfigured.exists());
+
+    assert!(!root_missing.exists());
+    let created = init_local_root(&coord, &root_missing.to_string_lossy())
+        .await
+        .unwrap();
+    assert!(root_missing.is_dir());
+    assert!(!created.contains('\\'));
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_ensure_tree_symlinks_cancellable_and_validate_log_dir() {
+    use std::sync::atomic::AtomicBool;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let media_dir = tmp.path().join("media");
+    let logs_dir = tmp.path().join("logs");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&media_dir).unwrap();
+    std::fs::create_dir_all(&logs_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::write(media_dir.join("ok.txt"), b"ok").unwrap();
+    std::fs::write(outside_dir.join("secret.txt"), b"secret").unwrap();
+
+    let db = crate::db::Database::open(&data_dir.join("test.db")).unwrap();
+    let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    let coord = crate::engine::SyncCoordinator::new(db, gdrive, dispatcher);
+
+    let canon_media = canonicalize_clean(&media_dir).unwrap();
+    let allowed = vec![canon_media.clone()];
+
+    let ok_cancel = AtomicBool::new(false);
+    ensure_tree_has_no_escaping_symlinks_cancellable(&coord, &canon_media, &allowed, &ok_cancel)
+        .unwrap();
+
+    let pre_cancelled = AtomicBool::new(true);
+    let cancel_err = ensure_tree_has_no_escaping_symlinks_cancellable(
+        &coord,
+        &canon_media,
+        &allowed,
+        &pre_cancelled,
+    )
+    .unwrap_err();
+    assert!(crate::filemanager::blocking::is_blocking_fs_timeout_error(
+        &cancel_err.to_string()
+    ));
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            outside_dir.join("secret.txt"),
+            media_dir.join("escape_link.txt"),
+        )
+        .unwrap();
+        let escape_err = ensure_tree_has_no_escaping_symlinks_cancellable(
+            &coord,
+            &canon_media,
+            &allowed,
+            &ok_cancel,
+        )
+        .unwrap_err();
+        assert!(is_access_denied_error(&escape_err.to_string()));
+    }
+
+    assert!(validate_log_dir(&coord, &logs_dir.to_string_lossy()).is_ok());
+    assert!(validate_log_dir(&coord, &data_dir.to_string_lossy()).is_err());
+
+    coord.shutdown_log_writer().await;
+}

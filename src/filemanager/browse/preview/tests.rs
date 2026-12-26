@@ -202,3 +202,284 @@ async fn test_save_cloud_file_content_preserves_tokenized_single_writer_and_upda
     srv.abort();
     coord.shutdown_log_writer().await;
 }
+
+#[test]
+fn test_preview_helpers_classification_and_content_types() {
+    use super::helpers::{guess_raw_content_type, is_text_previewable};
+
+    assert!(is_text_previewable("strm", ".strm"));
+    assert!(is_text_previewable("text", ".nfo"));
+    assert!(is_text_previewable("subtitle", ".srt"));
+    assert!(is_text_previewable("image", ".svg"));
+    assert!(!is_text_previewable("image", ".jpg"));
+    assert!(!is_text_previewable("video", ".mkv"));
+
+    assert_eq!(guess_raw_content_type("poster.jpg"), "image/jpeg");
+    assert_eq!(guess_raw_content_type("POSTER.JPEG"), "image/jpeg");
+    assert_eq!(guess_raw_content_type("logo.png"), "image/png");
+    assert_eq!(guess_raw_content_type("thumb.webp"), "image/webp");
+    assert_eq!(guess_raw_content_type("anim.gif"), "image/gif");
+    assert_eq!(
+        guess_raw_content_type("movie.bin"),
+        "application/octet-stream"
+    );
+}
+
+#[tokio::test]
+async fn test_preview_local_file_kinds_strm_targets_and_save_validation() {
+    use super::local::{preview_local_file, save_local_file_content};
+    use crate::models::FileManagerRoot;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let media_dir = tmp.path().join("media");
+    let outside_dir = tmp.path().join("outside");
+    let sub_dir = media_dir.join("subdir");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let jpg = media_dir.join("poster.jpg");
+    let svg = media_dir.join("logo.svg");
+    let mkv = media_dir.join("movie.mkv");
+    let target_ok = media_dir.join("real.mkv");
+    let target_missing = media_dir.join("missing.mkv");
+    let strm_http = media_dir.join("http.strm");
+    let strm_empty = media_dir.join("empty.strm");
+    let strm_ok = media_dir.join("local_ok.strm");
+    let strm_missing = media_dir.join("local_missing.strm");
+    let strm_outside = media_dir.join("local_outside.strm");
+
+    std::fs::write(&jpg, b"fakejpg").unwrap();
+    std::fs::write(&svg, b"<svg/>").unwrap();
+    std::fs::write(&mkv, b"fakevideo").unwrap();
+    std::fs::write(&target_ok, b"realvideo").unwrap();
+    std::fs::write(&strm_http, b"https://cdn.example.com/v.mkv\n").unwrap();
+    std::fs::write(&strm_empty, b"   \n").unwrap();
+    std::fs::write(&strm_ok, target_ok.to_string_lossy().as_bytes()).unwrap();
+    std::fs::write(&strm_missing, target_missing.to_string_lossy().as_bytes()).unwrap();
+    std::fs::write(
+        &strm_outside,
+        outside_dir.join("secret.mkv").to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+
+    let db = Database::open(&data_dir.join("preview_local.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r1".into(),
+        name: "Media".into(),
+        path: media_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let img_resp = preview_local_file(&coord, &jpg.to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(img_resp.preview_kind, "image");
+    assert!(!img_resp.editable);
+
+    let svg_resp = preview_local_file(&coord, &svg.to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(svg_resp.preview_kind, "text");
+    assert_eq!(svg_resp.content, "<svg/>");
+
+    let bin_resp = preview_local_file(&coord, &mkv.to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(bin_resp.preview_kind, "binary");
+
+    assert!(preview_local_file(&coord, &sub_dir.to_string_lossy())
+        .await
+        .is_err());
+
+    let http_resp = preview_local_file(&coord, &strm_http.to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(http_resp.strm_target_exists, None);
+    assert!(http_resp.strm_target_note.unwrap().contains("URL"));
+
+    let empty_resp = preview_local_file(&coord, &strm_empty.to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(empty_resp.strm_target_exists, Some(false));
+
+    let ok_resp = preview_local_file(&coord, &strm_ok.to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.strm_target_exists, Some(true));
+
+    let miss_resp = preview_local_file(&coord, &strm_missing.to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(miss_resp.strm_target_exists, Some(false));
+
+    let out_resp = preview_local_file(&coord, &strm_outside.to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(out_resp.strm_target_exists, None);
+
+    let note_path = media_dir.join("note.nfo");
+    save_local_file_content(&coord, &note_path.to_string_lossy(), "<movie/>")
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "<movie/>");
+
+    assert!(
+        save_local_file_content(&coord, &sub_dir.to_string_lossy(), "x")
+            .await
+            .is_err()
+    );
+    assert!(save_local_file_content(
+        &coord,
+        &outside_dir.join("escape.nfo").to_string_lossy(),
+        "x"
+    )
+    .await
+    .is_err());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_preview_and_stream_cloud_file_validation_and_kinds() {
+    use super::cloud::{open_cloud_raw_stream, preview_cloud_file, save_cloud_file_content};
+    use super::helpers::{MAX_RAW_BYTES, MAX_TEXT_BYTES};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("preview_cloud.db")).unwrap();
+    let acc = GoogleAccount {
+        id: "acc_pc".into(),
+        name: "AccPC".into(),
+        email: "pc@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_pc".into(),
+        drive_name: "CloudPC".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 4,
+        provider_type: Default::default(),
+        provider_config_json: "{}".into(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+    db.upsert_drive(&drive).await.unwrap();
+    let mk_node =
+        |id: &str, drive_id: &str, name: &str, is_dir: bool, size: i64, mime: &str| CloudNode {
+            id: id.into(),
+            drive_id: drive_id.into(),
+            parent_id: drive_id.into(),
+            name: name.into(),
+            is_dir,
+            size,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            mime_type: mime.into(),
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        };
+    db.upsert_nodes_batch(&[
+        mk_node("img_1", "drv_pc", "poster.jpg", false, 512, "image/jpeg"),
+        mk_node(
+            "big_txt",
+            "drv_pc",
+            "huge.nfo",
+            false,
+            MAX_TEXT_BYTES as i64 + 1,
+            "text/plain",
+        ),
+        mk_node(
+            "dir_1",
+            "drv_pc",
+            "Folder",
+            true,
+            0,
+            "application/vnd.google-apps.folder",
+        ),
+        mk_node(
+            "huge_raw",
+            "drv_pc",
+            "huge.png",
+            false,
+            MAX_RAW_BYTES as i64 + 1,
+            "image/png",
+        ),
+        mk_node(
+            "other_drv_file",
+            "drv_other",
+            "other.nfo",
+            false,
+            10,
+            "text/plain",
+        ),
+    ])
+    .await
+    .unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    assert!(preview_cloud_file(&coord, "missing_drv", "img_1")
+        .await
+        .is_err());
+    assert!(preview_cloud_file(&coord, "drv_pc", "other_drv_file")
+        .await
+        .is_err());
+
+    let img = preview_cloud_file(&coord, "drv_pc", "img_1").await.unwrap();
+    assert_eq!(img.preview_kind, "image");
+    assert_eq!(img.name, "poster.jpg");
+
+    let big_txt = preview_cloud_file(&coord, "drv_pc", "big_txt")
+        .await
+        .unwrap();
+    assert_eq!(big_txt.preview_kind, "binary");
+
+    let dir_save_err = save_cloud_file_content(&coord, "drv_pc", "dir_1", "hello")
+        .await
+        .unwrap_err();
+    assert!(dir_save_err.to_string().contains("目录"));
+
+    let raw_err = open_cloud_raw_stream(&coord, "drv_pc", "huge_raw")
+        .await
+        .unwrap_err();
+    assert!(raw_err.to_string().contains("32MB"));
+
+    coord.shutdown_log_writer().await;
+}

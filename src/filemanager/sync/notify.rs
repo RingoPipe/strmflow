@@ -215,4 +215,79 @@ mod tests {
         coord.shutdown_log_writer().await;
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_normalize_refresh_paths_with_and_without_drive_prefix() {
+        let raw = vec![
+            r"  \Movies\SciFi  ".to_string(),
+            "/DriveA/Series/S01".to_string(),
+            "/DriveA".to_string(),
+            "   ///  ".to_string(),
+        ];
+
+        let no_prefix = normalize_refresh_paths(&raw, None);
+        assert_eq!(
+            no_prefix,
+            vec!["/Movies/SciFi", "/DriveA/Series/S01", "/DriveA", "///",]
+        );
+
+        let with_prefix = normalize_refresh_paths(&raw, Some("/DriveA"));
+        assert_eq!(
+            with_prefix,
+            vec![
+                "/DriveA/Movies/SciFi",
+                "/DriveA/Series/S01",
+                "/DriveA",
+                "/DriveA",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_refresh_paths_empty_and_gdrive_emby_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(&tmp.path().join("notify_edge.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+            crate::integrations::IntegrationDispatcher::new().unwrap(),
+        );
+
+        let empty = notify_refresh_paths(
+            &coord,
+            &FmNotifyRefreshReq {
+                medium: "local".into(),
+                drive_id: String::new(),
+                paths: vec![],
+                refresh_rclone: true,
+                refresh_emby: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(empty.succeeded, 0);
+        assert_eq!(empty.failed, 0);
+        assert!(empty.messages.is_empty());
+        assert!(empty.errors.is_empty());
+
+        let gdrive_emby = notify_refresh_paths(
+            &coord,
+            &FmNotifyRefreshReq {
+                medium: "gdrive".into(),
+                drive_id: String::new(),
+                paths: vec!["/Movies".into()],
+                refresh_rclone: false,
+                refresh_emby: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(gdrive_emby.messages.iter().any(|m| m.contains("路径映射")));
+        assert!(coord
+            .get_buffered_logs()
+            .iter()
+            .any(|ev| ev.scope == "Emby" && ev.level == "WARN"));
+
+        coord.shutdown_log_writer().await;
+    }
 }

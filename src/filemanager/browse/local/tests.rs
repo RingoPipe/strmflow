@@ -238,3 +238,138 @@ fn test_list_local_directory_blocking_aborts_when_cancelled() {
         err
     );
 }
+
+#[test]
+fn test_build_local_breadcrumbs_posix_and_relative_paths() {
+    use super::helpers::build_local_breadcrumbs;
+    use std::path::Path;
+
+    let root_crumbs = build_local_breadcrumbs(Path::new("/"));
+    assert_eq!(root_crumbs.len(), 1);
+    assert_eq!(root_crumbs[0].path, "/");
+
+    let nested = build_local_breadcrumbs(Path::new("/Media/Movies/SciFi"));
+    assert_eq!(nested.len(), 4);
+    assert_eq!(nested[0].path, "/");
+    assert_eq!(nested[1].path, "/Media");
+    assert_eq!(nested[2].name, "Movies");
+    assert_eq!(nested[3].path, "/Media/Movies/SciFi");
+
+    let rel = build_local_breadcrumbs(Path::new("movies/anime"));
+    assert_eq!(rel.len(), 2);
+    assert_eq!(rel[0].path, "movies/");
+    assert_eq!(rel[1].path, "movies/anime");
+}
+
+#[test]
+fn test_list_local_directory_blocking_empty_path_fallback_and_non_dir_rejection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("media");
+    std::fs::create_dir_all(&root).unwrap();
+    let file_path = root.join("clip.mkv");
+    std::fs::write(&file_path, b"video").unwrap();
+
+    let canon_root = canonicalize_clean(&root).unwrap();
+    let no_cancel = AtomicBool::new(false);
+
+    let no_roots_err = list_local_directory_blocking(None, "", vec![], &no_cancel).unwrap_err();
+    assert!(
+        crate::filemanager::security::is_access_denied_error(&no_roots_err.to_string()),
+        "expected access denied for empty roots, got: {}",
+        no_roots_err
+    );
+
+    let fallback =
+        list_local_directory_blocking(None, "", vec![canon_root.clone()], &no_cancel).unwrap();
+    assert_eq!(fallback.medium, "local");
+    assert_eq!(fallback.source, "local");
+    if !std::path::Path::new("/Media").exists() {
+        assert_eq!(fallback.entries.len(), 1);
+        assert_eq!(fallback.entries[0].name, "clip.mkv");
+    }
+
+    let file_err = list_local_directory_blocking(
+        None,
+        &file_path.to_string_lossy(),
+        vec![canon_root],
+        &no_cancel,
+    )
+    .unwrap_err();
+    assert!(file_err.to_string().contains("不是目录"));
+}
+
+#[test]
+fn test_search_local_files_blocking_kind_filters_limit_truncation_and_non_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("search_root");
+    let sub_dir = root.join("match_dir");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    std::fs::write(sub_dir.join("match_movie.mkv"), b"vid").unwrap();
+    std::fs::write(sub_dir.join("match_stream.strm"), b"/mnt/movie.mkv").unwrap();
+    std::fs::write(
+        sub_dir.join("match_sub.srt"),
+        b"1\n00:00:00,000 --> 00:00:01,000\nhi\n",
+    )
+    .unwrap();
+    std::fs::write(sub_dir.join("match_poster.jpg"), b"jpg").unwrap();
+    std::fs::write(sub_dir.join("match_info.nfo"), b"<movie/>").unwrap();
+
+    let canon_root = canonicalize_clean(&root).unwrap();
+    let roots = vec![canon_root];
+    let no_cancel = AtomicBool::new(false);
+    let root_s = root.to_string_lossy().to_string();
+
+    for (kind, expected_name) in [
+        ("dir", "match_dir"),
+        ("video", "match_movie.mkv"),
+        ("strm", "match_stream.strm"),
+        ("subtitle", "match_sub.srt"),
+        ("image", "match_poster.jpg"),
+        ("meta", "match_info.nfo"),
+    ] {
+        let resp = search_local_files_blocking(
+            None,
+            &root_s,
+            "match_".to_string(),
+            kind,
+            50,
+            roots.clone(),
+            &no_cancel,
+        )
+        .unwrap();
+        assert_eq!(
+            resp.entries.len(),
+            1,
+            "kind={} expected 1 match, got {:?}",
+            kind,
+            resp.entries
+        );
+        assert_eq!(resp.entries[0].name, expected_name);
+        assert!(!resp.truncated);
+    }
+
+    let limited = search_local_files_blocking(
+        None,
+        &root_s,
+        "match_".to_string(),
+        "all",
+        2,
+        roots.clone(),
+        &no_cancel,
+    )
+    .unwrap();
+    assert_eq!(limited.entries.len(), 2);
+    assert!(limited.truncated);
+
+    let file_err = search_local_files_blocking(
+        None,
+        &sub_dir.join("match_movie.mkv").to_string_lossy(),
+        "match_".to_string(),
+        "all",
+        10,
+        roots,
+        &no_cancel,
+    )
+    .unwrap_err();
+    assert!(file_err.to_string().contains("不是目录"));
+}

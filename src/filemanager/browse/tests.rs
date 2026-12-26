@@ -497,3 +497,199 @@ async fn test_save_cloud_file_content_pooled_failover_on_403_429_401() {
     run_save_cloud_fault_case(SaveFaultKind::RateLimit429).await;
     run_save_cloud_fault_case(SaveFaultKind::AuthDead401).await;
 }
+
+#[tokio::test]
+async fn test_search_files_empty_query_cloud_truncation_and_cached_list() {
+    use crate::models::{CloudNode, DriveRecord, FileManagerRoot, GoogleAccount, GoogleAuthType};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let media_dir = tmp.path().join("media");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&media_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let db = crate::db::Database::open(&data_dir.join("browse_cloud.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r1".into(),
+        name: "Media".into(),
+        path: media_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let acc = GoogleAccount {
+        id: "acc_b".into(),
+        name: "BrowseAcc".into(),
+        email: "browse@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: chrono::Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_b".into(),
+        drive_name: "BrowseDrive".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_b".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 3,
+        provider_type: Default::default(),
+        provider_config_json: "{}".into(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+    db.upsert_drive(&drive).await.unwrap();
+    let mk_node =
+        |id: &str, parent_id: &str, name: &str, is_dir: bool, size: i64, mime: &str| CloudNode {
+            id: id.into(),
+            drive_id: "drv_b".into(),
+            parent_id: parent_id.into(),
+            name: name.into(),
+            is_dir,
+            size,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            mime_type: mime.into(),
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        };
+    db.upsert_nodes_batch(&[
+        mk_node(
+            "dir_movies",
+            "drv_b",
+            "Movies",
+            true,
+            0,
+            "application/vnd.google-apps.folder",
+        ),
+        mk_node(
+            "vid_1",
+            "dir_movies",
+            "Dune.Part1.mkv",
+            false,
+            2048,
+            "video/x-matroska",
+        ),
+        mk_node(
+            "vid_2",
+            "dir_movies",
+            "Dune.Part2.mkv",
+            false,
+            4096,
+            "video/x-matroska",
+        ),
+    ])
+    .await
+    .unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    );
+
+    let empty_allowed = search_files(
+        &coord,
+        &FmSearchQuery {
+            medium: "local".into(),
+            drive_id: String::new(),
+            root_path: media_dir.to_string_lossy().to_string(),
+            q: "   ".into(),
+            kind: "all".into(),
+            limit: 10,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(empty_allowed.entries.is_empty());
+    assert!(!empty_allowed.truncated);
+
+    let empty_denied = search_files(
+        &coord,
+        &FmSearchQuery {
+            medium: "local".into(),
+            drive_id: String::new(),
+            root_path: outside_dir.to_string_lossy().to_string(),
+            q: "".into(),
+            kind: "all".into(),
+            limit: 10,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(crate::filemanager::security::is_access_denied_error(
+        &empty_denied.to_string()
+    ));
+
+    // limit=0 clamps to 1 so two matching Dune files trigger truncation.
+    let cloud_search = search_files(
+        &coord,
+        &FmSearchQuery {
+            medium: "gdrive".into(),
+            drive_id: "drv_b".into(),
+            root_path: String::new(),
+            q: "Dune".into(),
+            kind: "video".into(),
+            limit: 0,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(cloud_search.medium, "gdrive");
+    assert_eq!(cloud_search.entries.len(), 1);
+    assert!(cloud_search.truncated);
+
+    let listed = list_directory(
+        &coord,
+        &FmListQuery {
+            medium: "gdrive".into(),
+            drive_id: "drv_b".into(),
+            path: String::new(),
+            folder_id: "dir_movies".into(),
+            live: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed.source, "tree");
+    assert_eq!(listed.current_path, "/BrowseDrive/Movies");
+    assert_eq!(listed.breadcrumbs.len(), 2);
+    assert_eq!(listed.entries.len(), 2);
+
+    assert!(list_directory(
+        &coord,
+        &FmListQuery {
+            medium: "gdrive".into(),
+            drive_id: "no_such_drive".into(),
+            path: String::new(),
+            folder_id: String::new(),
+            live: false,
+        },
+    )
+    .await
+    .is_err());
+
+    coord.shutdown_log_writer().await;
+}
