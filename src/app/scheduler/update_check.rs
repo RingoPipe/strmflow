@@ -19,7 +19,7 @@ pub(super) fn schedule_update_check(
     }
     let interval_secs = cfg.update.check_interval_hours.clamp(1, 168) * 3600;
     let check_due = last_update_check
-        .map(|ts| ts.elapsed() >= Duration::from_secs(interval_secs))
+        .map(|ts| now.saturating_duration_since(ts) >= Duration::from_secs(interval_secs))
         .unwrap_or_else(|| coord.started_at.elapsed() >= Duration::from_secs(60));
     if !check_due {
         return;
@@ -114,5 +114,118 @@ async fn run_scheduled_update_check(coord_bg: SyncCoordinator, cfg_bg: AppConfig
             );
             strmflow::metrics::record_background_error("updater", "scheduled_check");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::schedule_update_check;
+    use crate::app::scheduler::in_flight::InFlightJobTracker;
+    use std::time::Duration;
+    use strmflow::db::Database;
+    use strmflow::engine::SyncCoordinator;
+    use strmflow::gdrive::GoogleDriveHub;
+    use strmflow::integrations::IntegrationDispatcher;
+    use strmflow::models::AppConfig;
+    use tokio::time::Instant;
+
+    fn make_coord(tmp: &tempfile::TempDir) -> SyncCoordinator {
+        let db = Database::open(&tmp.path().join("update_check.db")).unwrap();
+        SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled()
+    }
+
+    #[tokio::test]
+    async fn schedule_update_check_respects_enabled_flag_boot_grace_clamp_and_in_flight() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let coord = make_coord(&tmp);
+        let in_flight = InFlightJobTracker::default();
+        let mut tasks = tokio::task::JoinSet::new();
+        let t0 = Instant::now();
+
+        // Disabled auto_check never schedules.
+        let mut cfg = AppConfig::default();
+        cfg.update.auto_check_enabled = false;
+        let mut last_check = Some(t0);
+        schedule_update_check(
+            &coord,
+            &cfg,
+            &in_flight,
+            &mut tasks,
+            t0 + Duration::from_secs(24 * 3600),
+            &mut last_check,
+        );
+        assert!(tasks.is_empty());
+        assert_eq!(last_check, Some(t0));
+
+        // Enabled auto_check with last_check == None waits for 60s boot grace on fresh coordinator.
+        cfg.update.auto_check_enabled = true;
+        let mut fresh_last = None;
+        schedule_update_check(&coord, &cfg, &in_flight, &mut tasks, t0, &mut fresh_last);
+        assert!(tasks.is_empty());
+        assert!(fresh_last.is_none());
+
+        // check_interval_hours == 0 clamps to 1 hour.
+        cfg.update.check_interval_hours = 0;
+        let mut last_check = Some(t0);
+        schedule_update_check(
+            &coord,
+            &cfg,
+            &in_flight,
+            &mut tasks,
+            t0 + Duration::from_secs(3599),
+            &mut last_check,
+        );
+        assert!(tasks.is_empty());
+        assert_eq!(last_check, Some(t0));
+
+        // When system_update_check is already in flight, last_check does not advance.
+        let t_one_hour = t0 + Duration::from_secs(3600);
+        in_flight
+            .active
+            .lock()
+            .insert("system_update_check".to_string());
+        schedule_update_check(
+            &coord,
+            &cfg,
+            &in_flight,
+            &mut tasks,
+            t_one_hour,
+            &mut last_check,
+        );
+        assert!(tasks.is_empty());
+        assert_eq!(last_check, Some(t0));
+        in_flight.active.lock().remove("system_update_check");
+
+        // check_interval_hours > 168 clamps to 168 hours and spawns once elapsed.
+        cfg.update.check_interval_hours = 500;
+        schedule_update_check(
+            &coord,
+            &cfg,
+            &in_flight,
+            &mut tasks,
+            t0 + Duration::from_secs(168 * 3600 - 1),
+            &mut last_check,
+        );
+        assert!(tasks.is_empty());
+
+        let t_clamped_max = t0 + Duration::from_secs(168 * 3600);
+        schedule_update_check(
+            &coord,
+            &cfg,
+            &in_flight,
+            &mut tasks,
+            t_clamped_max,
+            &mut last_check,
+        );
+        assert_eq!(last_check, Some(t_clamped_max));
+        assert_eq!(tasks.len(), 1);
+
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
     }
 }

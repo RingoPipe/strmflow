@@ -43,14 +43,18 @@ fn compute_reachable(
     outgoing: &HashMap<String, Vec<WorkflowEdge>>,
 ) -> HashSet<String> {
     let mut reachable: HashSet<String> = HashSet::new();
-    let mut bfs: VecDeque<String> = entries.iter().cloned().collect();
-    while let Some(u) = bfs.pop_front() {
-        if !reachable.insert(u.clone()) {
-            continue;
+    let mut bfs: VecDeque<String> = VecDeque::new();
+    for entry in entries {
+        if reachable.insert(entry.clone()) {
+            bfs.push_back(entry.clone());
         }
+    }
+    while let Some(u) = bfs.pop_front() {
         if let Some(outs) = outgoing.get(&u) {
             for e in outs {
-                bfs.push_back(e.target.clone());
+                if reachable.insert(e.target.clone()) {
+                    bfs.push_back(e.target.clone());
+                }
             }
         }
     }

@@ -31,7 +31,7 @@ export function TemplateFieldOverrides({
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs font-medium text-slate-700 dark:text-zinc-200">
+        <div className="text-xs font-medium text-ink-secondary">
           变量参数补充 / 覆盖
           <span className="ml-2 font-normal text-[11px] text-ink-muted">
             留空 = 自动识别原文件名；填写后统一补充或覆盖本批文件
@@ -41,7 +41,7 @@ export function TemplateFieldOverrides({
           <button
             type="button"
             onClick={() => onChangeOverrides({})}
-            className="inline-flex items-center justify-center gap-1 text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-100 max-lg:min-h-[44px] max-lg:min-w-[44px]"
+            className="inline-flex items-center justify-center gap-1 text-xs text-ink-muted hover:text-ink-primary max-lg:min-h-[44px] max-lg:min-w-[44px]"
           >
             <RotateCcw className="h-3 w-3" aria-hidden="true" />
             清空手动值

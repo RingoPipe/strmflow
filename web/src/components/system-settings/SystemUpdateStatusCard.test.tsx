@@ -87,4 +87,43 @@ describe('SystemUpdateStatusCard', () => {
     await user.click(screen.getByRole('button', { name: '取消' }));
     expect(onCancelDrift).toHaveBeenCalledTimes(1);
   });
+
+  it('focuses cancel button on drift confirmation, dismisses with Escape, and omits unsafe release_url links', async () => {
+    const user = userEvent.setup();
+    const onCancelDrift = vi.fn();
+
+    render(
+      <SystemUpdateStatusCard
+        status={makeSnapshot({
+          compose_drift_warning: 'compose drift detected',
+          latest: {
+            channel: 'dev',
+            latest_version: 'dev-1234567',
+            latest_commit: '1234567',
+            has_update: true,
+            published_at: '2026-12-16T06:00:00Z',
+            release_url: 'javascript:alert(1)',
+            release_notes: '',
+            checked_at: '2026-12-16T06:01:00Z',
+          },
+        })}
+        loading={false}
+        checking={false}
+        applying={false}
+        restarting={false}
+        confirmDrift
+        onCheck={vi.fn()}
+        onApply={vi.fn()}
+        onCancelDrift={onCancelDrift}
+        onCopyCommand={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('link', { name: /查看发布页/ })).not.toBeInTheDocument();
+    const cancelBtn = screen.getByRole('button', { name: '取消' });
+    expect(cancelBtn).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(onCancelDrift).toHaveBeenCalledTimes(1);
+  });
 });

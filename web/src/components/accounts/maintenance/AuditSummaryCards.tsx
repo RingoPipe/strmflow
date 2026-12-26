@@ -13,7 +13,7 @@ export function AuditSummaryCards({ audit, hasDangling, cleanRes }: AuditSummary
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
         <div className="rounded-lg border border-border-default bg-surface-subtle/70 px-3 py-2">
           <div className="text-[11px] text-ink-muted">检测总数</div>
-          <div className="mt-0.5 text-lg font-semibold tabular-nums text-slate-800 dark:text-zinc-100">
+          <div className="mt-0.5 text-lg font-semibold tabular-nums text-ink-primary">
             {audit.total}
           </div>
         </div>
@@ -37,15 +37,18 @@ export function AuditSummaryCards({ audit, hasDangling, cleanRes }: AuditSummary
         </div>
         <div className="rounded-lg border border-border-default bg-surface-card px-3 py-2">
           <div className="text-[11px] text-ink-muted">临时网络异常</div>
-          <div className="mt-0.5 text-lg font-semibold tabular-nums text-slate-700 dark:text-zinc-200">
+          <div className="mt-0.5 text-lg font-semibold tabular-nums text-ink-secondary">
             {audit.transient_count}
           </div>
         </div>
       </div>
 
       {hasDangling && (
-        <div className="flex items-center gap-2 rounded-md border border-border-default bg-surface-subtle/70 px-3 py-2 text-slate-700 dark:text-zinc-200">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+        <div className="flex items-center gap-2 rounded-md border border-border-default bg-surface-subtle/70 px-3 py-2 text-ink-secondary">
+          <AlertTriangle
+            className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+            aria-hidden="true"
+          />
           <span>
             检测到 <b>{audit.dangling_account_ids.length}</b> 条号池悬空账号引用（指向已被删除的账号
             ID），点击右下角清理按钮将一并自动修剪。
@@ -54,8 +57,15 @@ export function AuditSummaryCards({ audit, hasDangling, cleanRes }: AuditSummary
       )}
 
       {cleanRes && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-border-default bg-surface-subtle/70 px-3 py-2 text-slate-700 dark:text-zinc-200">
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center gap-2 rounded-md border border-border-default bg-surface-subtle/70 px-3 py-2 text-ink-secondary"
+        >
+          <CheckCircle2
+            className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+            aria-hidden="true"
+          />
           <span>
             上次清理完成：删除本地账号 <b>{cleanRes.deleted_count}</b>，移出号池{' '}
             <b>{cleanRes.removed_from_pool}</b>，修剪悬空引用 <b>{cleanRes.dangling_pruned}</b>

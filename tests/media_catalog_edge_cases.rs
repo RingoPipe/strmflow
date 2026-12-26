@@ -362,7 +362,7 @@ async fn test_rules_runner_and_approval_batch_edge_cases() {
 
     // approve_media_migration_batch: missing batch errors; empty-match selection consumes batch
     assert!(
-        approve_media_migration_batch(&h.coord, "missing-batch", None)
+        approve_media_migration_batch(&h.coord, "missing-batch", None, None)
             .await
             .is_err()
     );
@@ -376,7 +376,7 @@ async fn test_rules_runner_and_approval_batch_edge_cases() {
     h.db.save_pending_approval(&batch)
         .await
         .expect("save approval batch");
-    let stats = approve_media_migration_batch(&h.coord, "batch-empty", None)
+    let stats = approve_media_migration_batch(&h.coord, "batch-empty", None, None)
         .await
         .expect("approve empty batch");
     assert_eq!(stats.task_id, task_id);

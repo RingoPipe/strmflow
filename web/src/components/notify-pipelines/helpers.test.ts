@@ -47,9 +47,11 @@ describe('notify-pipelines helpers', () => {
     expect(DEFAULT_WEBHOOK_TEST_PATH).toBe('/my-drive/动漫/S01E01.strm');
   });
 
-  it('parses webhook timeout seconds with fallback for zero, NaN, or empty strings', () => {
+  it('parses webhook timeout seconds with fallback for zero, negative, non-finite, or empty strings', () => {
     expect(parseWebhookTimeoutSeconds('30')).toBe(30);
     expect(parseWebhookTimeoutSeconds('0')).toBe(60);
+    expect(parseWebhookTimeoutSeconds('-10')).toBe(60);
+    expect(parseWebhookTimeoutSeconds('Infinity')).toBe(60);
     expect(parseWebhookTimeoutSeconds('')).toBe(60);
     expect(parseWebhookTimeoutSeconds('abc')).toBe(60);
     expect(parseWebhookTimeoutSeconds('abc', 45)).toBe(45);

@@ -1,8 +1,10 @@
+import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { makeWorkflow } from '../../test/fixtures';
 import {
   MAX_WORKFLOW_HISTORY,
   WORKFLOW_HISTORY_COALESCE_MS,
+  useWorkflowHistory,
   workflowHistoryReducer,
   type WorkflowHistoryState,
 } from './useWorkflowHistory';
@@ -174,5 +176,53 @@ describe('workflowHistoryReducer', () => {
     state = workflowHistoryReducer(state, { type: 'UNDO' });
     expect(state.present?.name).toBe('Draft');
     expect(state.dirty).toBe(false);
+
+    // Unknown action returns current state unchanged
+    const unchanged = workflowHistoryReducer(state, { type: 'UNKNOWN' } as never);
+    expect(unchanged).toBe(state);
+  });
+});
+
+describe('useWorkflowHistory hook', () => {
+  it('supports reset, commit, updatePresent, markSaved, undo, and redo', () => {
+    const base = makeWorkflow({ id: 'wf-hook', name: 'Initial' });
+    const { result } = renderHook(() => useWorkflowHistory());
+
+    act(() => {
+      result.current.reset(base);
+    });
+    expect(result.current.draft?.name).toBe('Initial');
+    expect(result.current.dirty).toBe(false);
+    expect(result.current.canUndo).toBe(false);
+    expect(result.current.canRedo).toBe(false);
+
+    act(() => {
+      result.current.updatePresent((prev) => ({ ...prev, name: 'Transient' }));
+    });
+    expect(result.current.draft?.name).toBe('Transient');
+    expect(result.current.dirty).toBe(true);
+    expect(result.current.canUndo).toBe(false);
+
+    act(() => {
+      result.current.commit((prev) => ({ ...prev, name: 'Committed' }));
+    });
+    expect(result.current.draft?.name).toBe('Committed');
+    expect(result.current.canUndo).toBe(true);
+
+    act(() => {
+      result.current.undo();
+    });
+    expect(result.current.draft?.name).toBe('Transient');
+    expect(result.current.canRedo).toBe(true);
+
+    act(() => {
+      result.current.redo();
+    });
+    expect(result.current.draft?.name).toBe('Committed');
+
+    act(() => {
+      result.current.markSaved(result.current.draft!);
+    });
+    expect(result.current.dirty).toBe(false);
   });
 });

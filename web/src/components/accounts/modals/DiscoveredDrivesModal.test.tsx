@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { installFetchRouter, jsonResponse, makeDrive } from '../../../test/fixtures';
@@ -213,5 +214,39 @@ describe('DiscoveredDrivesModal', () => {
       })
     );
     expect(screen.getByRole('button', { name: '一键添加全部' })).toBeEnabled();
+  });
+
+  it('reports all-failed batch add, handles refresh failure, and passes axe-core', async () => {
+    const user = userEvent.setup();
+    installFetchRouter({
+      'POST /api/drives': () => jsonResponse({ error: 'backend unavailable' }, 503),
+    });
+    const { onRefreshAll } = renderModal();
+    onRefreshAll.mockRejectedValueOnce(new Error('refresh failed'));
+
+    expect(
+      (
+        await axe.run(screen.getByRole('dialog'), {
+          rules: { 'color-contrast': { enabled: false } },
+        })
+      ).violations
+    ).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: '一键添加全部' }));
+
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: expect.stringContaining('批量添加失败（2 个）'),
+        })
+      );
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: 'refresh failed',
+        })
+      );
+    });
   });
 });

@@ -113,7 +113,7 @@ impl GdriveTreeClient<'_> {
                 return Ok(None);
             }
         }
-        if control.map(|c| c.is_cancelled()).unwrap_or(false) {
+        if control.is_some_and(|c| c.is_cancelled()) {
             return Ok(None);
         }
         Ok(Some((start_token, nodes)))

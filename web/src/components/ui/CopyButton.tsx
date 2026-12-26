@@ -5,12 +5,14 @@ import { copyToClipboard } from '../../utils/clipboard';
 export function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
   const [status, setStatus] = useState<'idle' | 'copied' | 'error'>('idle');
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyRequestIdRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      copyRequestIdRef.current += 1;
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
@@ -19,8 +21,14 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
   }, []);
 
   const handleCopy = async () => {
-    const ok = await copyToClipboard(text || '');
-    if (!mountedRef.current) return;
+    const requestId = ++copyRequestIdRef.current;
+    let ok = false;
+    try {
+      ok = await copyToClipboard(text || '');
+    } catch {
+      ok = false;
+    }
+    if (!mountedRef.current || requestId !== copyRequestIdRef.current) return;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
     }

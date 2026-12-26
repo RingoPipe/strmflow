@@ -15,6 +15,49 @@ use super::{mapping, notifications as notif, webhooks as wh, wechat, Integration
 use anyhow::Result;
 use std::time::Duration;
 
+pub(super) struct AbortOnDrop(pub(super) tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(super) fn parse_metric_value(
+    snapshot: &str,
+    metric_name: &str,
+    labels: &[(&str, &str)],
+) -> f64 {
+    for line in snapshot.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let Some((head, val_str)) = line.rsplit_once(' ') else {
+            continue;
+        };
+        if labels.is_empty() {
+            if head == metric_name {
+                return val_str.parse::<f64>().unwrap_or(0.0);
+            }
+            continue;
+        }
+        let Some(rest) = head.strip_prefix(metric_name) else {
+            continue;
+        };
+        if !rest.starts_with('{') || !rest.ends_with('}') {
+            continue;
+        }
+        let inner = &rest[1..rest.len() - 1];
+        if labels
+            .iter()
+            .all(|(k, v)| inner.contains(&format!(r#"{}="{}""#, k, v)))
+        {
+            return val_str.parse::<f64>().unwrap_or(0.0);
+        }
+    }
+    0.0
+}
+
 impl IntegrationDispatcher {
     pub(super) const MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET: usize =
         wh::MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET;

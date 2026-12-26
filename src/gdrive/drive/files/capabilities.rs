@@ -101,3 +101,61 @@ impl GdriveDriveClient<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::classify_drive_capabilities;
+    use serde_json::json;
+
+    #[test]
+    fn test_classify_drive_capabilities_team_drive_tiers() {
+        assert_eq!(
+            classify_drive_capabilities(&json!({ "canManageMembers": true }), true),
+            ("manager".to_string(), true, true, true)
+        );
+        assert_eq!(
+            classify_drive_capabilities(&json!({ "canTrashChildren": true }), true),
+            ("content_manager".to_string(), true, true, true)
+        );
+        assert_eq!(
+            classify_drive_capabilities(&json!({ "canMoveChildrenWithinDrive": true }), true),
+            ("content_manager".to_string(), true, true, true)
+        );
+        assert_eq!(
+            classify_drive_capabilities(&json!({ "canAddChildren": true }), true),
+            ("contributor".to_string(), true, true, false)
+        );
+        assert_eq!(
+            classify_drive_capabilities(&json!({ "canComment": true }), true),
+            ("commenter".to_string(), true, false, false)
+        );
+        assert_eq!(
+            classify_drive_capabilities(&json!({}), true),
+            ("viewer".to_string(), true, false, false)
+        );
+    }
+
+    #[test]
+    fn test_classify_drive_capabilities_my_drive_tiers() {
+        assert_eq!(
+            classify_drive_capabilities(&json!({ "canEdit": true }), false),
+            ("manager".to_string(), true, true, true)
+        );
+        assert_eq!(
+            classify_drive_capabilities(&json!({ "canDeleteChildren": true }), false),
+            ("manager".to_string(), true, true, true)
+        );
+        assert_eq!(
+            classify_drive_capabilities(&json!({ "canAddChildren": true }), false),
+            ("contributor".to_string(), true, true, false)
+        );
+        assert_eq!(
+            classify_drive_capabilities(&json!({ "canComment": true }), false),
+            ("commenter".to_string(), true, false, false)
+        );
+        assert_eq!(
+            classify_drive_capabilities(&serde_json::Value::Null, false),
+            ("viewer".to_string(), true, false, false)
+        );
+    }
+}

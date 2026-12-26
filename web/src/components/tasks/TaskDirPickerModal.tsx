@@ -29,9 +29,10 @@ export function TaskDirPickerModal({
   });
 
   useEffect(() => {
+    if (!open) return;
     setCheckedDirs({});
     void browse(driveId, driveName || driveId);
-  }, [driveId, driveName, browse]);
+  }, [open, driveId, driveName, browse]);
 
   const pickerDirs = useMemo(
     () => items.filter((i) => i.is_dir).sort((a, b) => FILE_NAME_COLLATOR.compare(a.name, b.name)),
@@ -63,7 +64,12 @@ export function TaskDirPickerModal({
       onClose={onClose}
       footer={
         <>
-          <span className="text-xs text-ink-muted mr-auto">
+          <span
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="text-xs text-ink-muted mr-auto tabular-nums"
+          >
             已勾选 {Object.keys(checkedDirs).length} 个文件夹
           </span>
           <button type="button" onClick={onClose} className={btnSecondaryCls}>

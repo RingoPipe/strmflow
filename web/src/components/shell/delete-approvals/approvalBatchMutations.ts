@@ -84,10 +84,15 @@ export function createApprovalBatchActions({
 
   const startApproveOversizedBatch = async (
     batch: PendingApprovalBatch,
-    selectedKeys: string[]
+    selectedKeys: string[],
+    mergeTargetOverrides?: Record<string, string>
   ) => {
     await runWithBusy(batch.id, async (sessionEpoch) => {
-      const rep = await tasksApi.startApproveBatch(batch.id, selectedKeys);
+      const hasOverrides =
+        mergeTargetOverrides !== undefined && Object.keys(mergeTargetOverrides).length > 0;
+      const rep = hasOverrides
+        ? await tasksApi.startApproveBatch(batch.id, selectedKeys, mergeTargetOverrides)
+        : await tasksApi.startApproveBatch(batch.id, selectedKeys);
       if (!isActiveSession(sessionEpoch)) {
         return;
       }
@@ -97,7 +102,7 @@ export function createApprovalBatchActions({
           id: rep.job_id,
           kind: 'approval_execute',
           targetName: batch.task_name,
-          actionLabel: '放行拉取超大元数据',
+          actionLabel: batch.kind === 'media_migration' ? '放行自动归档迁移' : '放行拉取超大元数据',
         });
         markBatchRunningJob(batch.id, rep.job_id);
       }

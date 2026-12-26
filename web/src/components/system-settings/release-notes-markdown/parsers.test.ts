@@ -11,6 +11,7 @@ describe('release-notes-markdown parsers', () => {
     });
     expect(parseInlineLink('[Bad](ftp://example.com)', 0)).toBeNull();
     expect(parseInlineLink('[Empty](http://)', 0)).toBeNull();
+    expect(parseInlineLink('[NoHost](https:///path)', 0)).toBeNull();
     expect(parseInlineLink('[Space](https://example.com/a b)', 0)).toBeNull();
     expect(parseInlineLink('[Unclosed](https://example.com/a', 0)).toBeNull();
     expect(parseInlineLink('[Nested [tag](https://example.com)', 0)).toBeNull();

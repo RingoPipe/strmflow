@@ -67,7 +67,7 @@ export function SingleRenameModal({
             onClick={(e) => handleSubmit(e)}
             className={btnPrimaryCls}
           >
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
             确定
           </button>
         </>

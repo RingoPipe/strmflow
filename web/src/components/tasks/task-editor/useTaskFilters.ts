@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { SyncTask } from '../../../types/tasks';
 import { type TaskStatusFilter, filterTasks } from '../taskEditorHelpers';
 
@@ -7,7 +7,10 @@ export function useTaskFilters(tasks: SyncTask[]) {
   const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>('all');
   const [driveFilter, setDriveFilter] = useState('');
 
-  const filtered = filterTasks(tasks, { kw, statusFilter, driveFilter });
+  const filtered = useMemo(
+    () => filterTasks(tasks, { kw, statusFilter, driveFilter }),
+    [tasks, kw, statusFilter, driveFilter]
+  );
 
   return {
     kw,

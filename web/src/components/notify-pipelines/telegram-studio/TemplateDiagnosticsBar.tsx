@@ -35,7 +35,7 @@ export function TemplateDiagnosticsBar({
               className="flex w-full min-h-6 items-center gap-1.5 text-left text-ink-danger hover:underline"
             >
               <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>
+              <span className="tabular-nums">
                 第 {err.line} 行第 {err.column} 列：{err.message}
               </span>
             </button>
@@ -51,7 +51,7 @@ export function TemplateDiagnosticsBar({
               className="flex w-full min-h-6 items-center gap-1.5 text-left text-[11px] text-ink-warning hover:underline"
             >
               <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>
+              <span className="tabular-nums">
                 第 {w.line} 行提示：{w.message}
               </span>
             </button>

@@ -1,4 +1,4 @@
-import { type ReactNode, memo, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { PreviewInlineButton, TelegramRenderMode } from './telegram-templates/templateEngine';
 import { TelegramPreviewInlineKeyboard } from './telegram-preview/TelegramPreviewInlineKeyboard';
 import { TelegramPreviewToolbar } from './telegram-preview/TelegramPreviewToolbar';
@@ -46,6 +46,7 @@ export const TelegramRichPreview = memo(function TelegramRichPreview({
   const [docIsDark, setDocIsDark] = useState<boolean>(
     () => typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
   );
+  const docIsDarkRef = useRef(docIsDark);
   const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -53,12 +54,11 @@ export const TelegramRichPreview = memo(function TelegramRichPreview({
     const root = document.documentElement;
     const syncFromDom = () => {
       const nextDark = root.classList.contains('dark');
-      setDocIsDark((prev) => {
-        if (prev !== nextDark) {
-          setPreviewTheme('auto');
-        }
-        return nextDark;
-      });
+      if (docIsDarkRef.current !== nextDark) {
+        docIsDarkRef.current = nextDark;
+        setDocIsDark(nextDark);
+        setPreviewTheme('auto');
+      }
     };
     syncFromDom();
     const observer = new MutationObserver(syncFromDom);

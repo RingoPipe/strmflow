@@ -192,4 +192,66 @@ describe('useTelegramStudioActions', () => {
     });
     expect(mockedNotify).toHaveBeenCalledWith('error', '发送测试消息失败');
   });
+
+  it('prevents concurrent transpile/test double-submits and ignores stale responses on event change or unmount', async () => {
+    let resolveTranspile!: (val: { rich_html: string }) => void;
+    mockedApi.transpileTelegramTemplate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveTranspile = resolve;
+        })
+    );
+
+    let resolveTest!: (val: { message: string }) => void;
+    mockedApi.testTelegramTemplate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveTest = resolve;
+        })
+    );
+
+    const initialParams = makeParams({ open: true, event: 'emby_event' });
+    const { result, rerender, unmount } = renderHook(
+      (props: UseTelegramStudioActionsParams) => useTelegramStudioActions(props),
+      { initialProps: initialParams }
+    );
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.handleTranspile();
+      p2 = result.current.handleTranspile();
+    });
+    expect(mockedApi.transpileTelegramTemplate).toHaveBeenCalledTimes(1);
+    expect(result.current.transpiling).toBe(true);
+
+    // Switch event while transpile is in flight; stale response must not overwrite new event draft
+    rerender(
+      makeParams({ open: true, event: 'realtime_strm', setRichDraft: initialParams.setRichDraft })
+    );
+    expect(result.current.transpiling).toBe(false);
+
+    await act(async () => {
+      resolveTranspile({ rich_html: '<p>stale</p>' });
+      await Promise.all([p1, p2]);
+    });
+    expect(initialParams.setRichDraft).not.toHaveBeenCalled();
+    expect(mockedNotify).not.toHaveBeenCalled();
+
+    // Start test send, verify double-submit blocked, then unmount before it resolves
+    let t1!: Promise<void>;
+    let t2!: Promise<void>;
+    act(() => {
+      t1 = result.current.handleSendTest('single');
+      t2 = result.current.handleSendTest('batch');
+    });
+    expect(mockedApi.testTelegramTemplate).toHaveBeenCalledTimes(1);
+
+    unmount();
+    await act(async () => {
+      resolveTest({ message: 'stale test ok' });
+      await Promise.all([t1, t2]);
+    });
+    expect(mockedNotify).not.toHaveBeenCalled();
+  });
 });

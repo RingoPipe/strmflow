@@ -1,3 +1,5 @@
+import { isSafeHttpUrl } from '../systemSettingsHelpers';
+
 export interface ParsedInlineLink {
   label: string;
   href: string;
@@ -35,7 +37,7 @@ export function parseInlineLink(text: string, start: number): ParsedInlineLink |
     } else if (ch === ')') {
       if (parenDepth === 0) {
         const href = text.slice(urlStart, i);
-        if (href === 'http://' || href === 'https://') {
+        if (!isSafeHttpUrl(href)) {
           return null;
         }
         return { label, href, end: i + 1 };

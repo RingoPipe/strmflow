@@ -11,15 +11,18 @@ fn resolve_docker_update_params<'a>(
     let cid = args
         .container_id
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow::anyhow!("--container-id is required for --docker-self-update"))?;
     let img = args
         .image
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow::anyhow!("--image is required for --docker-self-update"))?;
     let sock = docker_socket_env
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map_or_else(
             || strmflow::updater::docker::DEFAULT_DOCKER_SOCKET_PATH.to_string(),
             ToString::to_string,
@@ -171,5 +174,47 @@ mod tests {
         let (_, _, sock_custom) =
             resolve_docker_update_params(&args, Some("/run/custom-docker.sock")).unwrap();
         assert_eq!(sock_custom, "/run/custom-docker.sock");
+    }
+
+    #[test]
+    fn resolve_docker_update_params_trims_surrounding_whitespace() {
+        let args = parse_cli_args(&[
+            "strmflow",
+            "--docker-self-update",
+            "--container-id",
+            "  cid-trim-1\t",
+            "--image",
+            "\n ghcr.io/ringopipe/strmflow:v2  ",
+        ]);
+
+        let (cid, img, sock) =
+            resolve_docker_update_params(&args, Some("  /var/run/docker.sock\n")).unwrap();
+        assert_eq!(cid, "cid-trim-1");
+        assert_eq!(img, "ghcr.io/ringopipe/strmflow:v2");
+        assert_eq!(sock, "/var/run/docker.sock");
+    }
+
+    #[test]
+    fn helper_outcome_process_exit_codes_return_zero_for_ok_and_one_for_err() {
+        use strmflow::updater::docker::HelperOutcome;
+
+        assert_eq!(
+            HelperOutcome::process_exit_code(&Ok(HelperOutcome::Completed)),
+            0
+        );
+        assert_eq!(
+            HelperOutcome::process_exit_code(&Ok(HelperOutcome::RecoveredRollback(
+                "rollback".to_string()
+            ))),
+            0
+        );
+        assert_eq!(
+            HelperOutcome::process_exit_code(&Ok(HelperOutcome::Aborted("aborted".to_string()))),
+            0
+        );
+        assert_eq!(
+            HelperOutcome::process_exit_code(&Err(anyhow::anyhow!("boom"))),
+            1
+        );
     }
 }

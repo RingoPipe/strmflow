@@ -1,8 +1,13 @@
 use super::super::types::{BangumiEpisodeInfo, BangumiSubjectDetail};
 use super::client::{read_cached_json, write_cached_json, BGM_USER_AGENT};
 use super::cover::fetch_bangumi_cover_bytes;
-use super::search::search_anime_cached_with_base;
-use super::subject::fetch_subject_and_episodes_cached_with_base;
+use super::search::{
+    build_bangumi_search_cache_key, search_anime_cached_with_base,
+    search_anime_with_hints_cached_with_base,
+};
+use super::subject::{
+    fetch_subject_and_episodes_cached_with_base, resolve_bangumi_season_subjects_cached_with_base,
+};
 use crate::db::Database;
 use crate::integrations::IntegrationDispatcher;
 use crate::models::MediaMetaCacheRecord;
@@ -64,8 +69,8 @@ async fn search_anime_matches_year_falls_back_to_first_and_caches() {
                 assert_eq!(body["filter"]["type"], json!([2]));
                 Json(json!({
                     "data": [
-                        { "id": 101, "date": "2020-04-01" },
-                        { "id": 202, "date": "2023-09-29" }
+                        { "id": 101, "name": "Frieren", "date": "2020-04-01" },
+                        { "id": 202, "name": "Frieren", "date": "2023-09-29" }
                     ]
                 }))
             }
@@ -140,7 +145,7 @@ async fn search_anime_handles_empty_malformed_and_error_responses() {
     // Corrupt cached JSON falls back to network lookup cleanly.
     let now = Utc::now().timestamp();
     db.upsert_media_meta_cache(MediaMetaCacheRecord {
-        cache_key: "bgm:search:empty_data:".to_string(),
+        cache_key: build_bangumi_search_cache_key("empty_data", "", None),
         provider: "bangumi".to_string(),
         payload_json: "{corrupt".to_string(),
         fetched_at: now,
@@ -332,4 +337,137 @@ async fn bangumi_cover_bytes_handles_invalid_id_cache_hit_and_empty_poster() {
     assert!(fetch_bangumi_cover_bytes(&dispatcher, &db, &http, 88)
         .await
         .is_none());
+}
+
+#[tokio::test]
+async fn search_anime_prefers_original_title_normalizes_fractions_and_disambiguates_year() {
+    let (_dir, db) = open_temp_db();
+    let http = reqwest::Client::new();
+    let seen_keywords = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_clone = Arc::clone(&seen_keywords);
+
+    let app = Router::new().route(
+        "/v0/search/subjects",
+        post(move |Json(body): Json<Value>| {
+            let seen = Arc::clone(&seen_clone);
+            async move {
+                let kw = body["keyword"].as_str().unwrap_or("").to_string();
+                seen.lock().expect("lock").push(kw.clone());
+                if kw == "らんま1/2" {
+                    Json(json!({
+                        "data": [
+                            { "id": 1989, "name": "らんま1/2", "name_cn": "乱马1/2", "date": "1989-04-15", "eps": 161 },
+                            { "id": 2024, "name": "らんま1/2", "name_cn": "乱马1/2", "date": "2024-10-05", "eps": 12 }
+                        ]
+                    }))
+                } else {
+                    Json(json!({
+                        "data": [
+                            { "id": 9999, "name": "Unrelated Show", "name_cn": "完全无关的番剧", "date": "2024-10-01", "eps": 12 }
+                        ]
+                    }))
+                }
+            }
+        }),
+    );
+    let (base, server) = spawn_mock_server(app).await;
+
+    let picked = search_anime_with_hints_cached_with_base(
+        &db,
+        &http,
+        &base,
+        "乱马½ (2024)",
+        "らんま½",
+        Some(2024),
+        false,
+    )
+    .await
+    .expect("search");
+    assert_eq!(picked, Some(2024));
+    // Strong match on original title short-circuits without querying the fallback Chinese keyword.
+    assert_eq!(
+        *seen_keywords.lock().expect("lock"),
+        vec!["らんま1/2".to_string()]
+    );
+
+    // Unrelated low-similarity candidates must be rejected rather than picked blindly.
+    let rejected = search_anime_with_hints_cached_with_base(
+        &db,
+        &http,
+        &base,
+        "某个冷门新番",
+        "",
+        Some(2024),
+        false,
+    )
+    .await
+    .expect("reject unrelated");
+    assert_eq!(rejected, None);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn resolve_bangumi_season_subjects_follows_sequel_chain_and_skips_ova() {
+    let (_dir, db) = open_temp_db();
+    let http = reqwest::Client::new();
+
+    let app = Router::new()
+        .route(
+            "/v0/subjects/:id/relations",
+            get(|Path(id): Path<i64>| async move {
+                match id {
+                    100 => Json(json!([
+                        { "id": 150, "type": 2, "relation": "续集", "name": "Test OVA", "name_cn": "测试 OVA" },
+                        { "id": 200, "type": 2, "relation": "续集", "name": "Test Season 2", "name_cn": "测试 第二季" }
+                    ])),
+                    200 => Json(json!([
+                        { "id": 300, "type": 2, "relation": "续集", "name": "SPY Season 3", "name_cn": "间谍 第三季" }
+                    ])),
+                    _ => Json(json!([])),
+                }
+            }),
+        )
+        .route(
+            "/v0/subjects/:id",
+            get(|Path(id): Path<i64>| async move {
+                match id {
+                    200 => (
+                        StatusCode::OK,
+                        Json(json!({ "name": "Test Season 2", "date": "2025-04-01", "eps": 12 })),
+                    ),
+                    300 => (
+                        StatusCode::OK,
+                        Json(json!({ "name": "SPY Season 3", "date": "2026-01-01", "eps": 12 })),
+                    ),
+                    _ => (StatusCode::NOT_FOUND, Json(json!({}))),
+                }
+            }),
+        )
+        .route(
+            "/v0/episodes",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let sid = q.get("subject_id").map(String::as_str).unwrap_or("");
+                Json(json!({
+                    "data": [
+                        { "ep": 1, "sort": 1, "name": format!("S-{} E1", sid), "airdate": "2025-04-01" }
+                    ]
+                }))
+            }),
+        );
+    let (base, server) = spawn_mock_server(app).await;
+
+    let root = BangumiSubjectDetail {
+        id: 100,
+        name: "Test Season 1".to_string(),
+        total_episodes: 12,
+        ..Default::default()
+    };
+    let map =
+        resolve_bangumi_season_subjects_cached_with_base(&db, &http, &base, root, 4, false).await;
+    assert_eq!(map.keys().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
+    assert_eq!(map[&2].id, 200);
+    assert_eq!(map[&3].id, 300);
+
+    server.abort();
 }

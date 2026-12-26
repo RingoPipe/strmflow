@@ -17,16 +17,42 @@ export function useAddNodePopoverState() {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const focusFrameRef = useRef<number | null>(null);
 
-  const closeAndReturnFocus = useCallback((returnFocus = false) => {
-    setOpen(false);
-    setQuery('');
-    if (returnFocus) {
-      requestAnimationFrame(() => {
-        triggerRef.current?.focus();
-      });
+  const cancelFocusFrame = useCallback(() => {
+    if (focusFrameRef.current !== null) {
+      cancelAnimationFrame(focusFrameRef.current);
+      focusFrameRef.current = null;
     }
   }, []);
+
+  const scheduleFocus = useCallback(
+    (fn: () => void) => {
+      cancelFocusFrame();
+      focusFrameRef.current = requestAnimationFrame(() => {
+        focusFrameRef.current = null;
+        fn();
+      });
+    },
+    [cancelFocusFrame]
+  );
+
+  useEffect(() => cancelFocusFrame, [cancelFocusFrame]);
+
+  const closeAndReturnFocus = useCallback(
+    (returnFocus = false) => {
+      setOpen(false);
+      setQuery('');
+      if (returnFocus) {
+        scheduleFocus(() => {
+          triggerRef.current?.focus();
+        });
+      } else {
+        cancelFocusFrame();
+      }
+    },
+    [cancelFocusFrame, scheduleFocus]
+  );
 
   const toggleOpen = useCallback(() => {
     setOpen((prev) => !prev);
@@ -42,10 +68,10 @@ export function useAddNodePopoverState() {
     if (rect) {
       setAlignLeft(shouldAlignPopoverLeft(rect));
     }
-    requestAnimationFrame(() => {
+    scheduleFocus(() => {
       searchRef.current?.focus();
     });
-  }, [open]);
+  }, [open, scheduleFocus]);
 
   // Outside click, Escape, and focus-outside (Tab) dismissal
   useEffect(() => {

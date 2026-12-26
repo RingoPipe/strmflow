@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import React, { forwardRef, useEffect, useId, useRef } from 'react';
+import React, { forwardRef, useEffect, useId, useState } from 'react';
 import { useFormField } from '../formFieldContext';
 import { mergeDescribedBy } from './shared';
 
@@ -10,9 +10,27 @@ export interface CheckboxProps extends Omit<React.InputHTMLAttributes<HTMLInputE
 }
 
 export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Checkbox(
-  { label, className, wrapperClassName, onWrapperClick, disabled, ...rest },
+  {
+    id,
+    label,
+    className,
+    wrapperClassName,
+    onWrapperClick,
+    disabled,
+    'aria-describedby': ariaDescribedBy,
+    'aria-invalid': ariaInvalid,
+    'aria-required': ariaRequired,
+    ...rest
+  },
   ref
 ) {
+  const field = useFormField();
+  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
+  const resolvedDescribedBy = mergeDescribedBy(ariaDescribedBy, field?.errorId, field?.hintId);
+  const resolvedInvalid = ariaInvalid ?? (field?.invalid ? true : undefined);
+  const resolvedRequired =
+    ariaRequired ?? (field && !field.group && field.required ? true : undefined);
+
   return (
     <label
       onClick={onWrapperClick}
@@ -22,8 +40,12 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
     >
       <input
         ref={ref}
+        id={resolvedId}
         type="checkbox"
         disabled={disabled}
+        aria-describedby={resolvedDescribedBy}
+        aria-invalid={resolvedInvalid}
+        aria-required={resolvedRequired}
         className={`h-4 w-4 rounded border-control-border accent-emerald-600 dark:accent-emerald-400 text-ink-success disabled:opacity-30${
           className ? ` ${className}` : ''
         }`}
@@ -85,10 +107,10 @@ export function Switch({
     }
   }, [hasAccessibleName]);
 
-  const hasToggledRef = useRef(false);
+  const [hasToggled, setHasToggled] = useState(false);
   const handleToggle = () => {
     if (disabled) return;
-    hasToggledRef.current = true;
+    setHasToggled(true);
     onChange(!checked);
   };
 
@@ -112,6 +134,7 @@ export function Switch({
         className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-9 shrink-0 rounded-full disabled:cursor-not-allowed"
       >
         <span
+          aria-hidden="true"
           className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 transition-colors duration-200 ${
             isInvalid ? 'border-red-500 dark:border-red-400' : 'border-transparent'
           } ${checked ? 'bg-surface-accent' : 'bg-control-track-off'}`}
@@ -119,13 +142,7 @@ export function Switch({
           <span
             className={`pointer-events-none inline-block h-4 w-4 transform rounded-full transition-transform duration-200 ease-[var(--ease-spring)] ${
               checked ? 'translate-x-4 bg-ink-accent' : 'translate-x-0 bg-white'
-            } ${
-              hasToggledRef.current
-                ? checked
-                  ? 'switch-thumb-jelly-on'
-                  : 'switch-thumb-jelly-off'
-                : ''
-            }`}
+            } ${hasToggled ? (checked ? 'switch-thumb-jelly-on' : 'switch-thumb-jelly-off') : ''}`}
           />
         </span>
       </button>

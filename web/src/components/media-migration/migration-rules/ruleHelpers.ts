@@ -1,5 +1,6 @@
 import type {
   MediaMigrationCompletionScope,
+  MediaMigrationConnectorClusterPolicy,
   MediaMigrationExecutionMode,
   MediaMigrationGranularity,
   MediaMigrationRule,
@@ -35,6 +36,18 @@ export function parseVersionPolicy(value: string): MediaMigrationVersionPolicy {
 
 export function parseExecutionMode(value: string): MediaMigrationExecutionMode {
   return value === 'auto' ? 'auto' : 'approval';
+}
+
+export function parseConnectorClusterPolicy(value: string): MediaMigrationConnectorClusterPolicy {
+  if (
+    value === 'fallback_approval' ||
+    value === 'auto_merge' ||
+    value === 'migrate_as_is' ||
+    value === 'strict'
+  ) {
+    return value;
+  }
+  return 'fallback_approval';
 }
 
 export function parseSharedMetaMode(value: string): SharedMetaSyncMode {
@@ -89,6 +102,7 @@ export function emptyDraft(tasks: SyncTask[]): MediaMigrationRule {
     refresh_emby: true,
     refresh_rclone: true,
     execution_mode: 'approval',
+    connector_cluster_policy: 'fallback_approval',
     cron_expr: '0 4 * * *',
     last_run_at: null,
     last_summary: '',
@@ -124,4 +138,14 @@ export function formatVersionPolicyLabel(
 
 export function formatSharedMetaModeLabel(mode?: SharedMetaSyncMode): string {
   return (mode ?? 'copy') === 'skip' ? '不同步（Emby 自刷）' : '复制两边保留';
+}
+
+export function formatConnectorClusterPolicyLabel(
+  policy?: MediaMigrationConnectorClusterPolicy
+): string {
+  const resolved = policy ?? 'fallback_approval';
+  if (resolved === 'auto_merge') return '自动规范合并';
+  if (resolved === 'migrate_as_is') return '原样直接迁移';
+  if (resolved === 'strict') return '严格跳过';
+  return '降级人工审批';
 }

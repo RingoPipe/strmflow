@@ -86,6 +86,7 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
       <FormRow label="默认最小体积 (MB)">
         <FieldInput
           type="number"
+          min={0}
           value={defs.default_min_video_size_mb}
           onChange={(e) => onPatchDefs({ default_min_video_size_mb: Number(e.target.value) || 0 })}
           className={`${inputCls} font-mono text-xs w-40`}

@@ -124,6 +124,13 @@ describe('RuleEditorModal', () => {
     fireEvent.change(screen.getByLabelText('执行方式'), { target: { value: 'auto' } });
     expect(onDraftChange).toHaveBeenCalledWith(expect.objectContaining({ execution_mode: 'auto' }));
 
+    fireEvent.change(screen.getByLabelText('同源版本连接词冲突处理'), {
+      target: { value: 'auto_merge' },
+    });
+    expect(onDraftChange).toHaveBeenCalledWith(
+      expect.objectContaining({ connector_cluster_policy: 'auto_merge' })
+    );
+
     fireEvent.change(screen.getByLabelText('规则共享整体元数据策略'), {
       target: { value: 'skip' },
     });

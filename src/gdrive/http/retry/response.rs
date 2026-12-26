@@ -76,14 +76,14 @@ impl HubInner {
                     );
                 }
                 Err(BoundedBodyError::Transport(e)) => {
-                    if !ctx.has_more_attempts() {
+                    if !ctx.retry_transient || !ctx.has_more_attempts() {
                         return Err(anyhow::Error::new(e).context(format!(
                             "{} 读取响应体发生网络错误（{}）",
                             ctx.exhaust_label, ctx.url
                         )));
                     }
                     crate::metrics::record_gdrive_retry(ctx.method_label, "network");
-                    let dur = self.linear_retry_backoff(ctx.attempt, None);
+                    let dur = self.linear_retry_backoff(ctx.attempt, ctx.max_retry_delay);
                     if let Some(reason) = self.sleep_retry_backoff(dur, ctx.abort_ctx).await {
                         return Ok(RetryStep::Complete(ControlledJsonOutcome::Aborted(reason)));
                     }
@@ -94,14 +94,14 @@ impl HubInner {
         match serde_json::from_slice::<serde_json::Value>(&bytes) {
             Ok(json_val) => Ok(RetryStep::Complete(ControlledJsonOutcome::Value(json_val))),
             Err(e) if e.is_eof() => {
-                if !ctx.has_more_attempts() {
+                if !ctx.retry_transient || !ctx.has_more_attempts() {
                     return Err(anyhow::Error::new(e).context(format!(
                         "{} JSON 响应被截断（意外到达末尾）（{}）",
                         ctx.exhaust_label, ctx.url
                     )));
                 }
                 crate::metrics::record_gdrive_retry(ctx.method_label, "truncated_json");
-                let dur = self.linear_retry_backoff(ctx.attempt, None);
+                let dur = self.linear_retry_backoff(ctx.attempt, ctx.max_retry_delay);
                 if let Some(reason) = self.sleep_retry_backoff(dur, ctx.abort_ctx).await {
                     return Ok(RetryStep::Complete(ControlledJsonOutcome::Aborted(reason)));
                 }

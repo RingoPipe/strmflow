@@ -99,6 +99,18 @@ mod tests {
             token_ttl_from_response(&json!({ "expires_in": "not-a-number" })),
             Duration::from_secs(DEFAULT_TOKEN_TTL_SECS)
         );
+        assert_eq!(
+            token_ttl_from_response(&json!({ "expires_in": -60 })),
+            Duration::from_secs(DEFAULT_TOKEN_TTL_SECS)
+        );
+        assert_eq!(
+            token_ttl_from_response(&json!({ "expires_in": 3600.5 })),
+            Duration::from_secs(DEFAULT_TOKEN_TTL_SECS)
+        );
+        assert_eq!(
+            token_ttl_from_response(&json!({ "expires_in": "0" })),
+            Duration::ZERO
+        );
     }
 
     #[test]

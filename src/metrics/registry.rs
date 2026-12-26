@@ -91,4 +91,35 @@ mod tests {
         assert_eq!(cloned.loopback_only, Some(false));
         assert!(format!("{cloned:?}").contains("scrape-secret"));
     }
+
+    #[test]
+    fn install_prometheus_recorder_is_idempotent_concurrently_and_renders_buckets_and_metadata() {
+        let handles: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| install_prometheus_recorder().expect("install recorder")))
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        assert_eq!(handles.len(), 4);
+
+        // Emit a _seconds histogram sample so Prometheus renders the configured bucket boundaries.
+        crate::metrics::record_gdrive_rate_slot_wait(std::time::Duration::from_millis(12));
+        let rendered = handles[0].render();
+
+        // Pre-initialized counters and descriptions must be present in the scrape output.
+        for expected in [
+            "strmflow_log_dropped_events_total",
+            "strmflow_log_write_errors_total",
+            "strmflow_updater_restart_lease_expirations_total",
+            "# TYPE strmflow_gdrive_rate_slot_wait_seconds histogram",
+            "strmflow_gdrive_rate_slot_wait_seconds_bucket{le=\"0.0005\"}",
+            "strmflow_gdrive_rate_slot_wait_seconds_bucket{le=\"60\"}",
+            "strmflow_gdrive_rate_slot_wait_seconds_bucket{le=\"+Inf\"}",
+        ] {
+            assert!(
+                rendered.contains(expected),
+                "expected {expected:?} in rendered Prometheus metrics"
+            );
+        }
+    }
 }

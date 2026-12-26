@@ -33,6 +33,21 @@ impl SelectedGrouping {
     }
 }
 
+fn is_japanese_kana(ch: char) -> bool {
+    matches!(ch, '\u{3040}'..='\u{309F}' | '\u{30A0}'..='\u{30FF}')
+}
+
+fn has_anime_genre_tag(genres: &[String]) -> bool {
+    genres.iter().any(|g| {
+        let lower = g.trim().to_ascii_lowercase();
+        lower == "animation"
+            || lower == "anime"
+            || lower.contains("动画")
+            || lower.contains("动漫")
+            || lower.contains("番剧")
+    })
+}
+
 pub(in crate::media_catalog) fn is_likely_anime(
     entry: &ScannedMediaEntry,
     tv: Option<&TmdbTvSummary>,
@@ -45,12 +60,25 @@ pub(in crate::media_catalog) fn is_likely_anime(
             return true;
         }
     }
+    if entry.original_title.chars().any(is_japanese_kana) {
+        return true;
+    }
+    if has_anime_genre_tag(&entry.nfo_genres) {
+        return true;
+    }
     let lower = entry.cloud_path.to_ascii_lowercase();
     lower.contains("anime")
+        || lower.contains("aniup")
         || lower.contains("bangumi")
+        || lower.contains("donghua")
         || entry.cloud_path.contains("动漫")
+        || entry.cloud_path.contains("动画")
         || entry.cloud_path.contains("番剧")
         || entry.cloud_path.contains("新番")
+        || entry.cloud_path.contains("追新")
+        || entry.cloud_path.contains("追番")
+        || entry.cloud_path.contains("国漫")
+        || entry.cloud_path.contains("日漫")
 }
 
 pub(super) fn local_season_max_episodes(entry: &ScannedMediaEntry) -> BTreeMap<u32, u32> {

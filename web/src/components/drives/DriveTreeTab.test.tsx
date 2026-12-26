@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { CloudNode } from '../../types/drives';
 import type { TaskFolderMapping } from '../../types/tasks';
@@ -134,5 +135,22 @@ describe('DriveTreeTab', () => {
     await user.selectOptions(screen.getByRole('combobox'), 'drv-2');
     expect(ctrl.setSelectedMap).toHaveBeenCalledWith({});
     expect(ctrl.browseDrive).toHaveBeenCalledWith(ctrl.drives[1]);
+  });
+
+  it('disables folder drill-down when currentDrive is missing and passes axe audit', async () => {
+    const folder = makeNode({ id: 'dir-orphan', name: 'Orphan', is_dir: true });
+    const ctrl = makeCtrl({
+      browserDriveId: 'drv-missing',
+      treeItems: [folder],
+    });
+
+    const { container } = render(<DriveTreeTab ctrl={ctrl} />);
+
+    expect(screen.getByRole('button', { name: 'Orphan' })).toBeDisabled();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

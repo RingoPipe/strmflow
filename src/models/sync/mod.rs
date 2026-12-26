@@ -29,9 +29,10 @@ pub use execution::{
     TaskRunStartResponse,
 };
 pub use media_migration::{
-    MediaMetaCacheRecord, MediaMigrationCompletionScope, MediaMigrationExecutionMode,
-    MediaMigrationGranularity, MediaMigrationRule, MediaMigrationVersionPolicy,
-    MediaSeriesOverrideRecord, PendingMediaMigrationItem, SharedMetaSyncMode,
+    MediaMetaCacheRecord, MediaMigrationCompletionScope, MediaMigrationConnectorClusterPolicy,
+    MediaMigrationExecutionMode, MediaMigrationGranularity, MediaMigrationRule,
+    MediaMigrationVersionPolicy, MediaSeriesOverrideRecord, PendingMediaMigrationItem,
+    SharedMetaSyncMode,
 };
 pub use task::{
     CloudLinkType, MetaConflictPolicy, MetaDownloadSource, MetaLocalOnlyPolicy, StrmMode, SyncTask,

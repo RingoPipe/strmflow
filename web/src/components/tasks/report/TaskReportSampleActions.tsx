@@ -9,7 +9,7 @@ export function TaskReportSampleActions({ sampleActions }: TaskReportSampleActio
   return (
     <ScrollableRegion
       label="任务变更样本"
-      className="max-h-56 overflow-y-auto rounded-lg border border-border-default bg-surface-terminal p-3 font-mono text-xs text-slate-700 dark:text-zinc-200 space-y-1"
+      className="max-h-56 overflow-y-auto rounded-lg border border-border-default bg-surface-terminal p-3 font-mono text-xs text-ink-primary space-y-1"
     >
       {sampleActions.length ? (
         sampleActions.map((s, i) => (

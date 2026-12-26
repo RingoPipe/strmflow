@@ -13,7 +13,7 @@ export type SaCleanupValidateFields = (
   builder: () => Partial<Record<SaCleanupFieldKey, string | undefined | null | false>>
 ) => boolean;
 
-export interface PoolCleanupPreflightInput {
+interface PoolCleanupPreflightInput {
   dryRun: boolean;
   report: SaCleanupReport | null;
   stages: PoolCleanupStageFlags;
@@ -21,7 +21,7 @@ export interface PoolCleanupPreflightInput {
   validateFields: SaCleanupValidateFields;
 }
 
-export type PoolCleanupPreflightResult = { ok: true } | { ok: false; errorToast: string | null };
+type PoolCleanupPreflightResult = { ok: true } | { ok: false; errorToast: string | null };
 
 export function validatePoolCleanupExecution({
   dryRun,

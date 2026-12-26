@@ -18,15 +18,18 @@ export function DuplicatesPagination({
   onNextPage: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-default px-4 py-2 text-xs text-ink-muted">
+    <nav
+      aria-label="同目录重名项分页"
+      className="flex flex-wrap items-center justify-between gap-2 border-t border-border-default px-4 py-2 text-xs text-ink-muted"
+    >
       <div className="flex items-center gap-2">
-        <span>
+        <span aria-live="polite">
           显示第{' '}
-          <strong className="font-mono text-slate-700 dark:text-zinc-200">
+          <strong className="font-mono tabular-nums text-ink-primary">
             {startIdx + 1}–{Math.min(startIdx + pageSize, totalCount)}
           </strong>{' '}
-          组，共{' '}
-          <strong className="font-mono text-slate-700 dark:text-zinc-200">{totalCount}</strong> 组
+          组，共 <strong className="font-mono tabular-nums text-ink-primary">{totalCount}</strong>{' '}
+          组
         </span>
         <select
           aria-label="每页显示组数"
@@ -48,7 +51,7 @@ export function DuplicatesPagination({
         >
           上一页
         </button>
-        <span className="font-mono px-1.5">
+        <span aria-live="polite" className="font-mono tabular-nums px-1.5">
           {safePage} / {totalPages}
         </span>
         <button
@@ -60,6 +63,6 @@ export function DuplicatesPagination({
           下一页
         </button>
       </div>
-    </div>
+    </nav>
   );
 }

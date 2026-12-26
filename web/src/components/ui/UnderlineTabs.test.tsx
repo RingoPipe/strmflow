@@ -266,4 +266,44 @@ describe('UnderlineTabs and TabPanel', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('observes active tab and disconnects ResizeObserver cleanly when tabs populate dynamically', () => {
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    const origResizeObserver = globalThis.ResizeObserver;
+
+    class MockResizeObserver {
+      observe = observe;
+      unobserve = vi.fn();
+      disconnect = disconnect;
+    }
+
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    try {
+      const { rerender, unmount } = render(
+        <UnderlineTabs ariaLabel="动态标签" active="alpha" onChange={vi.fn()} tabs={[]} />
+      );
+      expect(observe).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <UnderlineTabs
+          ariaLabel="动态标签"
+          active="alpha"
+          onChange={vi.fn()}
+          tabs={[
+            { key: 'alpha', label: '第一项' },
+            { key: 'beta', label: '第二项' },
+          ]}
+        />
+      );
+      const alphaTab = screen.getByRole('tab', { name: '第一项' });
+      expect(observe).toHaveBeenCalledWith(alphaTab);
+
+      unmount();
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      globalThis.ResizeObserver = origResizeObserver;
+    }
+  });
 });

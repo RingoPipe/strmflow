@@ -105,6 +105,7 @@ export function PoolCardActions({
       <button
         type="button"
         disabled={probingRoles || memberCount === 0 || drivesCount === 0}
+        aria-busy={probingRoles || undefined}
         onClick={() => void onProbeRoles(pool)}
         title="实时查询成员在绑定网盘中的角色"
         className={btnGhostCls}
@@ -119,6 +120,7 @@ export function PoolCardActions({
       <button
         type="button"
         disabled={testing || memberCount === 0}
+        aria-busy={testing || undefined}
         onClick={() => void onTestPool(pool.id)}
         className={btnGhostCls}
       >

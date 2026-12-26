@@ -37,6 +37,134 @@ export function buildStandardOAuthRedirectUri(publicUrl?: string, origin?: strin
   return `${base}/api/oauth/callback`;
 }
 
+const SENSITIVE_HEADER_RE = /(authorization|cookie|token|secret|api[-_]?key|password)/i;
+const OVERLY_BROAD_ALLOWLIST_SET = new Set(['*', '0.0.0.0/0', '::/0']);
+const SUPPORTED_PROXY_SCHEMES = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
+
+export function isSafeHttpUrl(raw?: string | null): boolean {
+  const trimmed = raw?.trim();
+  if (!trimmed || /^https?:\/\/\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isValidProxyUrl(raw?: string | null): boolean {
+  const trimmed = raw?.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return SUPPORTED_PROXY_SCHEMES.has(parsed.protocol) && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function findOverlyBroadAllowlistEntries(entries?: string[]): string[] {
+  return (entries || []).filter((entry) => OVERLY_BROAD_ALLOWLIST_SET.has(entry.trim()));
+}
+
+export function generateSecureToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function stripProxyCredentials(raw?: string): string {
+  if (!raw?.trim()) return raw ?? '';
+  try {
+    const parsed = new URL(raw);
+    if (!parsed.username && !parsed.password) return raw;
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString().replace(/\/$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function redactSensitiveHeaders(headers?: Record<string, string>): Record<string, string> {
+  if (!headers) return {};
+  const sanitized: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (!SENSITIVE_HEADER_RE.test(key)) {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
+
+export function sanitizeConfigForBackupExport(config: AppConfig): AppConfig {
+  const cloned = structuredClone(config);
+  cloned.auth.password = '';
+  cloned.auth.api_token = '';
+  cloned.server.gd_webhook_secret = '';
+  cloned.google.proxy_url = stripProxyCredentials(cloned.google.proxy_url);
+  if (cloned.oauth_draft) {
+    cloned.oauth_draft.client_secret = '';
+  }
+  if (cloned.telegram) {
+    cloned.telegram.bot_token = '';
+    if (cloned.telegram.tmdb_api_key) {
+      cloned.telegram.tmdb_api_key = '';
+    }
+  }
+  if (cloned.wechat) {
+    cloned.wechat.appsecret = '';
+    cloned.wechat.bot_webhook_key = '';
+    cloned.wechat.proxy_url = stripProxyCredentials(cloned.wechat.proxy_url);
+  }
+  if (cloned.custom_notify) {
+    cloned.custom_notify.headers = redactSensitiveHeaders(cloned.custom_notify.headers);
+  }
+  if (Array.isArray(cloned.rclone_targets)) {
+    cloned.rclone_targets = cloned.rclone_targets.map((target) => ({ ...target, password: '' }));
+  }
+  if (Array.isArray(cloned.alist_targets)) {
+    cloned.alist_targets = cloned.alist_targets.map((target) => ({ ...target, token: '' }));
+  }
+  if (Array.isArray(cloned.emby_servers)) {
+    cloned.emby_servers = cloned.emby_servers.map((server) => ({ ...server, api_key: '' }));
+  }
+  if (cloned.emby_webhook) {
+    cloned.emby_webhook.callback_secret = '';
+  }
+  if (cloned.moviepilot) {
+    cloned.moviepilot.api_key = '';
+  }
+  if (Array.isArray(cloned.outbound_webhooks)) {
+    cloned.outbound_webhooks = cloned.outbound_webhooks.map((hook) => ({
+      ...hook,
+      secret: '',
+      headers: redactSensitiveHeaders(hook.headers),
+    }));
+  }
+  if (cloned.strm_defaults?.tmdb_api_key) {
+    cloned.strm_defaults.tmdb_api_key = '';
+  }
+  if (cloned.update) {
+    cloned.update.watchtower_token = '';
+  }
+  return cloned;
+}
+
 export function buildConfigBackupFilename(now: Date = new Date()): string {
   return `strmflow-config-${now.toISOString().slice(0, 10)}.json`;
 }

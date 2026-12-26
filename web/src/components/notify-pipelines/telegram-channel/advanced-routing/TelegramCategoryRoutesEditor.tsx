@@ -50,7 +50,7 @@ export function TelegramCategoryRoutesEditor({
                   })
                 }
                 placeholder="Topic ID"
-                className={`${inputCls} font-mono text-xs`}
+                className={`${inputCls} font-mono text-xs tabular-nums`}
               />
             </div>
           );

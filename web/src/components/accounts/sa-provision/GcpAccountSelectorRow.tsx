@@ -43,21 +43,25 @@ export function GcpAccountSelectorRow({ ctrl, onOpenAddOAuth }: GcpAccountSelect
           <button
             type="button"
             disabled={!ctrl.gcpAccountId || ctrl.loadingProjects}
+            aria-busy={ctrl.loadingProjects || undefined}
             onClick={() => void ctrl.handleLoadProjects()}
             className={btnSecondaryCls}
           >
             {ctrl.loadingProjects ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             读取 GCP 项目
           </button>
         </div>
         {(!ctrl.gcpAccountId || !ctrl.selectedGcpHasScope) && (
-          <div className="rounded-lg border border-border-default bg-surface-subtle/70 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="rounded-lg border border-border-default bg-surface-subtle/70 px-3 py-2 text-xs text-ink-secondary flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-start gap-2">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-500" />
+              <AlertTriangle
+                className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-500"
+                aria-hidden="true"
+              />
               <span>
                 {ctrl.gcpCapableAccounts.length === 0
                   ? '尚未授权带 GCP 建号权限 (cloud-platform) 的 OAuth 账号。'

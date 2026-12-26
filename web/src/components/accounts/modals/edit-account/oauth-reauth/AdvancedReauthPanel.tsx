@@ -60,14 +60,14 @@ export function AdvancedReauthPanel({
                   reauthUrl: '',
                 })
               }
-              className="h-7 rounded border border-border-default px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle"
+              className="h-7 rounded border border-border-default px-2 text-[11px] text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
             >
               默认回调
             </button>
             <button
               type="button"
               onClick={() => onPatch({ reauthRedirectUri: 'http://127.0.0.1', reauthUrl: '' })}
-              className="h-7 rounded border border-border-default px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle"
+              className="h-7 rounded border border-border-default px-2 text-[11px] text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
             >
               127.0.0.1 本地回调
             </button>
@@ -76,7 +76,7 @@ export function AdvancedReauthPanel({
               onClick={() =>
                 onPatch({ reauthRedirectUri: RCLONE_LOCAL_REDIRECT_URI, reauthUrl: '' })
               }
-              className="h-7 rounded border border-border-default px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-surface-subtle"
+              className="h-7 rounded border border-border-default px-2 text-[11px] text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
             >
               rclone 本地回调
             </button>
@@ -92,8 +92,9 @@ export function AdvancedReauthPanel({
             <button
               type="button"
               disabled={busy === 'edit_exchange'}
+              aria-busy={busy === 'edit_exchange' || undefined}
               onClick={onManualReauthExchange}
-              className="h-7 rounded-md bg-slate-800 hover:bg-slate-900 dark:bg-zinc-700 dark:hover:bg-zinc-600 px-2.5 text-[11px] font-medium text-white disabled:opacity-50"
+              className="h-7 rounded-md border sf-btn-primary px-2.5 text-[11px] font-medium disabled:opacity-50"
             >
               {busy === 'edit_exchange' ? '换取中...' : '手动完成更新'}
             </button>

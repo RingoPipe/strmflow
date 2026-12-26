@@ -7,7 +7,9 @@ use serde::{de::DeserializeOwned, Serialize};
 pub(super) const BGM_API_BASE: &str = "https://api.bgm.tv";
 pub(super) const BGM_USER_AGENT: &str = "StrmFlow/0.3 (https://github.com/RingoPipe/strmflow)";
 pub(super) const BGM_SEARCH_TTL_SECS: i64 = 24 * 3600;
+pub(super) const BGM_SEARCH_MISS_TTL_SECS: i64 = 2 * 3600;
 pub(super) const BGM_SUBJECT_TTL_SECS: i64 = 12 * 3600;
+pub(super) const BGM_RELATIONS_TTL_SECS: i64 = 24 * 3600;
 
 fn now_epoch() -> i64 {
     Utc::now().timestamp()

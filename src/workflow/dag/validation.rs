@@ -15,12 +15,16 @@ fn validate_dag_nodes(wf: &WorkflowDefinition) -> Result<HashSet<&str>> {
         if n.kind != "trigger_cron" {
             continue;
         }
-        let expr = n
-            .config
-            .get("cron")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
+        let Some(raw_cron) = n.config.get("cron") else {
+            continue;
+        };
+        if raw_cron.is_null() {
+            continue;
+        }
+        let Some(expr) = raw_cron.as_str() else {
+            bail!("定时触发节点 '{}' 的 cron 配置必须是字符串", n.id);
+        };
+        let expr = expr.trim();
         if !expr.is_empty() {
             validate_cron_expr(expr)?;
         }
@@ -31,7 +35,14 @@ fn validate_dag_nodes(wf: &WorkflowDefinition) -> Result<HashSet<&str>> {
 fn check_dag_acyclic(wf: &WorkflowDefinition, ids: &HashSet<&str>) -> Result<()> {
     let mut in_deg: HashMap<&str, usize> = wf.nodes.iter().map(|n| (n.id.as_str(), 0)).collect();
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut edge_ids: HashSet<&str> = HashSet::with_capacity(wf.edges.len());
     for e in &wf.edges {
+        if e.id.trim().is_empty() {
+            bail!("工作流连线 ID 不能为空 ({} -> {})", e.source, e.target);
+        }
+        if !edge_ids.insert(e.id.as_str()) {
+            bail!("工作流存在重复连线 ID '{}'", e.id);
+        }
         if e.source == e.target {
             bail!("节点 '{}' 不能连线到自身", e.source);
         }

@@ -35,7 +35,11 @@ export function ModalHeader({
                 {title}
               </HeadingTag>
             </Dialog.Title>
-            {subtitle && <div className="text-[11px] text-ink-muted truncate">{subtitle}</div>}
+            {subtitle && (
+              <Dialog.Description asChild>
+                <div className="text-[11px] text-ink-muted truncate">{subtitle}</div>
+              </Dialog.Description>
+            )}
           </div>
         </div>
       ) : (

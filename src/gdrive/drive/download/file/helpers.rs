@@ -112,7 +112,8 @@ pub(super) fn validate_downloaded_length(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_downloaded_length;
+    use super::{validate_downloaded_length, PartFileTarget};
+    use tokio::io::{AsyncWriteExt, BufWriter};
 
     #[test]
     fn test_validate_downloaded_length_matching_missing_and_mismatch() {
@@ -126,5 +127,33 @@ mod tests {
 
         let over_err = validate_downloaded_length("file-over", 2049, Some(2048)).unwrap();
         assert!(over_err.to_string().contains("2049/2048"));
+    }
+
+    #[tokio::test]
+    async fn test_part_file_target_finalize_renames_and_finish_cleans_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let target_path = dir.path().join("nested").join("movie.nfo");
+        let part_target = PartFileTarget::prepare(&target_path).await.unwrap();
+        let file = tokio::fs::File::create(&part_target.io_part_path)
+            .await
+            .unwrap();
+        let mut writer = BufWriter::new(file);
+        writer.write_all(b"<movie/>").await.unwrap();
+        part_target.finalize(writer).await.unwrap();
+        let bytes = part_target.finish(Ok(8)).await.unwrap();
+        assert_eq!(bytes, 8);
+        assert_eq!(tokio::fs::read(&target_path).await.unwrap(), b"<movie/>");
+
+        let err_target_path = dir.path().join("failed.nfo");
+        let err_part = PartFileTarget::prepare(&err_target_path).await.unwrap();
+        let part_path_copy = err_part.io_part_path.clone();
+        tokio::fs::write(&part_path_copy, b"partial").await.unwrap();
+        let err = err_part
+            .finish(Err(anyhow::anyhow!("stream failed")))
+            .await
+            .expect_err("finish must propagate error");
+        assert!(err.to_string().contains("stream failed"));
+        assert!(!part_path_copy.exists());
+        assert!(!err_target_path.exists());
     }
 }

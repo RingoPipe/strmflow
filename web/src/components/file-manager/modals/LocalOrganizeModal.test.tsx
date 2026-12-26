@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import type { FmLocalOrganizeResp } from '../../../types/filemanager';
@@ -287,5 +288,39 @@ describe('LocalOrganizeModal', () => {
       );
     });
     expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it('exposes labeled scrollable region, status live banner on completion, and passes axe-core', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(fileManagerApi, 'fmLocalOrganize')
+      .mockResolvedValueOnce(
+        makeOrganizeResp({
+          dry_run: true,
+          empty_dirs: 1,
+          items: [{ path: '/data/strm/Empty', kind: 'empty_dir', detail: '空目录' }],
+        })
+      )
+      .mockResolvedValueOnce(
+        makeOrganizeResp({
+          dry_run: false,
+          empty_dirs: 1,
+          deleted_total: 1,
+          items: [{ path: '/data/strm/Empty', kind: 'empty_dir', detail: '空目录' }],
+        })
+      );
+
+    render(<LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={vi.fn()} />);
+
+    expect(await screen.findByText('/data/strm/Empty')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '目录整理预演结果列表' })).toBeInTheDocument();
+
+    const dryRunAxe = await axe.run(screen.getByRole('dialog'), {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(dryRunAxe.violations).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: /确认清理 \(1\)/ }));
+    const statusBanner = await screen.findByRole('status');
+    expect(statusBanner).toHaveTextContent('已实际清理 1 个项目。');
   });
 });

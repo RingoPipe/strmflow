@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { drivesApi } from '../../api/drives';
+import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { getErrorMessage } from '../../utils/error';
 import { Modal } from '../ui/Modal';
 import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
@@ -10,12 +11,13 @@ import {
   reconcileEditDriveFieldErrors,
   validateEditDriveDraft,
   type EditDriveDraft,
-  type EditDriveFieldErrors,
 } from './edit-drive/editDriveForm';
 import { EditDriveIdentityFields } from './edit-drive/EditDriveIdentityFields';
 import { EditDriveStreamPolicySection } from './edit-drive/EditDriveStreamPolicySection';
 import { OpenListConfigFields } from './OpenListConfigFields';
 import type { DriveTreeController } from './useDriveTree';
+
+type EditDriveField = 'account_id' | 'drive_name' | 'openlist_host';
 
 export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
   const {
@@ -30,18 +32,33 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
     setSavingEdit,
   } = ctrl;
 
-  const [fieldErrors, setFieldErrors] = useState<EditDriveFieldErrors>({});
+  const formId = useId();
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const {
+    errors: fieldErrors,
+    setErrors,
+    validate,
+    clearAll,
+  } = useFieldErrors<EditDriveField>(formRef);
   const savingRef = useRef(false);
+  const isMountedRef = useRef(true);
   const lastEditDriveRef = useRef(liveEditDrive);
   if (liveEditDrive) {
     lastEditDriveRef.current = liveEditDrive;
   }
   const editDrive = liveEditDrive ?? lastEditDriveRef.current;
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const activeDriveId = liveEditDrive?.original.drive_id ?? null;
   useEffect(() => {
-    setFieldErrors({});
-  }, [activeDriveId]);
+    clearAll();
+  }, [activeDriveId, clearAll]);
 
   if (!editDrive) return null;
 
@@ -49,18 +66,19 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
 
   const updateDraft = (next: EditDriveDraft) => {
     if (!liveEditDrive) return;
-    setFieldErrors((curr) => reconcileEditDriveFieldErrors(curr, liveEditDrive, next));
+    const nextErrors = reconcileEditDriveFieldErrors(fieldErrors, liveEditDrive, next);
+    if (nextErrors !== fieldErrors) {
+      setErrors(nextErrors);
+    }
     setEditDrive(next);
   };
 
-  const handleSave = async () => {
+  const handleSave = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!liveEditDrive || savingRef.current) return;
-    const nextErrors = validateEditDriveDraft(editDrive);
-    if (Object.keys(nextErrors).length > 0) {
-      setFieldErrors(nextErrors);
+    if (!validate(validateEditDriveDraft(editDrive))) {
       return;
     }
-    setFieldErrors({});
     savingRef.current = true;
     setSavingEdit(true);
     try {
@@ -68,19 +86,24 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
         editDrive.original.drive_id,
         buildUpdateDrivePayload(editDrive)
       );
-      setEditDrive(null);
+      if (isMountedRef.current) {
+        setEditDrive(null);
+      }
       notify(res.notice ? 'info' : 'success', res.notice || '已保存网盘配置');
       await onRefreshAll();
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+    } catch (err: unknown) {
+      notify('error', getErrorMessage(err));
     } finally {
       savingRef.current = false;
-      setSavingEdit(false);
+      if (isMountedRef.current) {
+        setSavingEdit(false);
+      }
     }
   };
 
   const runCalibrationPull = async (mode: 'continue' | 'recalibrate') => {
-    if (!liveEditDrive) return;
+    if (!liveEditDrive || savingRef.current) return;
+    savingRef.current = true;
     setSavingEdit(true);
     try {
       const payload = buildUpdateDrivePayload(editDrive, {
@@ -92,14 +115,19 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
         editDrive.original.drive_id,
         mode === 'recalibrate' ? { recalibrate: true } : { continueCalibrate: true }
       );
-      setEditDrive(null);
+      if (isMountedRef.current) {
+        setEditDrive(null);
+      }
       notify('info', res.message);
       await onRefreshAll();
       scheduleJobPoll(200);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+    } catch (err: unknown) {
+      notify('error', getErrorMessage(err));
     } finally {
-      setSavingEdit(false);
+      savingRef.current = false;
+      if (isMountedRef.current) {
+        setSavingEdit(false);
+      }
     }
   };
 
@@ -127,9 +155,9 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
             取消
           </button>
           <button
-            type="button"
+            type="submit"
+            form={formId}
             disabled={savingEdit || !canSave}
-            onClick={() => void handleSave()}
             className={btnPrimaryCls}
           >
             {savingEdit ? '保存中...' : '保存修改'}
@@ -137,39 +165,41 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
         </>
       )}
     >
-      {isOpenList ? (
-        <OpenListConfigFields
-          config={editDrive.openlist_config}
-          driveIdForTest={editDrive.original.drive_id}
-          hostError={fieldErrors.openlist_host}
-          isEdit
-          onChange={(nextCfg) => updateDraft({ ...editDrive, openlist_config: nextCfg })}
+      <form id={formId} ref={formRef} noValidate onSubmit={(e) => void handleSave(e)}>
+        {isOpenList ? (
+          <OpenListConfigFields
+            config={editDrive.openlist_config}
+            driveIdForTest={editDrive.original.drive_id}
+            hostError={fieldErrors.openlist_host}
+            isEdit
+            onChange={(nextCfg) => updateDraft({ ...editDrive, openlist_config: nextCfg })}
+          />
+        ) : (
+          <>
+            <EditDriveAccountFields
+              editDrive={editDrive}
+              accounts={accounts}
+              pools={pools}
+              accountError={fieldErrors.account_id}
+              onChange={updateDraft}
+            />
+            <EditDriveStreamPolicySection
+              editDrive={editDrive}
+              accounts={accounts}
+              pools={pools}
+              busy={savingEdit}
+              onChange={updateDraft}
+              onContinueCalibrate={() => runCalibrationPull('continue')}
+              onRecalibrate={() => runCalibrationPull('recalibrate')}
+            />
+          </>
+        )}
+        <EditDriveIdentityFields
+          editDrive={editDrive}
+          driveNameError={fieldErrors.drive_name}
+          onChange={updateDraft}
         />
-      ) : (
-        <>
-          <EditDriveAccountFields
-            editDrive={editDrive}
-            accounts={accounts}
-            pools={pools}
-            accountError={fieldErrors.account_id}
-            onChange={updateDraft}
-          />
-          <EditDriveStreamPolicySection
-            editDrive={editDrive}
-            accounts={accounts}
-            pools={pools}
-            busy={savingEdit}
-            onChange={updateDraft}
-            onContinueCalibrate={() => runCalibrationPull('continue')}
-            onRecalibrate={() => runCalibrationPull('recalibrate')}
-          />
-        </>
-      )}
-      <EditDriveIdentityFields
-        editDrive={editDrive}
-        driveNameError={fieldErrors.drive_name}
-        onChange={updateDraft}
-      />
+      </form>
     </Modal>
   );
 }

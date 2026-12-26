@@ -46,8 +46,9 @@ use crate::integrations::media_meta::{
 use crate::metadata::parse_nfo_str;
 use crate::models::{
     AppConfig, CloudNode, DriveRecord, MediaMetaCacheRecord, MediaMigrationCompletionScope,
-    MediaMigrationGranularity, MediaMigrationRule, MediaMigrationVersionPolicy,
-    MediaSeriesOverrideRecord, SyncTask, TaskFolderMapping,
+    MediaMigrationConnectorClusterPolicy, MediaMigrationExecutionMode, MediaMigrationGranularity,
+    MediaMigrationRule, MediaMigrationVersionPolicy, MediaSeriesOverrideRecord, SyncTask,
+    TaskFolderMapping,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -699,6 +700,7 @@ async fn test_bulk_subtree_grouping_and_cache_only_fast_card_assembly() {
         tmdb_id: Some(999),
         nfo_status: "Ended".to_string(),
         nfo_plot: String::new(),
+        nfo_genres: Vec::new(),
         is_movie: false,
         total_video_files: 1,
         latest_modified_at: 1_700_000_000,
@@ -799,6 +801,7 @@ fn make_scanned_entry(title: &str, is_movie: bool) -> ScannedMediaEntry {
         tmdb_id: None,
         nfo_status: String::new(),
         nfo_plot: String::new(),
+        nfo_genres: Vec::new(),
         is_movie,
         total_video_files: 1,
         latest_modified_at: 1_700_000_000,
@@ -2631,4 +2634,237 @@ fn test_openlist_drive_media_catalog_root_resolution_and_subtree_scan() {
     assert!(entry.has_local_poster);
     assert!(!entry.is_movie);
     assert_eq!(entry.total_video_files, 1);
+}
+
+#[test]
+fn test_nfo_genres_and_is_likely_anime_signals() {
+    let xml = r#"<tvshow>
+      <title>铁旅！邂逅铁道少女</title>
+      <originaltitle>てつりょー！ meet with 鉄道むすめ</originaltitle>
+      <genre>Animation</genre>
+      <genre>动画</genre>
+    </tvshow>"#;
+    let parsed = parse_nfo_str(xml);
+    assert_eq!(parsed.genres, vec!["Animation", "动画"]);
+
+    // Japanese kana in original_title detects anime even under generic /TV path.
+    let mut kana_entry = make_scanned_entry("铁旅", false);
+    kana_entry.original_title = "てつりょー！".to_string();
+    assert!(is_likely_anime(&kana_entry, None));
+
+    // NFO Animation genre detects anime regardless of folder path.
+    let mut genre_entry = make_scanned_entry("Western Cartoon", false);
+    genre_entry.nfo_genres = vec!["Animation".to_string()];
+    assert!(is_likely_anime(&genre_entry, None));
+
+    // Aniup and Chinese anime library paths detect anime.
+    let mut aniup_entry = make_scanned_entry("My Show", false);
+    aniup_entry.cloud_path = "/Media/Aniup/My Show (2026)".to_string();
+    assert!(is_likely_anime(&aniup_entry, None));
+
+    // Ordinary live-action TV show is not classified as anime.
+    let mut live_action = make_scanned_entry("Severance", false);
+    live_action.original_title = "Severance".to_string();
+    live_action.nfo_genres = vec!["Drama".to_string(), "Sci-Fi".to_string()];
+    assert!(!is_likely_anime(&live_action, None));
+}
+
+#[test]
+fn test_bangumi_partial_official_episodes_does_not_mark_season_ended() {
+    let mut local_ep_map = BTreeMap::new();
+    for ep in 1..=10 {
+        local_ep_map.insert(
+            ep,
+            ParsedEpisodeFile {
+                file_id: format!("f{ep}"),
+                file_name: format!("Show S01E{ep:02} [GroupA].mkv"),
+                season: 1,
+                episode: ep,
+                release_group: "GroupA".to_string(),
+                quality: "1080p".to_string(),
+                language: String::new(),
+                file_size: 1024,
+                modified_time: 1_700_000_000,
+            },
+        );
+    }
+    let mut versions = BTreeMap::new();
+    versions.insert(
+        "GroupA · 1080p".to_string(),
+        ScannedVersionBucket {
+            release_group: "GroupA".to_string(),
+            quality: "1080p".to_string(),
+            language: String::new(),
+            episodes: local_ep_map,
+            latest_modified_at: 1_700_000_000,
+        },
+    );
+    let bucket = ScannedSeasonBucket {
+        season_number: 1,
+        folder_id: "s1".to_string(),
+        folder_name: "Season 1".to_string(),
+        versions,
+    };
+
+    // Official expects 12 episodes, but only 1..=10 are populated with past air dates.
+    let official_10: Vec<TmdbEpisodeInfo> = (1..=10)
+        .map(|ep| TmdbEpisodeInfo {
+            episode_number: ep,
+            name: format!("Ep {ep}"),
+            air_date: "2026-01-10".to_string(),
+        })
+        .collect();
+    let partial = build_season_detail(&bucket, Some(&official_10), 12, false, "2026-04-01");
+    assert_eq!(partial.expected_episodes, 12);
+    assert_eq!(partial.aired_episodes, 10);
+    assert!(!partial.season_ended);
+    assert_eq!(
+        partial.versions[0].cells[10].state,
+        EpisodeCellState::Unaired
+    );
+    assert_eq!(
+        partial.versions[0].cells[11].state,
+        EpisodeCellState::Unaired
+    );
+
+    // Once all 12 official episodes have aired, the season is ended.
+    let mut official_12 = official_10;
+    official_12.push(TmdbEpisodeInfo {
+        episode_number: 11,
+        name: "Ep 11".to_string(),
+        air_date: "2026-03-10".to_string(),
+    });
+    official_12.push(TmdbEpisodeInfo {
+        episode_number: 12,
+        name: "Ep 12".to_string(),
+        air_date: "2026-03-17".to_string(),
+    });
+    let ended = build_season_detail(&bucket, Some(&official_12), 12, false, "2026-04-01");
+    assert_eq!(ended.expected_episodes, 12);
+    assert_eq!(ended.aired_episodes, 12);
+    assert!(ended.season_ended);
+}
+
+#[test]
+fn test_connector_cluster_policy_all_four_modes() {
+    let make_row = |group: &str, present: &[u32]| {
+        let cells = (1..=4)
+            .map(|ep| VersionEpisodeCell {
+                episode: ep,
+                state: if present.contains(&ep) {
+                    EpisodeCellState::Present
+                } else {
+                    EpisodeCellState::AiredMissing
+                },
+                file_id: if present.contains(&ep) {
+                    format!("{group}-e{ep}")
+                } else {
+                    String::new()
+                },
+                file_name: if present.contains(&ep) {
+                    format!("Show S01E{ep:02} [{group}].mkv")
+                } else {
+                    String::new()
+                },
+                file_size: if present.contains(&ep) { 1024 } else { 0 },
+                air_date: "2026-01-01".to_string(),
+                ep_title: format!("Ep {ep}"),
+            })
+            .collect();
+        VersionProgressRow {
+            version_key: format!("{group} · 1080p"),
+            release_group: group.to_string(),
+            quality: "1080p".to_string(),
+            language: String::new(),
+            present_count: present.len(),
+            aired_count: 4,
+            expected_count: 4,
+            complete: present.len() == 4,
+            latest_modified_at: 1_700_000_000,
+            file_ids: present.iter().map(|ep| format!("{group}-e{ep}")).collect(),
+            cells,
+        }
+    };
+
+    let row_a = make_row("Nekomoe&LoliHouse", &[3, 4]);
+    let row_b = make_row("Nekomoe@LoliHouse", &[1, 2]);
+    let clusters = detect_mergeable_clusters(1, &[row_a.clone(), row_b.clone()]);
+    assert_eq!(clusters.len(), 1);
+
+    let season = SeasonCatalogDetail {
+        season_number: 1,
+        season_name: "Season 1".to_string(),
+        folder_id: "s1".to_string(),
+        folder_name: "Season 1".to_string(),
+        expected_episodes: 4,
+        aired_episodes: 4,
+        season_ended: true,
+        latest_air_date: "2026-01-22".to_string(),
+        versions: vec![row_a, row_b],
+        mergeable_clusters: clusters,
+    };
+    let card = MediaCatalogCard {
+        series_key: "drv1:show1".to_string(),
+        task_id: "t1".to_string(),
+        folder_id: "show1".to_string(),
+        folder_name: "Ranma (2024)".to_string(),
+        title: "Ranma".to_string(),
+        series_ended: true,
+        any_season_ended: true,
+        latest_modified_at: 1_700_000_000,
+        ..Default::default()
+    };
+    let detail = MediaCatalogEntryDetail {
+        card,
+        seasons: vec![season],
+        ..Default::default()
+    };
+
+    let base_rule = MediaMigrationRule {
+        id: "r1".to_string(),
+        name: "Auto Anime".to_string(),
+        enabled: true,
+        src_task_id: "t1".to_string(),
+        dst_task_id: "t2".to_string(),
+        granularity: MediaMigrationGranularity::Season,
+        completion_scope: MediaMigrationCompletionScope::SeasonEnded,
+        version_policy: MediaMigrationVersionPolicy::AllVersions,
+        execution_mode: MediaMigrationExecutionMode::Auto,
+        quiet_days: 0,
+        ..Default::default()
+    };
+
+    // FallbackApproval keeps the candidate, populates recommended merge target, and flags requires_approval.
+    let mut r_fallback = base_rule.clone();
+    r_fallback.connector_cluster_policy = MediaMigrationConnectorClusterPolicy::FallbackApproval;
+    let c_fallback = evaluate_entry_against_rule(&detail, &r_fallback, 1_700_000_100);
+    assert_eq!(c_fallback.len(), 1);
+    assert!(c_fallback[0].has_connector_cluster);
+    assert!(c_fallback[0].requires_approval);
+    assert!(!c_fallback[0].merge_target_group.is_empty());
+    assert_eq!(c_fallback[0].merge_source_groups.len(), 2);
+
+    // AutoMerge sets merge fields and runs without requiring approval.
+    let mut r_auto = base_rule.clone();
+    r_auto.connector_cluster_policy = MediaMigrationConnectorClusterPolicy::AutoMerge;
+    let c_auto = evaluate_entry_against_rule(&detail, &r_auto, 1_700_000_100);
+    assert_eq!(c_auto.len(), 1);
+    assert!(c_auto[0].has_connector_cluster);
+    assert!(!c_auto[0].requires_approval);
+    assert!(!c_auto[0].merge_target_group.is_empty());
+
+    // MigrateAsIs clears merge target and runs without requiring approval.
+    let mut r_asis = base_rule.clone();
+    r_asis.connector_cluster_policy = MediaMigrationConnectorClusterPolicy::MigrateAsIs;
+    let c_asis = evaluate_entry_against_rule(&detail, &r_asis, 1_700_000_100);
+    assert_eq!(c_asis.len(), 1);
+    assert!(c_asis[0].has_connector_cluster);
+    assert!(!c_asis[0].requires_approval);
+    assert!(c_asis[0].merge_target_group.is_empty());
+
+    // Strict rejects split connector clusters when no single version row is complete.
+    let mut r_strict = base_rule;
+    r_strict.connector_cluster_policy = MediaMigrationConnectorClusterPolicy::Strict;
+    let c_strict = evaluate_entry_against_rule(&detail, &r_strict, 1_700_000_100);
+    assert!(c_strict.is_empty());
 }

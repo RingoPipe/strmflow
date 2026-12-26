@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import type React from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from '../PopoverMenu';
@@ -40,7 +41,7 @@ export function RowActionMenu({
       }
     >
       {items.map((item) => (
-        <div key={item.key}>
+        <Fragment key={item.key}>
           {item.separatorBefore && <PopoverMenuSeparator className="my-1 h-px bg-border-subtle" />}
           <PopoverMenuItem
             disabled={item.disabled}
@@ -52,10 +53,14 @@ export function RowActionMenu({
                 : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary focus:bg-surface-subtle focus:text-ink-primary'
             }`}
           >
-            {item.icon && <span className="shrink-0 opacity-80">{item.icon}</span>}
+            {item.icon && (
+              <span className="shrink-0 opacity-80" aria-hidden="true">
+                {item.icon}
+              </span>
+            )}
             <span className="truncate">{item.label}</span>
           </PopoverMenuItem>
-        </div>
+        </Fragment>
       ))}
     </PopoverMenu>
   );

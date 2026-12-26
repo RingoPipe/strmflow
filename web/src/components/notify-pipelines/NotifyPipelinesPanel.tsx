@@ -39,15 +39,18 @@ function NotifyPipelinesPanelContent({ config }: { config: AppConfig }) {
               <button
                 type="button"
                 disabled={state.testing !== ''}
-                onClick={() => state.testChannel(activeTab)}
+                aria-busy={state.testing !== ''}
+                onClick={() => void state.testChannel(activeTab)}
                 className={btnSecondaryCls}
               >
-                <Send className="h-3.5 w-3.5" aria-hidden="true" /> 测试发送
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />{' '}
+                {state.testing !== '' ? '发送中...' : '测试发送'}
               </button>
               <button
                 type="button"
                 disabled={state.saving || !state.isDirty}
-                onClick={state.saveAll}
+                aria-busy={state.saving}
+                onClick={() => void state.saveAll()}
                 className={btnPrimaryCls}
               >
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />{' '}
@@ -102,6 +105,7 @@ function NotifyPipelinesPanelContent({ config }: { config: AppConfig }) {
         channelDraft={state.channelDraft}
         channelErrors={state.channelErrors}
         outboundWebhooks={config.outbound_webhooks}
+        webhookBusy={state.mutatingWh}
         onChangeTelegram={state.updateTelegram}
         onChangeWeChat={state.updateWeChat}
         onChangeCustomNotify={state.updateCustomNotify}

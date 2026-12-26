@@ -76,7 +76,7 @@ export function TargetDirPickerModal({
               onClick={() => void handleConfirm(migration.buildMigrationOpts())}
               className={btnPrimaryCls}
             >
-              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
               确定{action === 'move' ? '移动' : '复制'}到此目录
             </button>
           </div>

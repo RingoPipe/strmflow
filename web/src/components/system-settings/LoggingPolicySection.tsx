@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import type { AppConfig } from '../../types/config';
 import { logsApi } from '../../api/logs';
@@ -14,6 +15,43 @@ interface LoggingPolicySectionProps {
 
 export function LoggingPolicySection({ draft, onChange }: LoggingPolicySectionProps) {
   const confirmDialog = useConfirm();
+  const [clearing, setClearing] = useState(false);
+  const clearingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleClearLogs = async () => {
+    if (clearingRef.current) return;
+    if (
+      !(await confirmDialog({
+        title: '清理历史日志',
+        message: '确认删除日志目录下的全部历史日志文件？',
+        confirmLabel: '确认删除',
+      }))
+    ) {
+      return;
+    }
+    if (!mountedRef.current || clearingRef.current) return;
+    clearingRef.current = true;
+    setClearing(true);
+    try {
+      const res = await logsApi.clearFileLogs();
+      notify('info', `已删除 ${res.removed_files} 个日志文件`);
+    } catch (err: unknown) {
+      notify('error', getErrorMessage(err));
+    } finally {
+      clearingRef.current = false;
+      if (mountedRef.current) {
+        setClearing(false);
+      }
+    }
+  };
 
   return (
     <div className="max-w-2xl space-y-1">
@@ -65,6 +103,7 @@ export function LoggingPolicySection({ draft, onChange }: LoggingPolicySectionPr
       <FormRow label="单文件上限 (MB)">
         <FieldInput
           type="number"
+          min={1}
           value={draft.logging.log_max_size_mb}
           onChange={(e) =>
             onChange({
@@ -94,6 +133,7 @@ export function LoggingPolicySection({ draft, onChange }: LoggingPolicySectionPr
       <FormRow label="保留天数">
         <FieldInput
           type="number"
+          min={1}
           value={draft.logging.retention_days}
           onChange={(e) =>
             onChange({
@@ -122,26 +162,13 @@ export function LoggingPolicySection({ draft, onChange }: LoggingPolicySectionPr
       <FormRow label="磁盘清理" group>
         <button
           type="button"
-          onClick={async () => {
-            if (
-              !(await confirmDialog({
-                title: '清理历史日志',
-                message: '确认删除日志目录下的全部历史日志文件？',
-                confirmLabel: '确认删除',
-              }))
-            ) {
-              return;
-            }
-            try {
-              const res = await logsApi.clearFileLogs();
-              notify('info', `已删除 ${res.removed_files} 个日志文件`);
-            } catch (err: unknown) {
-              notify('error', getErrorMessage(err));
-            }
-          }}
+          disabled={clearing}
+          aria-busy={clearing || undefined}
+          onClick={() => void handleClearLogs()}
           className={btnDangerCls}
         >
-          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> 立即清理日志文件
+          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{' '}
+          {clearing ? '清理中...' : '立即清理日志文件'}
         </button>
       </FormRow>
     </div>

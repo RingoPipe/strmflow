@@ -19,11 +19,12 @@ export function WebhookPayloadAndRulesSection({
       {item.format === 'custom_template' && (
         <FormRow label="Body 模板">
           <div className="space-y-1.5">
-            <div className="flex flex-wrap gap-1">
+            <div role="group" aria-label="插入模板变量" className="flex flex-wrap gap-1">
               {WEBHOOK_TEMPLATE_VARS.map((v) => (
                 <button
                   key={v}
                   type="button"
+                  title={`插入变量 ${v}`}
                   onClick={() =>
                     onUpdateItem({
                       custom_body_template: appendTemplateVar(item.custom_body_template, v),

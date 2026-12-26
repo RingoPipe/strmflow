@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeDrive } from '../../../test/fixtures';
 import type { AccountHealthSnapshot, GoogleAccount } from '../../../types/accounts';
@@ -159,5 +160,37 @@ describe('AccountsMobileList', () => {
 
     await user.click(selectAllCheckbox);
     expect(selectAllCheckbox).not.toBeChecked();
+  });
+
+  it('exposes list semantics, mixed select-all checkbox state on partial selection, and passes axe audit', async () => {
+    const user = userEvent.setup();
+    const sa1 = makeAccount({
+      id: 'sa-1',
+      name: 'sf-sa-01',
+      auth_type: 'service_account',
+      sa_project_id: 'proj',
+    });
+    const sa2 = makeAccount({
+      id: 'sa-2',
+      name: 'sf-sa-02',
+      auth_type: 'service_account',
+      sa_project_id: 'proj',
+    });
+
+    const { container } = render(<MobileListHarness accounts={[sa1, sa2]} />);
+
+    const list = screen.getByRole('list', { name: '已授权账号列表' });
+    expect(list).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+
+    const selectAll = screen.getByLabelText('全选本页 SA 账号') as HTMLInputElement;
+    await user.click(screen.getByLabelText('选择 Service Account sf-sa-01'));
+    expect(selectAll.indeterminate).toBe(true);
+    expect(selectAll).toHaveAttribute('aria-checked', 'mixed');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

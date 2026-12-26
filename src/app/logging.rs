@@ -115,4 +115,29 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_resolve_startup_log_level_override_edge_cases() {
+        // Tabs and newlines around RUST_LOG and CLI log levels are trimmed cleanly.
+        let (override_lvl, filter) =
+            resolve_startup_log_level_override(Some("\t\nWARN\r\n"), Some("error"));
+        assert_eq!(override_lvl.as_deref(), Some("WARN"));
+        assert_eq!(filter.to_string(), "warn");
+
+        // Explicit "off" directive is accepted and preserved as an override.
+        let (override_lvl, filter) = resolve_startup_log_level_override(Some("off"), Some("debug"));
+        assert_eq!(override_lvl.as_deref(), Some("off"));
+        assert_eq!(filter.to_string(), "off");
+
+        // Empty string in both env and CLI yields no override and default info filter.
+        let (override_lvl, filter) = resolve_startup_log_level_override(Some(""), Some(""));
+        assert_eq!(override_lvl, None);
+        assert_eq!(filter.to_string(), "info");
+
+        // Partially invalid RUST_LOG fails parsing as a whole and falls back to CLI level.
+        let (override_lvl, filter) =
+            resolve_startup_log_level_override(Some("info,strmflow=[bad"), Some("\tquiet\n"));
+        assert_eq!(override_lvl.as_deref(), Some("quiet"));
+        assert_eq!(filter.to_string(), "warn");
+    }
 }

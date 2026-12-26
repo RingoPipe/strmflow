@@ -49,7 +49,7 @@ async fn test_notify_outbound_webhooks_all_formats_chunking_headers_and_hmac() {
     let mut custom_headers = HashMap::new();
     custom_headers.insert("X-Custom-Token".into(), "tok-999".into());
 
-    // 1. NativeJson format + custom header + User-Agent + HMAC-SHA256
+    // NativeJson format + custom header + User-Agent + HMAC-SHA256
     let native_hook = OutboundWebhookConfig {
         id: "h-native".into(),
         name: "NativeHook".into(),
@@ -114,7 +114,7 @@ async fn test_notify_outbound_webhooks_all_formats_chunking_headers_and_hmac() {
         assert_eq!(parsed["changes"][0]["file_size"], 4096);
     }
 
-    // 2. Clouddrive2Compat chunking: 25 events -> 2 chunks (20 + 5)
+    // Clouddrive2Compat chunking: 25 events -> 2 chunks (20 + 5)
     captured.lock().clear();
     let cd2_hook = OutboundWebhookConfig {
         id: "h-cd2".into(),
@@ -162,7 +162,7 @@ async fn test_notify_outbound_webhooks_all_formats_chunking_headers_and_hmac() {
         assert_eq!(sizes, vec![5, 20]);
     }
 
-    // 3. CustomTemplate placeholders & notify_unmatched=false filtering
+    // CustomTemplate placeholders & notify_unmatched=false filtering
     captured.lock().clear();
     let tpl_hook = OutboundWebhookConfig {
         id: "h-tpl".into(),
@@ -320,4 +320,82 @@ async fn test_custom_template_json_escapes_special_characters_and_keeps_scalars_
     assert_eq!(parsed_default["task"], tricky_task);
 
     handle.abort();
+}
+
+#[tokio::test]
+async fn test_cd2_compat_exact_chunk_boundaries_19_20_21() {
+    use axum::{body::Bytes, routing::post, Router};
+
+    let captured_sizes = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let app = Router::new().route(
+        "/hook",
+        post({
+            let sizes = Arc::clone(&captured_sizes);
+            move |body: Bytes| async move {
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                sizes.lock().push(v["data"].as_array().unwrap().len());
+                axum::http::StatusCode::OK
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = super::AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let hook = OutboundWebhookConfig {
+        id: "h-cd2-bounds".into(),
+        name: "CD2Bounds".into(),
+        enabled: true,
+        url: format!("http://{}/hook", addr),
+        format: WebhookFormat::Clouddrive2Compat,
+        custom_body_template: String::new(),
+        secret: String::new(),
+        clear_secret: false,
+        headers: HashMap::new(),
+        path_mappings: vec![],
+        regex_mappings: vec![],
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        timeout_seconds: 10,
+    };
+
+    let make_events = |count: usize| -> Vec<DownstreamChangeEvent> {
+        (1..=count)
+            .map(|i| DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: format!("/Movies/Boundary{}/ep.mkv", i),
+                local_path: format!("/strm/Movies/Boundary{}/ep.strm", i),
+                file_size: 100,
+            })
+            .collect()
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    for (count, expected_sorted) in [(19usize, vec![19usize]), (20, vec![20]), (21, vec![1, 20])] {
+        captured_sizes.lock().clear();
+        let events = make_events(count);
+        let logs = dispatcher
+            .notify_outbound_webhooks(
+                std::slice::from_ref(&hook),
+                "BoundsTask",
+                "drv-1",
+                &events,
+                &[],
+            )
+            .await;
+        assert_eq!(logs.len(), expected_sorted.len());
+        let mut actual = captured_sizes.lock().clone();
+        actual.sort();
+        assert_eq!(
+            actual, expected_sorted,
+            "chunk mismatch for {} events",
+            count
+        );
+    }
 }

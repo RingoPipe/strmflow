@@ -183,6 +183,12 @@ async fn test_exec_delay_zero_and_pre_cancelled() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("工作流已取消"));
+
+    let frac = exec_delay(&json!({"seconds": 0.01}), &ctx, &ctrl)
+        .await
+        .unwrap();
+    assert_eq!(frac.summary, "已等待 0.01 秒");
+    assert_eq!(frac.strm_created, 2);
 }
 
 #[test]

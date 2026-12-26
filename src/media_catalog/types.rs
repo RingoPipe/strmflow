@@ -227,6 +227,14 @@ pub struct RuleMatchCandidate {
     pub version_key: String,
     #[serde(default)]
     pub file_ids: Vec<String>,
+    #[serde(default)]
+    pub merge_target_group: String,
+    #[serde(default)]
+    pub merge_source_groups: Vec<String>,
+    #[serde(default)]
+    pub has_connector_cluster: bool,
+    #[serde(default)]
+    pub requires_approval: bool,
     pub summary: String,
 }
 

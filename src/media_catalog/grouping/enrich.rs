@@ -1,7 +1,10 @@
 use super::assembly::{
     assemble_catalog_card, build_movie_version_rows, resolve_entry_overview, CardAssemblyContext,
 };
-use super::season::{build_season_detail, resolve_non_default_season_episodes, today_ymd};
+use super::season::{
+    build_season_detail, resolve_bangumi_season_episodes, resolve_non_default_season_episodes,
+    today_ymd,
+};
 use super::selection::{
     is_likely_anime, local_season_max_episodes, select_best_tmdb_grouping,
     tmdb_default_seasons_fit, SelectedGrouping,
@@ -10,9 +13,10 @@ use crate::engine::SyncCoordinator;
 use crate::integrations::media_meta::{
     fetch_episode_group_detail_cached, fetch_movie_details_cached,
     fetch_subject_and_episodes_cached, fetch_tv_details_cached, fetch_tv_episode_groups_cached,
-    fetch_tv_season_cached, is_tmdb_series_ended, search_anime_cached, search_movie_cached,
-    search_tv_cached, BangumiSubjectDetail, TmdbEpisodeGroupBrief, TmdbEpisodeGroupDetail,
-    TmdbEpisodeInfo, TmdbMovieSummary, TmdbTvSummary,
+    fetch_tv_season_cached, is_tmdb_series_ended, resolve_bangumi_season_subjects_cached,
+    search_anime_with_hints_cached, search_movie_cached, search_tv_cached, BangumiSubjectDetail,
+    TmdbEpisodeGroupBrief, TmdbEpisodeGroupDetail, TmdbEpisodeInfo, TmdbMovieSummary,
+    TmdbTvSummary,
 };
 use crate::media_catalog::scanner::ScannedMediaEntry;
 use crate::media_catalog::types::{MediaCatalogEntryDetail, SeasonCatalogDetail};
@@ -199,27 +203,26 @@ async fn resolve_remote_bangumi_fallback(
     override_rec: Option<&MediaSeriesOverrideRecord>,
     tmdb_meta: &RemoteTmdbMeta,
     bangumi_enabled: bool,
-    fetch_episode_details: bool,
     selected_grouping: &mut SelectedGrouping,
-) -> (Option<i64>, Option<BangumiSubjectDetail>) {
+) -> (Option<i64>, BTreeMap<u32, BangumiSubjectDetail>) {
     let override_mode = override_rec
         .map(|o| o.grouping_mode.as_str())
         .unwrap_or("auto");
     let mut bangumi_id = override_rec.and_then(|o| o.bangumi_id);
-    let mut bangumi_detail = None;
+    let mut bangumi_seasons: BTreeMap<u32, BangumiSubjectDetail> = BTreeMap::new();
     let should_try_bgm = bangumi_enabled
         && ((!entry.is_movie && override_mode == "bangumi")
-            || (fetch_episode_details
-                && tmdb_meta.tv_summary.is_none()
+            || (tmdb_meta.tv_summary.is_none()
                 && tmdb_meta.movie_summary.is_none()
                 && (entry.is_movie || is_likely_anime(entry, tmdb_meta.tv_summary.as_ref()))));
 
     if should_try_bgm {
         if bangumi_id.is_none() {
-            bangumi_id = search_anime_cached(
+            bangumi_id = search_anime_with_hints_cached(
                 &client.coord.db,
                 client.http,
                 &entry.title,
+                &entry.original_title,
                 entry.year,
                 client.force_refresh,
             )
@@ -228,16 +231,14 @@ async fn resolve_remote_bangumi_fallback(
             .flatten();
         }
         if let Some(bid) = bangumi_id {
-            bangumi_detail = fetch_subject_and_episodes_cached(
+            if let Ok(Some(bd)) = fetch_subject_and_episodes_cached(
                 &client.coord.db,
                 client.http,
                 bid,
                 client.force_refresh,
             )
             .await
-            .ok()
-            .flatten();
-            if let Some(ref bd) = bangumi_detail {
+            {
                 if override_mode == "bangumi" || tmdb_meta.tv_summary.is_none() {
                     *selected_grouping = SelectedGrouping::Bangumi {
                         id: bd.id,
@@ -248,11 +249,30 @@ async fn resolve_remote_bangumi_fallback(
                         },
                     };
                 }
+                let max_sn = entry
+                    .seasons
+                    .keys()
+                    .copied()
+                    .filter(|&sn| sn > 0)
+                    .max()
+                    .unwrap_or(1);
+                if !entry.is_movie && max_sn > 1 {
+                    bangumi_seasons = resolve_bangumi_season_subjects_cached(
+                        &client.coord.db,
+                        client.http,
+                        bd,
+                        max_sn,
+                        client.force_refresh,
+                    )
+                    .await;
+                } else {
+                    bangumi_seasons.insert(1, bd);
+                }
             }
         }
     }
 
-    (bangumi_id, bangumi_detail)
+    (bangumi_id, bangumi_seasons)
 }
 
 async fn build_enriched_seasons(
@@ -260,7 +280,7 @@ async fn build_enriched_seasons(
     entry: &ScannedMediaEntry,
     tmdb_meta: &RemoteTmdbMeta,
     grouping: &RemoteGroupingResolution,
-    bangumi_detail: Option<&BangumiSubjectDetail>,
+    bangumi_seasons: &BTreeMap<u32, BangumiSubjectDetail>,
     series_ended: bool,
     fetch_episode_details: bool,
 ) -> Vec<SeasonCatalogDetail> {
@@ -298,10 +318,13 @@ async fn build_enriched_seasons(
                     };
                     (eps, brief_cnt)
                 }
+                SelectedGrouping::Bangumi { .. } => {
+                    resolve_bangumi_season_episodes(bangumi_seasons, sn)
+                }
                 _ => resolve_non_default_season_episodes(
                     &grouping.selected_grouping,
                     grouping.selected_group_detail.as_ref(),
-                    bangumi_detail,
+                    None,
                     sn,
                 ),
             };
@@ -367,13 +390,12 @@ pub(crate) async fn enrich_scanned_entry(
             }
         };
 
-    let (bangumi_id, bangumi_detail) = resolve_remote_bangumi_fallback(
+    let (bangumi_id, bangumi_seasons) = resolve_remote_bangumi_fallback(
         &client,
         entry,
         override_rec,
         &tmdb_meta,
         bangumi_enabled,
-        fetch_episode_details,
         &mut grouping.selected_grouping,
     )
     .await;
@@ -383,7 +405,7 @@ pub(crate) async fn enrich_scanned_entry(
         entry,
         &tmdb_meta,
         &grouping,
-        bangumi_detail.as_ref(),
+        &bangumi_seasons,
         series_ended,
         fetch_episode_details,
     )
@@ -406,7 +428,7 @@ pub(crate) async fn enrich_scanned_entry(
         bangumi_id,
         movie_summary: tmdb_meta.movie_summary.as_ref(),
         tv_summary: tmdb_meta.tv_summary.as_ref(),
-        bangumi_title_fallback: bangumi_detail.as_ref(),
+        bangumi_title_fallback: bangumi_seasons.get(&1),
         selected_grouping: &grouping.selected_grouping,
         series_ended,
         seasons: &seasons,

@@ -323,4 +323,50 @@ describe('RenameTemplateBuilder', () => {
     expect(screen.getByLabelText('固定文本内容')).toHaveClass('bg-surface-subtle');
     expect(container.innerHTML).not.toContain('bg-surface-base');
   });
+
+  it('supports keyboard navigation, aria-controls, and focus restoration in variable insert popover', async () => {
+    const user = userEvent.setup();
+    render(<BuilderHarness />);
+
+    const trigger = screen.getByRole('button', { name: /插入变量/ });
+    const controlsId = trigger.getAttribute('aria-controls');
+    expect(controlsId).toBeTruthy();
+
+    trigger.focus();
+    await user.keyboard('{ArrowDown}');
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+
+    const group = screen.getByRole('group', { name: '可插入的变量列表' });
+    expect(group).toHaveAttribute('id', controlsId);
+
+    const options = Array.from(group.querySelectorAll('button'));
+    expect(options.length).toBeGreaterThan(3);
+    expect(options[0]).toHaveFocus();
+
+    await user.keyboard('{ArrowRight}');
+    expect(options[1]).toHaveFocus();
+
+    await user.keyboard('{ArrowDown}');
+    expect(options[3]).toHaveFocus();
+
+    await user.keyboard('{ArrowUp}');
+    expect(options[1]).toHaveFocus();
+
+    await user.keyboard('{ArrowLeft}');
+    expect(options[0]).toHaveFocus();
+
+    await user.keyboard('{End}');
+    expect(options[options.length - 1]).toHaveFocus();
+
+    await user.keyboard('{Home}');
+    expect(options[0]).toHaveFocus();
+
+    await user.keyboard('{Tab}');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: /片源/ }));
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
+  });
 });

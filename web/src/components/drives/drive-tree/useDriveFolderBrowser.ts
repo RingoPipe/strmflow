@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { CloudNode, DriveRecord } from '../../../types/drives';
 import type { TaskFolderMapping } from '../../../types/tasks';
 import { notify } from '../../../stores/toastStore';
@@ -24,31 +24,39 @@ export function useDriveFolderBrowser({
     onError: (err) => notify('error', err.message),
   });
   const [selectedMap, setSelectedMap] = useState<Record<string, TaskFolderMapping>>({});
+  const onSwitchToTreeTabRef = useRef(onSwitchToTreeTab);
+  onSwitchToTreeTabRef.current = onSwitchToTreeTab;
 
-  const browseDrive = async (drive: DriveRecord, folderId = '', folderLabel = '') => {
-    onSwitchToTreeTab();
-    await browseCloudTree(drive.drive_id, drive.drive_name, folderId, folderLabel);
-  };
+  const browseDrive = useCallback(
+    async (drive: DriveRecord, folderId = '', folderLabel = '') => {
+      onSwitchToTreeTabRef.current();
+      await browseCloudTree(drive.drive_id, drive.drive_name, folderId, folderLabel);
+    },
+    [browseCloudTree]
+  );
 
-  const toggleSelectFolder = (item: CloudNode) => {
-    const fullPath = currentPath === '/' ? `/${item.name}` : `${currentPath}/${item.name}`;
-    setSelectedMap((prev) => {
-      const next = { ...prev };
-      if (next[item.id]) {
-        delete next[item.id];
-      } else {
-        next[item.id] = {
-          cloud_path: fullPath,
-          cloud_folder_id: item.id,
-          strm_sub_dir: item.name,
-          local_mount_path: '',
-        };
-      }
-      return next;
-    });
-  };
+  const toggleSelectFolder = useCallback(
+    (item: CloudNode) => {
+      const fullPath = currentPath === '/' ? `/${item.name}` : `${currentPath}/${item.name}`;
+      setSelectedMap((prev) => {
+        const next = { ...prev };
+        if (next[item.id]) {
+          delete next[item.id];
+        } else {
+          next[item.id] = {
+            cloud_path: fullPath,
+            cloud_folder_id: item.id,
+            strm_sub_dir: item.name,
+            local_mount_path: '',
+          };
+        }
+        return next;
+      });
+    },
+    [currentPath]
+  );
 
-  const selectedList = Object.values(selectedMap);
+  const selectedList = useMemo(() => Object.values(selectedMap), [selectedMap]);
 
   return {
     browserDriveId,

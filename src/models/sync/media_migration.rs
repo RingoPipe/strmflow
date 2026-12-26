@@ -42,6 +42,16 @@ pub enum MediaMigrationExecutionMode {
     Auto,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaMigrationConnectorClusterPolicy {
+    #[default]
+    FallbackApproval,
+    AutoMerge,
+    MigrateAsIs,
+    Strict,
+}
+
 fn default_quiet_days() -> u32 {
     7
 }
@@ -85,6 +95,8 @@ pub struct MediaMigrationRule {
     pub refresh_rclone: bool,
     #[serde(default)]
     pub execution_mode: MediaMigrationExecutionMode,
+    #[serde(default)]
+    pub connector_cluster_policy: MediaMigrationConnectorClusterPolicy,
     #[serde(default = "default_rule_cron")]
     pub cron_expr: String,
     #[serde(default)]
@@ -112,6 +124,7 @@ impl Default for MediaMigrationRule {
             refresh_emby: true,
             refresh_rclone: true,
             execution_mode: MediaMigrationExecutionMode::Approval,
+            connector_cluster_policy: MediaMigrationConnectorClusterPolicy::FallbackApproval,
             cron_expr: default_rule_cron(),
             last_run_at: None,
             last_summary: String::new(),
@@ -181,6 +194,8 @@ pub struct PendingMediaMigrationItem {
     pub merge_target_group: String,
     #[serde(default)]
     pub merge_source_groups: Vec<String>,
+    #[serde(default)]
+    pub has_connector_cluster: bool,
     #[serde(default)]
     pub summary: String,
     #[serde(default = "default_conflict_policy")]

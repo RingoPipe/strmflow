@@ -60,6 +60,29 @@ pub(in crate::media_catalog) fn resolve_non_default_season_episodes(
     }
 }
 
+pub(in crate::media_catalog) fn resolve_bangumi_season_episodes(
+    bangumi_seasons: &BTreeMap<u32, BangumiSubjectDetail>,
+    season_number: u32,
+) -> (Option<Vec<TmdbEpisodeInfo>>, u32) {
+    if season_number == 0 {
+        return (None, 0);
+    }
+    if let Some(bd) = bangumi_seasons.get(&season_number) {
+        let eps = bd
+            .episodes
+            .iter()
+            .map(|e| TmdbEpisodeInfo {
+                episode_number: e.ep,
+                name: e.name.clone(),
+                air_date: e.airdate.clone(),
+            })
+            .collect::<Vec<_>>();
+        (Some(eps), bd.total_episodes)
+    } else {
+        (None, 0)
+    }
+}
+
 fn compute_season_airing_summary(
     ep_info_map: &BTreeMap<u32, TmdbEpisodeInfo>,
     official_count: u32,
@@ -84,6 +107,13 @@ fn compute_season_airing_summary(
                         has_unaired_official = true;
                     }
                 } else if series_ended {
+                    aired_episodes += 1;
+                } else {
+                    has_unaired_official = true;
+                }
+            } else if ep_num <= official_count {
+                // Official total exceeds currently published episode entries; treat missing tail as unaired unless ended.
+                if series_ended {
                     aired_episodes += 1;
                 } else {
                     has_unaired_official = true;
@@ -135,11 +165,8 @@ pub(crate) fn build_season_detail(
         }
     }
 
-    let official_count = if !ep_info_map.is_empty() {
-        ep_info_map.keys().copied().max().unwrap_or(0)
-    } else {
-        fallback_expected_count
-    };
+    let ep_map_max = ep_info_map.keys().copied().max().unwrap_or(0);
+    let official_count = ep_map_max.max(fallback_expected_count);
     let expected_episodes = official_count.max(local_max_ep);
 
     let (aired_episodes, latest_air_date, season_ended) = compute_season_airing_summary(

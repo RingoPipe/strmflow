@@ -50,7 +50,7 @@ export function buildLiftedOAuthSession(
   };
 }
 
-export interface OAuthDirtyCheckParams {
+interface OAuthDirtyCheckParams {
   draft: OAuthAppDraft;
   addPerms: OAuthPermSelection;
   callbackUrlInput: string;

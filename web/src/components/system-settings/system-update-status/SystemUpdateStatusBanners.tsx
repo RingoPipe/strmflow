@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { btnPrimaryCls, btnSecondaryCls } from '../../ui/styles';
 
@@ -20,6 +21,14 @@ export function SystemUpdateStatusBanners({
   onApply,
   onCancelDrift,
 }: SystemUpdateStatusBannersProps) {
+  const cancelDriftBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (composeDriftWarning && confirmDrift) {
+      cancelDriftBtnRef.current?.focus();
+    }
+  }, [composeDriftWarning, confirmDrift]);
+
   return (
     <div className="!mt-0">
       <div role="status" aria-live="polite">
@@ -49,13 +58,29 @@ export function SystemUpdateStatusBanners({
           )}
         </div>
         {composeDriftWarning && confirmDrift && (
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button type="button" onClick={onCancelDrift} className={btnSecondaryCls}>
+          <div
+            role="group"
+            aria-label="跨通道更新确认操作"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                onCancelDrift();
+              }
+            }}
+            className="flex items-center justify-end gap-2 pt-1"
+          >
+            <button
+              ref={cancelDriftBtnRef}
+              type="button"
+              onClick={onCancelDrift}
+              className={btnSecondaryCls}
+            >
               取消
             </button>
             <button
               type="button"
               disabled={applying}
+              aria-busy={applying || undefined}
               onClick={() => onApply(true)}
               className={btnPrimaryCls}
             >

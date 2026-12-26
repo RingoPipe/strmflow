@@ -12,7 +12,6 @@ import {
   createInitialSyncState,
   serializeSyncEditableFields,
   syncCloudReducer,
-  type SetSyncFieldAction,
   type SyncCloudFormFields,
   type SyncCloudState,
   type SyncPresetKey,
@@ -51,7 +50,7 @@ export function useSyncCloudModal({
     field: K,
     value: SyncCloudFormFields[K]
   ) => {
-    dispatch({ type: 'SET_FIELD', field, value } as SetSyncFieldAction);
+    dispatch({ type: 'SET_FIELDS', patch: { [field]: value } });
   };
 
   const toggleAdvanced = () => {

@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authApi } from '../../api/auth';
 import { getToasts } from '../../stores/toastStore';
@@ -56,5 +56,31 @@ describe('useSystemUpdate', () => {
       );
     });
     expect(statusSpy).toHaveBeenLastCalledWith(expect.objectContaining({ channel: 'dev' }));
+  });
+
+  it('resets confirmDrift when channel changes', async () => {
+    vi.spyOn(authApi, 'getUpdateStatus').mockResolvedValue(
+      makeSnapshot({ compose_drift_warning: 'compose drift warning' })
+    );
+
+    const { result, rerender } = renderHook(
+      ({ channel }: { channel: UpdateConfig['channel'] }) => useSystemUpdate(channel),
+      { initialProps: { channel: 'dev' as UpdateConfig['channel'] } }
+    );
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    await act(async () => {
+      await result.current.handleApply(false);
+    });
+    expect(result.current.confirmDrift).toBe(true);
+
+    rerender({ channel: 'stable' });
+    expect(result.current.confirmDrift).toBe(false);
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
   });
 });

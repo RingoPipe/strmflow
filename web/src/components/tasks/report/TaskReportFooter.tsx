@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { SyncTriggerMode } from '../../../types/config';
 import type { DuplicateStrmPolicy, SyncTask } from '../../../types/tasks';
@@ -25,6 +26,16 @@ export function TaskReportFooter({
   onRunTask,
 }: TaskReportFooterProps) {
   const confirmDialog = useConfirm();
+  const [confirming, setConfirming] = useState(false);
+  const confirmingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 w-full">
@@ -38,26 +49,36 @@ export function TaskReportFooter({
             }}
             className={btnPrimaryCls}
           >
-            <ExternalLink className="h-3.5 w-3.5" /> 去合并同名文件夹（推荐）
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> 去合并同名文件夹（推荐）
           </button>
         )}
         {dupSkippedCount > 0 && taskForReport && (
           <button
             type="button"
+            disabled={confirming}
+            aria-busy={confirming || undefined}
             onClick={async () => {
-              if (
-                !(await confirmDialog({
-                  title: '强制生成 STRM',
-                  message: `确认跳过重名警告，强制生成这 ${dupSkippedCount} 个 STRM？\n同级存在重名项时，本地挂载路径可能无法正常播放。`,
-                  confirmLabel: '强制生成',
-                }))
-              ) {
-                return;
+              if (confirmingRef.current) return;
+              confirmingRef.current = true;
+              if (mountedRef.current) setConfirming(true);
+              try {
+                if (
+                  !(await confirmDialog({
+                    title: '强制生成 STRM',
+                    message: `确认跳过重名警告，强制生成这 ${dupSkippedCount} 个 STRM？\n同级存在重名项时，本地挂载路径可能无法正常播放。`,
+                    confirmLabel: '强制生成',
+                  }))
+                ) {
+                  return;
+                }
+                onClose();
+                void onRunTask(taskForReport, 'full_tree', false, 'force_generate');
+              } finally {
+                confirmingRef.current = false;
+                if (mountedRef.current) setConfirming(false);
               }
-              onClose();
-              void onRunTask(taskForReport, 'full_tree', false, 'force_generate');
             }}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border border-border-warning bg-surface-warning px-3 text-xs font-medium text-ink-warning hover:bg-surface-warning-hover transition-colors"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border border-border-warning bg-surface-warning px-3 text-xs font-medium text-ink-warning hover:bg-surface-warning-hover transition-colors disabled:opacity-50"
           >
             忽视警告，强制生成 ({dupSkippedCount})
           </button>

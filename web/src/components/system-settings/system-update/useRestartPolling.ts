@@ -35,6 +35,7 @@ export function useRestartPolling() {
 
   const startRestartPolling = useCallback(
     (initialBootId: string | null) => {
+      if (!mountedRef.current) return;
       stopRestartPolling();
       setRestarting(true);
       let attempts = 0;

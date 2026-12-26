@@ -28,6 +28,7 @@ export interface AccountListState {
   liveSelectedSas: GoogleAccount[];
   pagedSaIds: string[];
   allPagedSasChecked: boolean;
+  somePagedSasChecked?: boolean;
   setTypeFilter: (next: AccountTypeFilter) => void;
   setPoolFilter: (next: string) => void;
   setSearch: (next: string) => void;
@@ -68,17 +69,19 @@ export function useAccountListState(
   );
 
   const totalPages = Math.max(1, Math.ceil(filteredAccounts.length / accPageSize));
-  const safeAccPage = Math.min(accPage, totalPages);
+  const safeAccPage = Math.min(Math.max(1, accPage), totalPages);
 
   const pagedAccounts = useMemo(() => {
     const start = (safeAccPage - 1) * accPageSize;
     return filteredAccounts.slice(start, start + accPageSize);
   }, [filteredAccounts, safeAccPage, accPageSize]);
 
-  const liveSelectedSas = useMemo(() => {
-    const set = new Set(selectedSaIds);
-    return accounts.filter((a) => isServiceAccount(a) && set.has(a.id));
-  }, [accounts, selectedSaIds]);
+  const selectedSaIdSet = useMemo(() => new Set(selectedSaIds), [selectedSaIds]);
+
+  const liveSelectedSas = useMemo(
+    () => accounts.filter((a) => isServiceAccount(a) && selectedSaIdSet.has(a.id)),
+    [accounts, selectedSaIdSet]
+  );
 
   const pagedSaIds = useMemo(
     () => pagedAccounts.filter(isServiceAccount).map((a) => a.id),
@@ -86,7 +89,9 @@ export function useAccountListState(
   );
 
   const allPagedSasChecked =
-    pagedSaIds.length > 0 && pagedSaIds.every((id) => selectedSaIds.includes(id));
+    pagedSaIds.length > 0 && pagedSaIds.every((id) => selectedSaIdSet.has(id));
+  const somePagedSasChecked =
+    !allPagedSasChecked && pagedSaIds.some((id) => selectedSaIdSet.has(id));
 
   const visiblePageNumbers = useMemo(
     () => buildVisiblePageNumbers(totalPages, safeAccPage),
@@ -109,7 +114,8 @@ export function useAccountListState(
   }, []);
 
   const setPageSize = useCallback((next: number) => {
-    setAccPageSize(next);
+    const safeSize = Number.isFinite(next) ? Math.max(1, Math.floor(next)) : 15;
+    setAccPageSize(safeSize);
     setAccPage(1);
   }, []);
 
@@ -160,6 +166,7 @@ export function useAccountListState(
     liveSelectedSas,
     pagedSaIds,
     allPagedSasChecked,
+    somePagedSasChecked,
     setTypeFilter,
     setPoolFilter,
     setSearch,

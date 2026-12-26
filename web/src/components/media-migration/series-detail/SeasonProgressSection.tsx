@@ -12,6 +12,7 @@ export interface SeasonProgressSectionProps {
   seasons: SeasonCatalogDetail[];
   activeSeason: number;
   currentSeason: SeasonCatalogDetail | null;
+  groupingMode?: string;
   granularity: MediaMigrationGranularity;
   selectedVersionKey: string;
   onSelectSeason: (seasonNumber: number) => void;
@@ -23,6 +24,7 @@ export function SeasonProgressSection({
   seasons,
   activeSeason,
   currentSeason,
+  groupingMode,
   granularity,
   selectedVersionKey,
   onSelectSeason,
@@ -80,6 +82,7 @@ export function SeasonProgressSection({
       {currentSeason && (
         <EpisodeProgressMatrix
           season={currentSeason}
+          groupingMode={groupingMode}
           selectedVersionKey={granularity === 'version' ? selectedVersionKey : ''}
           onSelectVersionForMigrate={onSelectVersionForMigrate}
           onMergeCluster={onMergeCluster}

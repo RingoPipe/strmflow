@@ -96,3 +96,97 @@ impl GdriveDriveClient<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{GoogleAccount, GoogleAuthType};
+    use chrono::Utc;
+    use tokio::io::AsyncSeekExt;
+
+    fn sample_account() -> GoogleAccount {
+        GoogleAccount {
+            id: "acc-1".to_string(),
+            name: "test".to_string(),
+            email: "sa@proj.iam.gserviceaccount.com".to_string(),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            oauth_scopes: String::new(),
+            created_at: Utc::now(),
+        }
+    }
+
+    fn make_session(
+        acc: &GoogleAccount,
+        offset: u64,
+        total_size: u64,
+    ) -> ResumableUploadSession<'_> {
+        ResumableUploadSession {
+            acc,
+            drive_id: "drv-1",
+            mime: "application/octet-stream".to_string(),
+            total_size,
+            client: reqwest::Client::new(),
+            session_uri: "http://127.0.0.1/upload".to_string(),
+            token: "tok".to_string(),
+            offset,
+            stall_count: 0,
+            control: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_apply_committed_offset_forward_equal_rollback_and_stall_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("payload.bin");
+        tokio::fs::write(&path, vec![0u8; 64]).await.unwrap();
+        let mut file = tokio::fs::File::open(&path).await.unwrap();
+
+        let acc = sample_account();
+        let mut session = make_session(&acc, 16, 64);
+        session.stall_count = 2;
+
+        // Forward progress resets stall_count and seeks file to committed offset.
+        let forward = apply_committed_offset(&mut session, &mut file, 32)
+            .await
+            .unwrap();
+        assert!(matches!(forward, ReconcileOutcome::Adjusted));
+        assert_eq!(session.offset, 32);
+        assert_eq!(session.stall_count, 0);
+        assert_eq!(file.stream_position().await.unwrap(), 32);
+
+        // Equal offset retries the same chunk without changing offset.
+        let same = apply_committed_offset(&mut session, &mut file, 32)
+            .await
+            .unwrap();
+        assert!(matches!(same, ReconcileOutcome::RetrySameChunk));
+        assert_eq!(session.offset, 32);
+
+        // Rollback increments stall_count and seeks back until RESUMABLE_MAX_STALL_RETRIES is exceeded.
+        for expected_stall in 1..=RESUMABLE_MAX_STALL_RETRIES {
+            session.offset = 32;
+            let rolled = apply_committed_offset(&mut session, &mut file, 16)
+                .await
+                .unwrap();
+            assert!(matches!(rolled, ReconcileOutcome::Adjusted));
+            assert_eq!(session.stall_count, expected_stall);
+            assert_eq!(session.offset, 16);
+            assert_eq!(file.stream_position().await.unwrap(), 16);
+        }
+
+        session.offset = 32;
+        let err = apply_committed_offset(&mut session, &mut file, 16)
+            .await
+            .err()
+            .expect("exceeding max stall retries must fail");
+        assert!(err.to_string().contains("停滞"));
+    }
+}

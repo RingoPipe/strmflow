@@ -59,7 +59,7 @@ export function SyncCloudTargetSection({
         />
       </FormField>
       <div className="flex flex-wrap items-end gap-4 pb-1.5">
-        <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+        <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
           <input
             type="checkbox"
             checked={state.notifyEmby}
@@ -68,7 +68,7 @@ export function SyncCloudTargetSection({
           />
           同步后刷 Emby
         </label>
-        <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+        <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
           <input
             type="checkbox"
             checked={state.notifyRclone}

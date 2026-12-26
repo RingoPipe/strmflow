@@ -75,9 +75,12 @@ impl GdriveAdminClient<'_> {
         project_id: &str,
         sa_email: &str,
     ) -> Result<ParsedServiceAccountJson> {
+        let encoded_em: String =
+            url::form_urlencoded::byte_serialize(sa_email.trim().as_bytes()).collect();
         let url = self.inner.iam_v1_url(&format!(
             "/projects/{}/serviceAccounts/{}/keys",
-            project_id, sa_email
+            project_id.trim(),
+            encoded_em
         ));
         let body = json!({
             "privateKeyType": "TYPE_GOOGLE_CREDENTIALS_FILE",

@@ -763,3 +763,86 @@ async fn test_outbound_webhook_test_probe_is_single_shot_on_http_500() {
     assert_eq!(logs.len(), 1);
     assert!(logs[0].contains("HTTP 500"), "unexpected log: {}", logs[0]);
 }
+
+#[tokio::test]
+async fn test_outbound_webhooks_empty_disabled_and_blank_url_boundaries() {
+    use axum::{http::StatusCode, routing::post, Router};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/hook",
+        post({
+            let h = Arc::clone(&hits);
+            move || {
+                let h = Arc::clone(&h);
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = super::AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let ev = DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Movies/Demo/a.mkv".into(),
+        local_path: "/strm/Movies/Demo/a.strm".into(),
+        file_size: 1024,
+    };
+    let active_hook = OutboundWebhookConfig {
+        id: "wh-active".into(),
+        name: "ActiveHook".into(),
+        enabled: true,
+        url: format!("http://{}/hook", addr),
+        format: WebhookFormat::NativeJson,
+        custom_body_template: String::new(),
+        secret: String::new(),
+        clear_secret: false,
+        headers: HashMap::new(),
+        timeout_seconds: 10,
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        regex_mappings: vec![],
+        path_mappings: vec![],
+    };
+    let disabled_hook = OutboundWebhookConfig {
+        id: "wh-disabled".into(),
+        name: "DisabledHook".into(),
+        enabled: false,
+        ..active_hook.clone()
+    };
+    let blank_url_hook = OutboundWebhookConfig {
+        id: "wh-blank".into(),
+        name: "BlankUrlHook".into(),
+        url: "   ".into(),
+        ..active_hook.clone()
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    // Empty events slice produces no network calls and no logs
+    let empty_ev_logs = dispatcher
+        .notify_outbound_webhooks(std::slice::from_ref(&active_hook), "Task", "drv", &[], &[])
+        .await;
+    assert!(empty_ev_logs.is_empty());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // Disabled and blank-URL hooks are skipped without sending requests
+    let skipped_logs = dispatcher
+        .notify_outbound_webhooks(&[disabled_hook, blank_url_hook], "Task", "drv", &[ev], &[])
+        .await;
+    assert!(skipped_logs.is_empty());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}

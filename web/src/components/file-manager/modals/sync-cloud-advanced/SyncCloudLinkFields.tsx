@@ -3,13 +3,21 @@ import { FieldInput, FieldSelect, FormField } from '../../../ui/FormControls';
 import { inputCls, selectCls } from '../../../ui/styles';
 import type { SyncCloudLinkFieldsProps } from './types';
 
+function isCloudLinkType(value: string): value is CloudLinkType {
+  return value === 'cd2' || value === 'alist' || value === 'fastemby_redia' || value === 'custom';
+}
+
 export function SyncCloudLinkFields({ state, setField }: SyncCloudLinkFieldsProps) {
   return (
     <>
       <FormField label="直链格式">
         <FieldSelect
           value={state.cloudLinkType}
-          onChange={(e) => setField('cloudLinkType', e.target.value as CloudLinkType)}
+          onChange={(e) => {
+            if (isCloudLinkType(e.target.value)) {
+              setField('cloudLinkType', e.target.value);
+            }
+          }}
           className={selectCls}
         >
           <option value="cd2">CloudDrive2</option>

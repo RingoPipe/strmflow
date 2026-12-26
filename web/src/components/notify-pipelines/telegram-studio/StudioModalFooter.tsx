@@ -35,6 +35,7 @@ export function StudioModalFooter({
             key={sc.key}
             type="button"
             disabled={testingScenario !== ''}
+            aria-busy={testingScenario === sc.key}
             onClick={() => onSendTest(sc.key)}
             className={btnSecondaryCls}
           >

@@ -37,6 +37,14 @@ describe('TaskMetaTab', () => {
     render(<Harness initialTask={makeTask()} onChangeSpy={onChangeSpy} />);
 
     await user.click(screen.getByRole('button', { name: '对齐网盘' }));
+    expect(screen.getByRole('button', { name: '对齐网盘' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: '双向回传' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
     expect(onChangeSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({
         download_missing_meta: true,

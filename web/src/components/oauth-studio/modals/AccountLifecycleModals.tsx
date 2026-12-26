@@ -1,5 +1,6 @@
 import { LazyModalPresence } from '../../ui/LazyModalPresence';
 import { LazyModalSlot } from '../../ui/LazyModalSlot';
+import { sanitizeOAuthRedirectUri } from '../oauthSessionSecurity';
 import {
   addAccountModalLoader,
   discoveredDrivesModalLoader,
@@ -10,6 +11,7 @@ import type { OAuthStudioModalsProps } from './types';
 
 export function AccountLifecycleModals({ domain, modalState, actions }: OAuthStudioModalsProps) {
   const { config, accounts, drives, accountDriveRoles } = domain;
+  const safeDefaultRedirectUri = sanitizeOAuthRedirectUri(config.server.oauth_redirect_uri ?? '');
   const {
     discovered,
     editingAccount,
@@ -62,7 +64,7 @@ export function AccountLifecycleModals({ domain, modalState, actions }: OAuthStu
               <EditAccountModal
                 key={activeAccount.id}
                 open={open}
-                defaultOAuthRedirectUri={config.server.oauth_redirect_uri}
+                defaultOAuthRedirectUri={safeDefaultRedirectUri}
                 account={activeAccount}
                 accounts={accounts}
                 drives={drives}

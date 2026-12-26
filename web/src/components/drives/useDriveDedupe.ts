@@ -34,6 +34,9 @@ export function useDriveDedupe({
   >('all');
   const [loadingDup, setLoadingDup] = useState(false);
   const dupAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+  const runningDedupeRef = useRef(false);
+  const dedupeRunSeqRef = useRef(0);
   const onSwitchToDuplicatesTabRef = useRef(onSwitchToDuplicatesTab);
   const onClearPresetDupDriveIdRef = useRef(onClearPresetDupDriveId);
 
@@ -46,8 +49,12 @@ export function useDriveDedupe({
   }, [onClearPresetDupDriveId]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       dupAbortRef.current?.abort();
+      dedupeRunSeqRef.current += 1;
+      runningDedupeRef.current = false;
     };
   }, []);
 
@@ -55,6 +62,12 @@ export function useDriveDedupe({
   const [dedupeOpts, setDedupeOpts] = useState<DriveDedupeOptions>(DEFAULT_DEDUPE_OPTS);
   const [runningDedupe, setRunningDedupe] = useState(false);
   const [dedupeReport, setDedupeReport] = useState<DriveDedupeReport | null>(null);
+
+  useEffect(() => {
+    dedupeRunSeqRef.current += 1;
+    runningDedupeRef.current = false;
+    setRunningDedupe(false);
+  }, [dupDriveId]);
 
   const loadDuplicates = useCallback(async (did: string) => {
     if (!did) return;
@@ -66,13 +79,13 @@ export function useDriveDedupe({
     onSwitchToDuplicatesTabRef.current();
     try {
       const summary = await drivesApi.inspectDuplicates(did, { signal: ctrl.signal });
-      if (dupAbortRef.current !== ctrl) return;
+      if (!isMountedRef.current || dupAbortRef.current !== ctrl) return;
       setDupSummary(summary);
     } catch (e: unknown) {
-      if (isAbortError(e)) return;
+      if (!isMountedRef.current || dupAbortRef.current !== ctrl || isAbortError(e)) return;
       notify('error', getErrorMessage(e));
     } finally {
-      if (dupAbortRef.current === ctrl) {
+      if (isMountedRef.current && dupAbortRef.current === ctrl) {
         setLoadingDup(false);
       }
     }
@@ -103,46 +116,65 @@ export function useDriveDedupe({
     }
   }, [activeJobs, dupDriveId, loadDuplicates]);
 
-  const runDedupeAction = async (dryRun: boolean) => {
-    if (!dupDriveId) return;
-    if (!dryRun) {
-      const scopeDesc = dedupeOpts.path_prefix.trim()
-        ? `目录「${dedupeOpts.path_prefix.trim()}」`
-        : '整个网盘';
-      if (
-        !(await confirmDialog({
+  const runDedupeAction = useCallback(
+    async (dryRun: boolean) => {
+      if (!dupDriveId || runningDedupeRef.current) return;
+      runningDedupeRef.current = true;
+      const runSeq = ++dedupeRunSeqRef.current;
+      const targetDriveId = dupDriveId;
+      const optsSnapshot = dedupeOpts;
+
+      if (!dryRun) {
+        const scopeDesc = optsSnapshot.path_prefix.trim()
+          ? `目录「${optsSnapshot.path_prefix.trim()}」`
+          : '整个网盘';
+        const confirmed = await confirmDialog({
           title: '执行云端整合',
           message: `确认对${scopeDesc}执行云端整合？\n同名目录将合并，被清理项均移入 Google Drive 回收站（30 天内可恢复），任务在后台运行。`,
           confirmLabel: '开始整合',
-        }))
-      ) {
-        return;
-      }
-    }
-    setRunningDedupe(true);
-    try {
-      if (dryRun) {
-        const rep = await drivesApi.runDriveDedupe(dupDriveId, {
-          ...dedupeOpts,
-          dry_run: true,
         });
-        setDedupeReport(rep);
-        notify('info', `预览完成，预计剩余重名组：${rep.remaining_duplicate_groups}`);
-      } else {
-        const res = await drivesApi.startDriveDedupe(dupDriveId, {
-          ...dedupeOpts,
-          dry_run: false,
-        });
-        notify(res.started ? 'success' : 'info', res.message);
-        triggerJobPoll();
-        setShowDedupeModal(false);
+        if (!confirmed || !isMountedRef.current || dedupeRunSeqRef.current !== runSeq) {
+          if (dedupeRunSeqRef.current === runSeq) {
+            runningDedupeRef.current = false;
+          }
+          return;
+        }
       }
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    } finally {
-      setRunningDedupe(false);
-    }
-  };
+
+      setRunningDedupe(true);
+      try {
+        if (dryRun) {
+          const rep = await drivesApi.runDriveDedupe(targetDriveId, {
+            ...optsSnapshot,
+            dry_run: true,
+          });
+          if (!isMountedRef.current || dedupeRunSeqRef.current !== runSeq) return;
+          setDedupeReport(rep);
+          notify('info', `预览完成，预计剩余重名组：${rep.remaining_duplicate_groups}`);
+        } else {
+          const res = await drivesApi.startDriveDedupe(targetDriveId, {
+            ...optsSnapshot,
+            dry_run: false,
+          });
+          if (!isMountedRef.current || dedupeRunSeqRef.current !== runSeq) return;
+          notify(res.started ? 'success' : 'info', res.message);
+          triggerJobPoll();
+          setShowDedupeModal(false);
+        }
+      } catch (e: unknown) {
+        if (!isMountedRef.current || dedupeRunSeqRef.current !== runSeq) return;
+        notify('error', getErrorMessage(e));
+      } finally {
+        if (dedupeRunSeqRef.current === runSeq) {
+          runningDedupeRef.current = false;
+          if (isMountedRef.current) {
+            setRunningDedupe(false);
+          }
+        }
+      }
+    },
+    [confirmDialog, dedupeOpts, dupDriveId]
+  );
 
   const duplicates = useMemo(() => dupSummary?.groups ?? [], [dupSummary]);
   const filteredDuplicates = useMemo(

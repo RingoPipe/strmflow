@@ -6,6 +6,7 @@ import { buildCellTooltip, type MatrixLayoutMetrics } from './episodeMatrixUtils
 
 export interface EpisodeMatrixGridProps {
   season: SeasonCatalogDetail;
+  groupingMode?: string;
   layout: MatrixLayoutMetrics;
   selectedVersionKey?: string;
   showQuickMigrate: boolean;
@@ -14,12 +15,14 @@ export interface EpisodeMatrixGridProps {
 
 export function EpisodeMatrixGrid({
   season,
+  groupingMode,
   layout,
   selectedVersionKey,
   showQuickMigrate,
   onSelectVersionForMigrate,
 }: EpisodeMatrixGridProps) {
   const { epNumbers, cellMinPx, denseGrid, stickyAction, rowGridCols } = layout;
+  const isLocalOnly = groupingMode === 'local';
   const [activeCoord, setActiveCoord] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
   const cellRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
@@ -87,8 +90,9 @@ export function EpisodeMatrixGrid({
           <Layers className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
           <span>多版本发布进度</span>
           <span className="tabular-nums text-ink-muted">
-            {season.versions.length} 个版本 · {season.aired_episodes}/{season.expected_episodes}{' '}
-            集已播
+            {isLocalOnly
+              ? `${season.versions.length} 个版本 · 本地已入库 ${season.expected_episodes} 集（未接入官方基准）`
+              : `${season.versions.length} 个版本 · ${season.aired_episodes}/${season.expected_episodes} 集已播`}
           </span>
         </div>
         <div className="flex items-center gap-3 text-[11px] text-ink-muted">
@@ -181,7 +185,7 @@ export function EpisodeMatrixGrid({
                     >
                       {row.release_group}
                     </span>
-                    {row.complete && (
+                    {!isLocalOnly && row.complete && (
                       <CheckCircle2
                         className="w-3.5 h-3.5 shrink-0 text-ink-success"
                         aria-label="已齐集"
@@ -244,7 +248,11 @@ export function EpisodeMatrixGrid({
                   role="gridcell"
                   className="text-right tabular-nums text-xs font-semibold whitespace-nowrap"
                 >
-                  <span className={cn(row.complete ? 'text-ink-success' : 'text-ink-primary')}>
+                  <span
+                    className={cn(
+                      !isLocalOnly && row.complete ? 'text-ink-success' : 'text-ink-primary'
+                    )}
+                  >
                     {row.present_count}
                   </span>
                   <span className="text-ink-muted">/{row.expected_count}</span>

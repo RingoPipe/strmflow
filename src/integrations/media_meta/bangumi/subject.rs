@@ -1,13 +1,17 @@
 use super::super::types::{BangumiEpisodeInfo, BangumiSubjectDetail};
 use super::client::{
-    read_cached_json, write_cached_json, BGM_API_BASE, BGM_SUBJECT_TTL_SECS, BGM_USER_AGENT,
+    read_cached_json, write_cached_json, BGM_API_BASE, BGM_RELATIONS_TTL_SECS,
+    BGM_SUBJECT_TTL_SECS, BGM_USER_AGENT,
 };
 use crate::db::Database;
 use crate::integrations::http::{
     drain_and_discard, read_bounded_json, MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
 };
 use anyhow::Result;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
+
+const MAX_SEQUEL_CHAIN_DEPTH: u32 = 8;
 
 async fn fetch_subject_episodes(
     http: &reqwest::Client,
@@ -160,4 +164,153 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
     };
     write_cached_json(db, cache_key, &detail, BGM_SUBJECT_TTL_SECS).await;
     Ok(Some(detail))
+}
+
+fn has_standalone_token(lower: &str, token: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part == token)
+}
+
+fn is_non_tv_spin_off_title(name: &str, name_cn: &str) -> bool {
+    let combined = format!("{} {}", name, name_cn).to_ascii_lowercase();
+    combined.contains("ova")
+        || combined.contains("oad")
+        || combined.contains("剧场版")
+        || combined.contains("劇場版")
+        || combined.contains("movie")
+        || combined.contains("特别篇")
+        || combined.contains("特別編")
+        || has_standalone_token(&combined, "sp")
+}
+
+pub fn pick_sequel_id_from_relations_json(val: &serde_json::Value) -> Option<i64> {
+    let arr = val.as_array()?;
+    let mut tv_candidates: Vec<i64> = Vec::new();
+    let mut fallback_candidates: Vec<i64> = Vec::new();
+    for item in arr {
+        let relation = item.get("relation").and_then(|v| v.as_str()).unwrap_or("");
+        let subject_type = item.get("type").and_then(|v| v.as_i64()).unwrap_or(0);
+        let Some(id) = item.get("id").and_then(|v| v.as_i64()).filter(|&i| i > 0) else {
+            continue;
+        };
+        if subject_type != 2 || relation.trim() != "续集" {
+            continue;
+        }
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let name_cn = item.get("name_cn").and_then(|v| v.as_str()).unwrap_or("");
+        if is_non_tv_spin_off_title(name, name_cn) {
+            fallback_candidates.push(id);
+        } else {
+            tv_candidates.push(id);
+        }
+    }
+    tv_candidates
+        .into_iter()
+        .min()
+        .or_else(|| fallback_candidates.into_iter().min())
+}
+
+pub async fn fetch_subject_sequel_id_cached(
+    db: &Database,
+    http: &reqwest::Client,
+    subject_id: i64,
+    force_refresh: bool,
+) -> Result<Option<i64>> {
+    fetch_subject_sequel_id_cached_with_base(db, http, BGM_API_BASE, subject_id, force_refresh)
+        .await
+}
+
+pub(super) async fn fetch_subject_sequel_id_cached_with_base(
+    db: &Database,
+    http: &reqwest::Client,
+    api_base: &str,
+    subject_id: i64,
+    force_refresh: bool,
+) -> Result<Option<i64>> {
+    if subject_id <= 0 {
+        return Ok(None);
+    }
+    let cache_key = format!("bgm:rel:{}", subject_id);
+    if let Some(cached) = read_cached_json::<Option<i64>>(db, &cache_key, force_refresh).await? {
+        return Ok(cached);
+    }
+
+    let rel_url = format!("{}/v0/subjects/{}/relations", api_base, subject_id);
+    let resp = match http
+        .get(&rel_url)
+        .header("User-Agent", BGM_USER_AGENT)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return Ok(None),
+    };
+    if !resp.status().is_success() {
+        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        return Ok(None);
+    }
+    let val: serde_json::Value = match read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    let sequel_id = pick_sequel_id_from_relations_json(&val);
+    write_cached_json(db, cache_key, &sequel_id, BGM_RELATIONS_TTL_SECS).await;
+    Ok(sequel_id)
+}
+
+pub async fn resolve_bangumi_season_subjects_cached(
+    db: &Database,
+    http: &reqwest::Client,
+    root_subject: BangumiSubjectDetail,
+    max_season: u32,
+    force_refresh: bool,
+) -> BTreeMap<u32, BangumiSubjectDetail> {
+    resolve_bangumi_season_subjects_cached_with_base(
+        db,
+        http,
+        BGM_API_BASE,
+        root_subject,
+        max_season,
+        force_refresh,
+    )
+    .await
+}
+
+pub(super) async fn resolve_bangumi_season_subjects_cached_with_base(
+    db: &Database,
+    http: &reqwest::Client,
+    api_base: &str,
+    root_subject: BangumiSubjectDetail,
+    max_season: u32,
+    force_refresh: bool,
+) -> BTreeMap<u32, BangumiSubjectDetail> {
+    let mut by_season = BTreeMap::new();
+    let mut visited = HashSet::new();
+    let mut current_id = root_subject.id;
+    visited.insert(current_id);
+    by_season.insert(1, root_subject);
+
+    let limit = max_season.min(MAX_SEQUEL_CHAIN_DEPTH);
+    for season_num in 2..=limit {
+        let Ok(Some(next_id)) =
+            fetch_subject_sequel_id_cached_with_base(db, http, api_base, current_id, force_refresh)
+                .await
+        else {
+            break;
+        };
+        if !visited.insert(next_id) {
+            break;
+        }
+        let Ok(Some(detail)) =
+            fetch_subject_and_episodes_cached_with_base(db, http, api_base, next_id, force_refresh)
+                .await
+        else {
+            break;
+        };
+        current_id = next_id;
+        by_season.insert(season_num, detail);
+    }
+    by_season
 }

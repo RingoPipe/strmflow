@@ -52,7 +52,7 @@ describe('TelegramRichPreview', () => {
     // Mutate documentElement.classList to trigger MutationObserver sync back to 'auto'
     await act(async () => {
       document.documentElement.classList.add('dark');
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     await waitFor(() => {
       expect(screen.getByRole('button', { name: '切换浅色气泡' })).toBeInTheDocument();
@@ -60,7 +60,7 @@ describe('TelegramRichPreview', () => {
 
     await act(async () => {
       document.documentElement.classList.remove('dark');
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     await waitFor(() => {
       expect(screen.getByRole('button', { name: '切换暗色气泡' })).toBeInTheDocument();

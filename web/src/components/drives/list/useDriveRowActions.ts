@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { drivesApi } from '../../../api/drives';
 import type { DriveRecord } from '../../../types/drives';
 import { getErrorMessage } from '../../../utils/error';
@@ -8,6 +9,18 @@ import type { DriveRowActionHandlers } from './driveListTypes';
 
 export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHandlers {
   const confirmDialog = useConfirm();
+  const inFlightActionsRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const inFlight = inFlightActionsRef.current;
+    return () => {
+      isMountedRef.current = false;
+      inFlight.clear();
+    };
+  }, []);
+
   const {
     onRefreshAll,
     triggerJobPoll,
@@ -27,6 +40,10 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
   };
 
   const onIncrementalSync = async (drive: DriveRecord) => {
+    const actionKey = `inc:${drive.drive_id}`;
+    if (inFlightActionsRef.current.has(actionKey)) return;
+    inFlightActionsRef.current.add(actionKey);
+
     setPendingJobs((prev) => ({
       ...prev,
       [drive.drive_id]: { label: '增量同步', startedAt: Date.now() },
@@ -39,45 +56,61 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {
-      setPendingJobs((prev) => {
-        const next = { ...prev };
-        delete next[drive.drive_id];
-        return next;
-      });
+      inFlightActionsRef.current.delete(actionKey);
+      if (isMountedRef.current) {
+        setPendingJobs((prev) => {
+          const next = { ...prev };
+          delete next[drive.drive_id];
+          return next;
+        });
+      }
       triggerJobPoll();
     }
   };
 
   const onFullTreePull = async (drive: DriveRecord) => {
-    if (
-      !(await confirmDialog({
+    const actionKey = `pull:${drive.drive_id}`;
+    if (inFlightActionsRef.current.has(actionKey)) return;
+    inFlightActionsRef.current.add(actionKey);
+
+    try {
+      const confirmed = await confirmDialog({
         title: '全量拉取目录树',
         message: `确认全量重新拉取「${drive.drive_name}」目录树？`,
         confirmLabel: '确认拉取',
         danger: false,
-      }))
-    ) {
-      return;
-    }
-    setPendingJobs((prev) => ({
-      ...prev,
-      [drive.drive_id]: { label: '全量拉取目录树', startedAt: Date.now() },
-    }));
-    try {
-      const res = await drivesApi.pullTree(drive.drive_id);
-      notify('info', res.message);
-      scheduleJobPoll(150, 800);
-    } catch (e: unknown) {
-      setPendingJobs((prev) => {
-        const next = { ...prev };
-        delete next[drive.drive_id];
-        return next;
       });
-      notify('error', getErrorMessage(e));
+      if (!confirmed || !isMountedRef.current) {
+        return;
+      }
+      setPendingJobs((prev) => ({
+        ...prev,
+        [drive.drive_id]: { label: '全量拉取目录树', startedAt: Date.now() },
+      }));
+      try {
+        const res = await drivesApi.pullTree(drive.drive_id);
+        notify('info', res.message);
+        scheduleJobPoll(150, 800);
+      } catch (e: unknown) {
+        if (isMountedRef.current) {
+          setPendingJobs((prev) => {
+            const next = { ...prev };
+            delete next[drive.drive_id];
+            return next;
+          });
+        }
+        notify('error', getErrorMessage(e));
+      }
+    } finally {
+      inFlightActionsRef.current.delete(actionKey);
     }
   };
 
   const onToggleWatch = async (drive: DriveRecord, hasWatch: boolean) => {
+    const actionKey = `watch:${drive.drive_id}`;
+    if (inFlightActionsRef.current.has(actionKey)) return;
+    inFlightActionsRef.current.add(actionKey);
+
     try {
       if (hasWatch) {
         await drivesApi.stopWatch(drive.drive_id);
@@ -89,23 +122,32 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
       await onRefreshAll();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
+    } finally {
+      inFlightActionsRef.current.delete(actionKey);
     }
   };
 
   const onDeleteDrive = async (drive: DriveRecord) => {
-    if (
-      !(await confirmDialog({
+    const actionKey = `delete:${drive.drive_id}`;
+    if (inFlightActionsRef.current.has(actionKey)) return;
+    inFlightActionsRef.current.add(actionKey);
+
+    try {
+      const confirmed = await confirmDialog({
         title: '移除网盘',
         message: `确认移除网盘「${drive.drive_name}」？`,
         confirmLabel: '确认移除',
-      }))
-    ) {
-      return;
+      });
+      if (!confirmed || !isMountedRef.current) {
+        return;
+      }
+      await runMutation(async () => {
+        await drivesApi.deleteDrive(drive.drive_id);
+        await onRefreshAll(['accounts']);
+      }, notify);
+    } finally {
+      inFlightActionsRef.current.delete(actionKey);
     }
-    await runMutation(async () => {
-      await drivesApi.deleteDrive(drive.drive_id);
-      await onRefreshAll(['accounts']);
-    }, notify);
   };
 
   return {

@@ -31,6 +31,9 @@ export function useSystemSettingsPanel(config: AppConfig) {
     },
   });
   const [saving, setSaving] = useState(false);
+  const [statusAnnouncement, setStatusAnnouncement] = useState('');
+  const savingRef = useRef(false);
+  const mountedRef = useRef(true);
   const savedBrandIconRef = useRef(config.server.brand_icon);
   savedBrandIconRef.current = config.server.brand_icon;
 
@@ -40,7 +43,9 @@ export function useSystemSettingsPanel(config: AppConfig) {
   useUnsavedChangesGuard(isDirty, { label: '系统设置' });
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       setBrandIcon(savedBrandIconRef.current, { persistLocal: false });
     };
   }, []);
@@ -60,41 +65,60 @@ export function useSystemSettingsPanel(config: AppConfig) {
 
   const defs = draft.strm_defaults || DEFAULT_STRM_DEFS;
   const setDefs = (patch: Partial<StrmDefaultsConfig>) =>
-    setDraft({ ...draft, strm_defaults: { ...defs, ...patch } });
+    setDraft((prev) => ({
+      ...prev,
+      strm_defaults: { ...(prev.strm_defaults || DEFAULT_STRM_DEFS), ...patch },
+    }));
 
   const handleAllowlistTextChange = (raw: string) => {
     setAllowlistText(raw);
-    setDraft({
-      ...draft,
+    setDraft((prev) => ({
+      ...prev,
       server: {
-        ...draft.server,
+        ...prev.server,
         outbound_allowlist: parseOutboundAllowlist(raw),
       },
-    });
+    }));
   };
 
   const handleSave = async () => {
+    if (savingRef.current) return;
     if (!draft.auth.username.trim()) {
+      setSec('auth');
+      setStatusAnnouncement('管理员账号不能为空');
       notify('error', '管理员账号不能为空');
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
       await runSave(async () => {
         await saveAppConfig(draft);
       });
+      savedBrandIconRef.current = draft.server.brand_icon;
       setBrandIcon(draft.server.brand_icon);
+      if (mountedRef.current) {
+        setStatusAnnouncement('系统设置已保存');
+      }
       notify('success', '系统设置已保存');
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      const message = getErrorMessage(e);
+      if (mountedRef.current) {
+        setStatusAnnouncement(message);
+      }
+      notify('error', message);
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const handleDiscard = () => {
     reset();
     setBrandIcon(config.server.brand_icon, { persistLocal: false });
+    setStatusAnnouncement('已放弃未保存的修改');
   };
 
   const handleRestoreConfig = async (parsed: AppConfig) => {
@@ -112,6 +136,7 @@ export function useSystemSettingsPanel(config: AppConfig) {
     allowlistText,
     isDirty,
     saving,
+    statusAnnouncement,
     sectionDirty,
     defs,
     setDefs,

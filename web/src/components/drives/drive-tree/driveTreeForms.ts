@@ -25,9 +25,20 @@ export interface EditDriveState {
   remark: string;
 }
 
-export function createDefaultNewDrive(defaultAccountId = '') {
+export interface NewDriveDraft {
+  provider_type: CloudProviderType;
+  openlist_config: OpenListSourceConfig;
+  drive_id: string;
+  account_id: string;
+  watch_account_id: string;
+  drive_name: string;
+  remark: string;
+  is_team_drive: boolean;
+}
+
+export function createDefaultNewDrive(defaultAccountId = ''): NewDriveDraft {
   return {
-    provider_type: 'google_drive' as CloudProviderType,
+    provider_type: 'google_drive',
     openlist_config: createDefaultOpenListConfig(),
     drive_id: '',
     account_id: defaultAccountId,

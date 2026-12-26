@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -525,7 +525,9 @@ describe('FilePaneToolbar', () => {
             <FilePaneToolbar />
           </FilePaneProvider>
         );
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(300);
+        });
         expect(liveRegion).toHaveTextContent('');
 
         const filterInput = screen.getByLabelText('过滤当前目录');
@@ -541,7 +543,9 @@ describe('FilePaneToolbar', () => {
             <FilePaneToolbar />
           </FilePaneProvider>
         );
-        await vi.advanceTimersByTimeAsync(250);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
         expect(liveRegion).toHaveTextContent('当前筛选显示 2 项');
         expect(document.activeElement).toBe(filterInput);
 
@@ -555,7 +559,9 @@ describe('FilePaneToolbar', () => {
             <FilePaneToolbar />
           </FilePaneProvider>
         );
-        await vi.advanceTimersByTimeAsync(250);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
         expect(liveRegion).toHaveTextContent('当前目录暂无匹配项');
         expect(document.activeElement).toBe(filterInput);
 

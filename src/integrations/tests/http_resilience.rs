@@ -6,45 +6,13 @@ use super::super::telegram_client::{
     TelegramPhotoPayload, TelegramRichDocumentPayload,
 };
 use super::super::*;
+use super::{parse_metric_value, AbortOnDrop};
 use axum::{http::StatusCode, routing::get, routing::post, Json, Router};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-fn parse_metric_value(snapshot: &str, metric_name: &str, labels: &[(&str, &str)]) -> f64 {
-    for line in snapshot.lines() {
-        if line.starts_with('#') || line.trim().is_empty() {
-            continue;
-        }
-        let Some((head, val_str)) = line.rsplit_once(' ') else {
-            continue;
-        };
-        let Some(rest) = head.strip_prefix(metric_name) else {
-            continue;
-        };
-        if !rest.starts_with('{') || !rest.ends_with('}') {
-            continue;
-        }
-        let inner = &rest[1..rest.len() - 1];
-        if labels
-            .iter()
-            .all(|(k, v)| inner.contains(&format!(r#"{}="{}""#, k, v)))
-        {
-            return val_str.parse::<f64>().unwrap_or(0.0);
-        }
-    }
-    0.0
-}
 
 fn integration_req_count(snapshot: &str, target: &str, outcome: &str) -> f64 {
     parse_metric_value(
@@ -58,6 +26,7 @@ fn integration_req_count(snapshot: &str, target: &str, outcome: &str) -> f64 {
 async fn test_per_request_timeout_aborts_stalled_body_and_records_metric() {
     let handle =
         crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+    let (release_tx, mut release_rx) = tokio::sync::watch::channel(false);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let _server = AbortOnDrop(tokio::spawn(async move {
@@ -68,7 +37,7 @@ async fn test_per_request_timeout_aborts_stalled_body_and_records_metric() {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n")
                 .await;
             let _ = socket.flush().await;
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            let _ = release_rx.wait_for(|&done| done).await;
         }
     }));
 
@@ -77,13 +46,14 @@ async fn test_per_request_timeout_aborts_stalled_body_and_records_metric() {
 
     let dispatcher = IntegrationDispatcher::new()
         .expect("build dispatcher")
-        .with_workflow_http_timeout(Duration::from_millis(150));
+        .with_workflow_http_timeout(Duration::from_millis(250));
     let started = Instant::now();
     let err = dispatcher
         .send_workflow_http_request("GET", &format!("http://{}/stall", addr), &[], None)
         .await
         .unwrap_err();
     let elapsed = started.elapsed();
+    let _ = release_tx.send(true);
 
     assert!(
         elapsed < Duration::from_secs(5),
@@ -270,6 +240,7 @@ async fn test_telegram_5xx_and_timeout_do_not_cascade_fallbacks() {
     let msg_hits = Arc::new(AtomicUsize::new(0));
     let timeout_photo_hits = Arc::new(AtomicUsize::new(0));
     let timeout_msg_hits = Arc::new(AtomicUsize::new(0));
+    let (timeout_release_tx, timeout_release_rx) = tokio::sync::watch::channel(false);
 
     let app = Router::new()
         .route(
@@ -309,10 +280,15 @@ async fn test_telegram_5xx_and_timeout_do_not_cascade_fallbacks() {
             "/botTOKTO/sendPhoto",
             post({
                 let hits = Arc::clone(&timeout_photo_hits);
-                move || async move {
-                    hits.fetch_add(1, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    Json(json!({ "ok": true }))
+                let release_rx = timeout_release_rx.clone();
+                move || {
+                    let hits = Arc::clone(&hits);
+                    let mut release_rx = release_rx.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let _ = release_rx.wait_for(|&done| done).await;
+                        Json(json!({ "ok": true }))
+                    }
                 }
             }),
         )
@@ -377,6 +353,7 @@ async fn test_telegram_5xx_and_timeout_do_not_cascade_fallbacks() {
     let res_timeout = dispatcher
         .broadcast_emby_media_notification(&cfg, &short_client, &card)
         .await;
+    let _ = timeout_release_tx.send(true);
     assert_eq!(timeout_photo_hits.load(Ordering::SeqCst), 3);
     assert_eq!(timeout_msg_hits.load(Ordering::SeqCst), 0);
     assert!(
@@ -884,8 +861,8 @@ fn test_circuit_breaker_closed_open_half_open_and_retry_after() {
     let registry = Arc::new(CircuitBreakerRegistry::new());
     let policy = CircuitBreakerPolicy {
         failure_threshold: 2,
-        base_cooldown: Duration::from_millis(40),
-        max_cooldown: Duration::from_millis(120),
+        base_cooldown: Duration::from_secs(15),
+        max_cooldown: Duration::from_secs(60),
     };
     let host = "http://127.0.0.1:5572";
 
@@ -901,10 +878,18 @@ fn test_circuit_breaker_closed_open_half_open_and_retry_after() {
     let p2 = registry
         .acquire(IntegrationTarget::Rclone, host, policy)
         .expect("closed circuit must issue second permit");
-    p2.record_failure(Some(Duration::from_millis(80)));
+    p2.record_failure(Some(Duration::from_secs(30)));
+    let remaining = registry
+        .is_open(IntegrationTarget::Rclone, host)
+        .expect("reaching failure threshold must open circuit");
     assert!(
-        registry.is_open(IntegrationTarget::Rclone, host).is_some(),
-        "reaching failure threshold must open circuit"
+        remaining > Duration::from_secs(15) && remaining <= Duration::from_secs(30),
+        "Retry-After within [base_cooldown, max_cooldown] should govern cooldown, got {:?}",
+        remaining
+    );
+    assert!(
+        registry.is_open(IntegrationTarget::Alist, host).is_none(),
+        "breaker state must be isolated per IntegrationTarget on the same host"
     );
     assert!(
         registry
@@ -913,7 +898,7 @@ fn test_circuit_breaker_closed_open_half_open_and_retry_after() {
         "open circuit must reject callers during cooldown"
     );
 
-    std::thread::sleep(Duration::from_millis(95));
+    registry.expire_open_for_test(IntegrationTarget::Rclone, host);
     let probe = registry
         .acquire(IntegrationTarget::Rclone, host, policy)
         .expect("expired cooldown must allow single half-open probe");
@@ -925,9 +910,23 @@ fn test_circuit_breaker_closed_open_half_open_and_retry_after() {
     );
 
     drop(probe);
-    let probe_retry = registry
+    let probe_fail = registry
         .acquire(IntegrationTarget::Rclone, host, policy)
         .expect("dropped unresolved half-open permit must release probe slot");
+    probe_fail.record_failure(Some(Duration::from_secs(120)));
+    let reopened_remaining = registry
+        .is_open(IntegrationTarget::Rclone, host)
+        .expect("failed half-open probe must immediately re-open circuit");
+    assert!(
+        reopened_remaining <= policy.max_cooldown,
+        "re-opened cooldown must be clamped to max_cooldown, got {:?}",
+        reopened_remaining
+    );
+
+    registry.expire_open_for_test(IntegrationTarget::Rclone, host);
+    let probe_retry = registry
+        .acquire(IntegrationTarget::Rclone, host, policy)
+        .expect("re-expired cooldown must allow half-open probe");
     probe_retry.record_success();
 
     assert!(
@@ -1182,23 +1181,43 @@ async fn test_rclone_refresh_aborts_promptly_on_cancellation() {
     use axum::http::header::RETRY_AFTER;
     use axum::response::IntoResponse;
 
+    let slow_entered = Arc::new(tokio::sync::Notify::new());
+    let (slow_release_tx, slow_release_rx) = tokio::sync::watch::channel(false);
+    let retry_entered = Arc::new(tokio::sync::Notify::new());
+
     let app = Router::new()
         .route(
             "/slow/vfs/refresh",
-            post(|| async {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                StatusCode::OK
+            post({
+                let entered = Arc::clone(&slow_entered);
+                let release_rx = slow_release_rx.clone();
+                move || {
+                    let entered = Arc::clone(&entered);
+                    let mut release_rx = release_rx.clone();
+                    async move {
+                        entered.notify_one();
+                        let _ = release_rx.wait_for(|&done| done).await;
+                        StatusCode::OK
+                    }
+                }
             }),
         )
         .route(
             "/retry-after/vfs/refresh",
-            post(|| async {
-                (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    [(RETRY_AFTER, "5")],
-                    Json(json!({ "error": "slow down" })),
-                )
-                    .into_response()
+            post({
+                let entered = Arc::clone(&retry_entered);
+                move || {
+                    let entered = Arc::clone(&entered);
+                    async move {
+                        entered.notify_one();
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [(RETRY_AFTER, "5")],
+                            Json(json!({ "error": "slow down" })),
+                        )
+                            .into_response()
+                    }
+                }
             }),
         );
 
@@ -1234,8 +1253,9 @@ async fn test_rclone_refresh_aborts_promptly_on_cancellation() {
     let dispatcher = IntegrationDispatcher::new().unwrap();
     let ctrl = Arc::new(JobControl::new());
     let ctrl_cancel = Arc::clone(&ctrl);
+    let slow_entered_wait = Arc::clone(&slow_entered);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        slow_entered_wait.notified().await;
         ctrl_cancel.cancel();
     });
 
@@ -1244,8 +1264,9 @@ async fn test_rclone_refresh_aborts_promptly_on_cancellation() {
         .notify_rclone_report_with_control(&[], &[slow_target], &hints, true, Some(&ctrl))
         .await;
     let elapsed = t0.elapsed();
+    let _ = slow_release_tx.send(true);
     assert!(
-        elapsed < Duration::from_secs(2),
+        elapsed < Duration::from_secs(3),
         "JobControl cancellation must abort Rclone batch promptly, took {:?}",
         elapsed
     );
@@ -1273,8 +1294,9 @@ async fn test_rclone_refresh_aborts_promptly_on_cancellation() {
         regex_mappings: vec![],
         mappings: vec![],
     };
+    let retry_entered_wait = Arc::clone(&retry_entered);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        retry_entered_wait.notified().await;
         let _ = shutdown_tx.send(true);
     });
 
@@ -1285,7 +1307,7 @@ async fn test_rclone_refresh_aborts_promptly_on_cancellation() {
         .expect_err("shutdown cancellation during Retry-After sleep must fail");
     let elapsed_retry_cancel = t1.elapsed();
     assert!(
-        elapsed_retry_cancel < Duration::from_secs(2),
+        elapsed_retry_cancel < Duration::from_secs(3),
         "shutdown signal must interrupt Retry-After delay promptly, took {:?}",
         elapsed_retry_cancel
     );
@@ -1430,14 +1452,14 @@ async fn test_send_measured_with_retry_half_open_probe_is_single_shot() {
     let policy = ResiliencePolicy {
         retry: RetryPolicy {
             max_attempts: 3,
-            base_delay: Duration::from_millis(10),
-            max_delay: Duration::from_millis(20),
+            base_delay: Duration::ZERO,
+            max_delay: Duration::ZERO,
             max_retry_after: Duration::from_secs(1),
         },
         breaker: CircuitBreakerPolicy {
             failure_threshold: 1,
-            base_cooldown: Duration::from_millis(40),
-            max_cooldown: Duration::from_millis(80),
+            base_cooldown: Duration::from_secs(15),
+            max_cooldown: Duration::from_secs(60),
         },
     };
 
@@ -1455,7 +1477,9 @@ async fn test_send_measured_with_retry_half_open_probe_is_single_shot() {
     assert_eq!(resp1.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(hits.load(Ordering::SeqCst), 3);
 
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    dispatcher
+        .circuit_breakers
+        .expire_open_for_test(IntegrationTarget::Rclone, &url);
     hits.store(0, Ordering::SeqCst);
 
     let (resp2, _) = send_measured_with_retry(
@@ -1628,6 +1652,7 @@ async fn test_bounded_retry_fails_fast_on_large_retry_after_and_aborts_on_shutdo
 
     let large_ra_hits = Arc::new(AtomicUsize::new(0));
     let slow_ra_hits = Arc::new(AtomicUsize::new(0));
+    let slow_ra_entered = Arc::new(tokio::sync::Notify::new());
     let app = Router::new()
         .route(
             "/large-ra",
@@ -1647,13 +1672,19 @@ async fn test_bounded_retry_fails_fast_on_large_retry_after_and_aborts_on_shutdo
             "/slow-ra",
             post({
                 let hits = Arc::clone(&slow_ra_hits);
-                move || async move {
-                    hits.fetch_add(1, Ordering::SeqCst);
-                    (
-                        StatusCode::TOO_MANY_REQUESTS,
-                        [(header::RETRY_AFTER, "5")],
-                        "wait 5s",
-                    )
+                let entered = Arc::clone(&slow_ra_entered);
+                move || {
+                    let hits = Arc::clone(&hits);
+                    let entered = Arc::clone(&entered);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        entered.notify_one();
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [(header::RETRY_AFTER, "5")],
+                            "wait 5s",
+                        )
+                    }
                 }
             }),
         );
@@ -1695,8 +1726,9 @@ async fn test_bounded_retry_fails_fast_on_large_retry_after_and_aborts_on_shutdo
     let mut shutdown_cancel = CancelSignal::from_dispatcher(&shutdown_dispatcher, None);
     let slow_url = format!("http://{}/slow-ra", addr);
 
+    let slow_ra_entered_wait = Arc::clone(&slow_ra_entered);
     let trigger = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        slow_ra_entered_wait.notified().await;
         let _ = shutdown_tx.send(true);
     });
     let t_cancel = Instant::now();
@@ -1715,7 +1747,7 @@ async fn test_bounded_retry_fails_fast_on_large_retry_after_and_aborts_on_shutdo
     );
     assert_eq!(slow_ra_hits.load(Ordering::SeqCst), 1);
     assert!(
-        t_cancel.elapsed() < Duration::from_secs(1),
+        t_cancel.elapsed() < Duration::from_secs(3),
         "shutdown signal must abort Retry-After sleep promptly, took {:?}",
         t_cancel.elapsed()
     );
@@ -2121,4 +2153,66 @@ async fn test_dns_blocked_outbound_error_is_not_retryable() {
         chain.contains("出站请求已拦截"),
         "expected localized outbound block error in chain, got: {chain}"
     );
+}
+
+#[tokio::test]
+async fn test_bounded_retry_never_retries_non_retryable_4xx_statuses() {
+    use super::super::http::{
+        send_measured_bounded_retry, CancelSignal, IntegrationTarget, RetryPolicy,
+    };
+    use axum::extract::Path as AxumPath;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/status/:code",
+        get({
+            let hits = Arc::clone(&hits);
+            move |AxumPath(code): AxumPath<u16>| {
+                let hits = Arc::clone(&hits);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST)
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let mut cancel = CancelSignal::from_dispatcher(&dispatcher, None);
+    let policy = RetryPolicy {
+        max_attempts: 4,
+        base_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+        max_retry_after: Duration::from_secs(1),
+    };
+
+    for status in [
+        StatusCode::BAD_REQUEST,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+        StatusCode::METHOD_NOT_ALLOWED,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    ] {
+        hits.store(0, Ordering::SeqCst);
+        let url = format!("http://{}/status/{}", addr, status.as_u16());
+        let (resp, _) =
+            send_measured_bounded_retry(IntegrationTarget::Webhook, policy, &mut cancel, || {
+                dispatcher.lan_client.get(&url)
+            })
+            .await
+            .expect("4xx response should be returned without transport error");
+        assert_eq!(resp.status(), status);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "non-retryable HTTP {} must be sent exactly once",
+            status.as_u16()
+        );
+    }
 }

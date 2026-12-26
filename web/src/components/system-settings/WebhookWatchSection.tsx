@@ -1,9 +1,14 @@
 import type { AppConfig } from '../../types/config';
+import { AlertBanner } from '../ui/AlertBanner';
 import { CopyButton } from '../ui/CopyButton';
 import { FieldInput, FormRow } from '../ui/FormControls';
 import { SecretInput } from '../ui/SecretInput';
 import { btnSecondaryCls, inputCls } from '../ui/styles';
-import { buildGdWebhookCallbackUrl, buildStandardOAuthRedirectUri } from './systemSettingsHelpers';
+import {
+  buildGdWebhookCallbackUrl,
+  buildStandardOAuthRedirectUri,
+  isSafeHttpUrl,
+} from './systemSettingsHelpers';
 
 interface WebhookWatchSectionProps {
   draft: AppConfig;
@@ -19,21 +24,35 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
     draft.server.public_url,
     typeof window !== 'undefined' ? window.location.origin : undefined
   );
+  const trimmedPublicUrl = draft.server.public_url?.trim() || '';
+  const showPublicUrlWarning =
+    trimmedPublicUrl.length > 0 &&
+    (!trimmedPublicUrl.startsWith('https://') || !isSafeHttpUrl(trimmedPublicUrl));
+  const trimmedOAuthUri = draft.server.oauth_redirect_uri?.trim() || '';
+  const showOAuthUriWarning = trimmedOAuthUri.length > 0 && !isSafeHttpUrl(trimmedOAuthUri);
 
   return (
     <div className="max-w-2xl space-y-1">
       <FormRow label="公网 HTTPS 域名" tip="向 Google 注册实时 Watch 通道必填">
-        <FieldInput
-          value={draft.server.public_url}
-          onChange={(e) =>
-            onChange({
-              ...draft,
-              server: { ...draft.server, public_url: e.target.value },
-            })
-          }
-          placeholder="https://strm.example.com"
-          className={`${inputCls} font-mono text-xs`}
-        />
+        <div className="space-y-2">
+          <FieldInput
+            value={draft.server.public_url}
+            onChange={(e) =>
+              onChange({
+                ...draft,
+                server: { ...draft.server, public_url: e.target.value },
+              })
+            }
+            placeholder="https://strm.example.com"
+            className={`${inputCls} font-mono text-xs`}
+          />
+          {showPublicUrlWarning && (
+            <AlertBanner variant="warning" compact>
+              Google Push Watch 仅支持有效的 https:// 公网域名；非 HTTPS 地址保存后将自动停止实时
+              Watch 通道。
+            </AlertBanner>
+          )}
+        </div>
       </FormRow>
       <FormRow label="接收路径">
         <FieldInput
@@ -89,6 +108,11 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
             placeholder={standardOAuthCallback}
             className={`${inputCls} font-mono text-xs`}
           />
+          {showOAuthUriWarning && (
+            <AlertBanner variant="warning" compact>
+              OAuth 回调地址必须是有效的 http:// 或 https:// URL。
+            </AlertBanner>
+          )}
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
@@ -139,7 +163,7 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
               ...draft,
               server: {
                 ...draft.server,
-                debounce_seconds: Number(e.target.value) || 5,
+                debounce_seconds: Math.max(1, Number(e.target.value) || 5),
               },
             })
           }
@@ -156,7 +180,7 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
               ...draft,
               server: {
                 ...draft.server,
-                rclone_wait_seconds: Number(e.target.value) || 0,
+                rclone_wait_seconds: Math.max(0, Number(e.target.value) || 0),
               },
             })
           }
@@ -173,7 +197,7 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
               ...draft,
               server: {
                 ...draft.server,
-                fallback_poll_minutes: Number(e.target.value) || 15,
+                fallback_poll_minutes: Math.max(1, Number(e.target.value) || 15),
               },
             })
           }

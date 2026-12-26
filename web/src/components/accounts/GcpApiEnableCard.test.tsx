@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { GcpApiEnableCard } from './GcpApiEnableCard';
 import {
@@ -106,6 +107,20 @@ describe('GcpApiEnableCard helpers and component', () => {
     rerender(
       <GcpApiEnableCard mode="error" errorText={errorText} onRetry={onRetry} retrying={true} />
     );
-    expect(screen.getByRole('button', { name: /我已开启，重新读取 GCP 项目/ })).toBeDisabled();
+    const retryingBtn = screen.getByRole('button', { name: /我已开启，重新读取 GCP 项目/ });
+    expect(retryingBtn).toBeDisabled();
+    expect(retryingBtn).toHaveAttribute('aria-busy', 'true');
+  });
+
+  it('announces error mode via role=alert without project number and passes axe-core', async () => {
+    const { container } = render(
+      <GcpApiEnableCard mode="error" errorText="SERVICE_DISABLED" onRetry={vi.fn()} />
+    );
+
+    const alertCard = screen.getByRole('alert');
+    expect(alertCard).toHaveTextContent('宿主 GCP 项目尚未启用所需 API');
+    expect(
+      (await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })).violations
+    ).toEqual([]);
   });
 });

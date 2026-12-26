@@ -50,10 +50,11 @@ export function GcpApiEnableCard({
 
   return (
     <div
+      role={mode === 'error' ? 'alert' : undefined}
       className={`rounded-lg border px-3.5 py-2.5 text-xs ${
         mode === 'error'
           ? 'border-border-warning bg-surface-warning/80 text-ink-warning'
-          : 'border-border-default bg-surface-card text-slate-700 dark:text-zinc-200'
+          : 'border-border-default bg-surface-card text-ink-secondary'
       }`}
     >
       <div className="flex items-center justify-between gap-2">
@@ -80,7 +81,7 @@ export function GcpApiEnableCard({
           <button
             type="button"
             onClick={onDismiss}
-            className="text-[11px] text-ink-muted hover:text-slate-800 dark:hover:text-zinc-100 shrink-0"
+            className="text-[11px] text-ink-muted hover:text-ink-primary shrink-0"
           >
             收起
           </button>
@@ -111,7 +112,7 @@ export function GcpApiEnableCard({
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 font-medium text-[11px] text-slate-800 dark:text-zinc-100">
+                    <div className="flex items-center gap-1.5 font-medium text-[11px] text-ink-primary">
                       <span className="truncate">{item.label}</span>
                       {isFailed && (
                         <span className="shrink-0 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
@@ -127,7 +128,7 @@ export function GcpApiEnableCard({
                     <div className="text-[10px] text-ink-muted truncate">{item.desc}</div>
                   </div>
                   <span className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-ink-info group-hover:underline">
-                    去启用 <ExternalLink className="h-3 w-3" />
+                    去启用 <ExternalLink className="h-3 w-3" aria-hidden="true" />
                   </span>
                 </a>
               );
@@ -136,11 +137,17 @@ export function GcpApiEnableCard({
 
           {onRetry && (
             <div className="flex items-center justify-end gap-2 pt-0.5">
-              <button type="button" disabled={retrying} onClick={onRetry} className={btnPrimaryCls}>
+              <button
+                type="button"
+                disabled={retrying}
+                aria-busy={retrying || undefined}
+                onClick={onRetry}
+                className={btnPrimaryCls}
+              >
                 {retrying ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 我已开启，重新读取 GCP 项目
               </button>

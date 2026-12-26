@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { AccountHealthSnapshot } from '../../../types/accounts';
 import type { DriveRecord } from '../../../types/drives';
 import { Checkbox } from '../../ui/FormControls';
@@ -25,12 +26,24 @@ export function AccountsMobileList({
   drives,
   actions,
 }: AccountsMobileListProps) {
+  const selectedSaIdSet = useMemo(
+    () => new Set(listState.selectedSaIds),
+    [listState.selectedSaIds]
+  );
+  const somePagedSasChecked =
+    listState.somePagedSasChecked ??
+    (!listState.allPagedSasChecked && listState.pagedSaIds.some((id) => selectedSaIdSet.has(id)));
+
   return (
     <div>
       {listState.pagedSaIds.length > 0 && (
         <div className="flex items-center justify-between px-3.5 py-2 border-b border-border-subtle bg-surface-subtle/50 text-xs text-ink-secondary">
           <Checkbox
+            ref={(el) => {
+              if (el) el.indeterminate = somePagedSasChecked;
+            }}
             aria-label="全选本页 SA 账号"
+            aria-checked={somePagedSasChecked ? 'mixed' : undefined}
             checked={listState.allPagedSasChecked}
             onChange={(e) => listState.toggleAllPagedSas(e.target.checked)}
             label={<span className="ml-2">全选本页 SA ({listState.pagedSaIds.length})</span>}
@@ -52,27 +65,28 @@ export function AccountsMobileList({
           )}
         </div>
       ) : (
-        <div className="divide-y divide-border-subtle">
+        <div role="list" aria-label="已授权账号列表" className="divide-y divide-border-subtle">
           {listState.pagedAccounts.map((acc) => {
             const isSa = isServiceAccount(acc);
             return (
-              <AccountMobileCard
-                key={acc.id}
-                account={acc}
-                health={healthMap.get(acc.id)}
-                driveNamesById={driveNamesById}
-                personalDrive={isSa ? undefined : findPersonalDrive(drives, acc.id)}
-                saChecked={isSa && listState.selectedSaIds.includes(acc.id)}
-                isScanning={actions.busyAccountId === acc.id}
-                onToggleSa={listState.toggleSaSelection}
-                onResetHealth={actions.onResetHealth}
-                onScanDrives={actions.onScanDrives}
-                onRemovePersonalDrive={actions.onRemovePersonalDrive}
-                onAddPersonalDrive={actions.onAddPersonalDrive}
-                onEdit={actions.onEdit}
-                onDirectCleanup={actions.onDirectCleanup}
-                onDelete={actions.onDelete}
-              />
+              <div key={acc.id} role="listitem">
+                <AccountMobileCard
+                  account={acc}
+                  health={healthMap.get(acc.id)}
+                  driveNamesById={driveNamesById}
+                  personalDrive={isSa ? undefined : findPersonalDrive(drives, acc.id)}
+                  saChecked={isSa && selectedSaIdSet.has(acc.id)}
+                  isScanning={actions.busyAccountId === acc.id}
+                  onToggleSa={listState.toggleSaSelection}
+                  onResetHealth={actions.onResetHealth}
+                  onScanDrives={actions.onScanDrives}
+                  onRemovePersonalDrive={actions.onRemovePersonalDrive}
+                  onAddPersonalDrive={actions.onAddPersonalDrive}
+                  onEdit={actions.onEdit}
+                  onDirectCleanup={actions.onDirectCleanup}
+                  onDelete={actions.onDelete}
+                />
+              </div>
             );
           })}
         </div>

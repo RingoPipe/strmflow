@@ -1,18 +1,21 @@
 use super::assembly::{assemble_catalog_card, build_movie_version_rows, CardAssemblyContext};
-use super::season::{build_season_detail, resolve_non_default_season_episodes};
+use super::season::{
+    build_season_detail, resolve_bangumi_season_episodes, resolve_non_default_season_episodes,
+};
 use super::selection::{
-    local_season_max_episodes, select_best_tmdb_grouping, tmdb_default_seasons_fit,
-    SelectedGrouping,
+    is_likely_anime, local_season_max_episodes, select_best_tmdb_grouping,
+    tmdb_default_seasons_fit, SelectedGrouping,
 };
 use crate::integrations::media_meta::{
-    is_tmdb_series_ended, BangumiSubjectDetail, TmdbEpisodeGroupBrief, TmdbEpisodeGroupDetail,
-    TmdbEpisodeInfo, TmdbMovieSummary, TmdbTvSummary,
+    build_bangumi_search_cache_key, is_tmdb_series_ended, BangumiSubjectDetail,
+    TmdbEpisodeGroupBrief, TmdbEpisodeGroupDetail, TmdbEpisodeInfo, TmdbMovieSummary,
+    TmdbTvSummary,
 };
 use crate::media_catalog::scanner::ScannedMediaEntry;
 use crate::media_catalog::types::{MediaCatalogCard, SeasonCatalogDetail};
 use crate::models::{MediaMetaCacheRecord, MediaSeriesOverrideRecord};
 use serde::de::DeserializeOwned;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 struct CachedTmdbMeta {
     tmdb_id: Option<i64>,
@@ -152,29 +155,42 @@ fn resolve_cached_tmdb_grouping(
     }
 }
 
-fn resolve_cached_bangumi_override(
+fn resolve_cached_bangumi_meta(
     entry: &ScannedMediaEntry,
     override_rec: Option<&MediaSeriesOverrideRecord>,
     cache_map: &HashMap<String, MediaMetaCacheRecord>,
+    has_tmdb_key: bool,
     bangumi_enabled: bool,
     selected_grouping: &mut SelectedGrouping,
     needs_remote_enrich: &mut bool,
-) -> (Option<i64>, Option<BangumiSubjectDetail>) {
+) -> (Option<i64>, BTreeMap<u32, BangumiSubjectDetail>) {
     let override_mode = override_rec
         .map(|o| o.grouping_mode.as_str())
         .unwrap_or("auto");
     let mut bangumi_id = override_rec.and_then(|o| o.bangumi_id);
-    let mut bangumi_detail = None;
+    let mut bangumi_seasons: BTreeMap<u32, BangumiSubjectDetail> = BTreeMap::new();
 
-    if bangumi_enabled && !entry.is_movie && override_mode == "bangumi" {
+    let auto_anime_fallback = override_mode == "auto"
+        && !has_tmdb_key
+        && matches!(selected_grouping, SelectedGrouping::LocalOnly)
+        && is_likely_anime(entry, None);
+    let should_use_bgm =
+        bangumi_enabled && !entry.is_movie && (override_mode == "bangumi" || auto_anime_fallback);
+
+    if should_use_bgm {
         if bangumi_id.is_none() {
-            let clean = entry.title.trim().to_ascii_lowercase();
-            let key = format!(
+            let key_v2 =
+                build_bangumi_search_cache_key(&entry.title, &entry.original_title, entry.year);
+            let legacy_key = format!(
                 "bgm:search:{}:{}",
-                clean,
+                entry.title.trim().to_ascii_lowercase(),
                 entry.year.map(|y| y.to_string()).unwrap_or_default()
             );
-            if let Some(found) = read_map_cached_json::<Option<i64>>(cache_map, &key) {
+            if let Some(found) = read_map_cached_json::<Option<i64>>(cache_map, &key_v2) {
+                bangumi_id = found;
+            } else if let Some(found) =
+                read_map_cached_json::<Option<i64>>(cache_map, &legacy_key).filter(|v| v.is_some())
+            {
                 bangumi_id = found;
             } else {
                 *needs_remote_enrich = true;
@@ -193,21 +209,54 @@ fn resolve_cached_bangumi_override(
                         bd.name_cn.clone()
                     },
                 };
-                bangumi_detail = Some(bd);
+                bangumi_seasons.insert(1, bd);
+
+                // Walk cached sequel relations for multi-season entries.
+                let max_sn = entry
+                    .seasons
+                    .keys()
+                    .copied()
+                    .filter(|&sn| sn > 0)
+                    .max()
+                    .unwrap_or(1)
+                    .min(8);
+                let mut cur_id = bid;
+                let mut visited = HashSet::from([bid]);
+                for sn in 2..=max_sn {
+                    let rel_key = format!("bgm:rel:{}", cur_id);
+                    let Some(next_opt) = read_map_cached_json::<Option<i64>>(cache_map, &rel_key)
+                    else {
+                        *needs_remote_enrich = true;
+                        break;
+                    };
+                    let Some(next_id) = next_opt.filter(|id| *id > 0 && visited.insert(*id)) else {
+                        break;
+                    };
+                    if let Some(next_detail) = read_map_cached_json::<BangumiSubjectDetail>(
+                        cache_map,
+                        &format!("bgm:subject:{}", next_id),
+                    ) {
+                        bangumi_seasons.insert(sn, next_detail);
+                        cur_id = next_id;
+                    } else {
+                        *needs_remote_enrich = true;
+                        break;
+                    }
+                }
             } else {
                 *needs_remote_enrich = true;
             }
         }
     }
 
-    (bangumi_id, bangumi_detail)
+    (bangumi_id, bangumi_seasons)
 }
 
 fn build_cached_seasons(
     entry: &ScannedMediaEntry,
     tmdb_meta: &CachedTmdbMeta,
     grouping: &CachedGroupingResolution,
-    bangumi_detail: Option<&BangumiSubjectDetail>,
+    bangumi_seasons: &BTreeMap<u32, BangumiSubjectDetail>,
     cache_map: &HashMap<String, MediaMetaCacheRecord>,
     series_ended: bool,
     today: &str,
@@ -231,10 +280,13 @@ fn build_cached_seasons(
                     });
                     (cached_eps, brief_cnt)
                 }
+                SelectedGrouping::Bangumi { .. } => {
+                    resolve_bangumi_season_episodes(bangumi_seasons, sn)
+                }
                 _ => resolve_non_default_season_episodes(
                     &grouping.selected_grouping,
                     grouping.selected_group_detail.as_ref(),
-                    bangumi_detail,
+                    None,
                     sn,
                 ),
             };
@@ -289,10 +341,11 @@ pub(crate) fn build_card_from_cached_meta(
             }
         };
 
-    let (bangumi_id, bangumi_detail) = resolve_cached_bangumi_override(
+    let (bangumi_id, bangumi_seasons) = resolve_cached_bangumi_meta(
         entry,
         override_rec,
         cache_map,
+        has_tmdb_key,
         bangumi_enabled,
         &mut grouping.selected_grouping,
         &mut needs_remote_enrich,
@@ -302,7 +355,7 @@ pub(crate) fn build_card_from_cached_meta(
         entry,
         &tmdb_meta,
         &grouping,
-        bangumi_detail.as_ref(),
+        &bangumi_seasons,
         cache_map,
         series_ended,
         today,
@@ -319,7 +372,7 @@ pub(crate) fn build_card_from_cached_meta(
         bangumi_id,
         movie_summary: tmdb_meta.movie_summary.as_ref(),
         tv_summary: tmdb_meta.tv_summary.as_ref(),
-        bangumi_title_fallback: None,
+        bangumi_title_fallback: bangumi_seasons.get(&1),
         selected_grouping: &grouping.selected_grouping,
         series_ended,
         seasons: &seasons,

@@ -56,7 +56,7 @@ export function TableDesktopStates({ displayState }: TableDesktopStatesProps) {
         <td colSpan={colSpan} className="py-12 px-4 text-center">
           <div className="mx-auto max-w-md space-y-3">
             <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-surface-warning border border-border-warning text-ink-warning">
-              <FolderPlus className="h-5 w-5" />
+              <FolderPlus className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="space-y-1">
               <div className="text-sm font-semibold text-ink-primary">本地目录尚未创建</div>
@@ -76,9 +76,9 @@ export function TableDesktopStates({ displayState }: TableDesktopStatesProps) {
                 className={`${btnPrimaryCls} h-8 text-xs`}
               >
                 {initializingRoot ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <FolderPlus className="h-3.5 w-3.5" />
+                  <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 {initializingRoot ? '正在创建...' : '初始化并创建目录'}
               </button>
@@ -111,7 +111,7 @@ export function TableDesktopStates({ displayState }: TableDesktopStatesProps) {
                 onClick={() => void refreshCurrent(false)}
                 className={`${btnSecondaryCls} h-7 text-xs`}
               >
-                <RefreshCw className="h-3 w-3" />
+                <RefreshCw className="h-3 w-3" aria-hidden="true" />
                 重新加载
               </button>
             }

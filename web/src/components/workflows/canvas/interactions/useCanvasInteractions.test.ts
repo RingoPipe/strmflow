@@ -238,6 +238,43 @@ describe('useCanvasDeletionHandlers', () => {
       rafSpy.mockRestore();
     }
   });
+
+  it('cancels pending focus animation frame on rapid deletion and unmount', () => {
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 42);
+
+    try {
+      const { result, unmount } = renderHook(() =>
+        useCanvasDeletionHandlers({
+          nodes: [triggerNode, actionNode],
+          edges: [{ id: 'e1', source: 'n1', source_port: 'out', target: 'n2' }],
+          displayNodeByIdRef: {
+            current: { [triggerNode.id]: triggerNode, [actionNode.id]: actionNode },
+          },
+          nodeRefs: { current: {} },
+          edgeRefs: { current: {} },
+          containerRef: { current: document.createElement('div') },
+          pendingConnectionSourceId: null,
+          clearPendingConnection: vi.fn(),
+          onDeleteNode: vi.fn(),
+          onDeleteEdge: vi.fn(),
+          announce: vi.fn(),
+        })
+      );
+
+      act(() => {
+        result.current.handleDeleteNode('n1');
+        result.current.handleDeleteEdge('e1');
+      });
+      expect(cancelSpy).toHaveBeenCalledWith(42);
+
+      unmount();
+      expect(cancelSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
 });
 
 describe('useCanvasSurfaceHandlers', () => {

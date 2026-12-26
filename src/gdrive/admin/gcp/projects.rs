@@ -67,6 +67,9 @@ impl GdriveAdminClient<'_> {
             .post_json_with_retry(acc, &create_url, &[], &body)
             .await?;
         if op.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if let Some(err) = op.get("error") {
+                bail!("创建 GCP 项目失败: {}", err);
+            }
             return Ok(project_id.to_string());
         }
         let op_name = op

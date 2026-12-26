@@ -1,7 +1,7 @@
 use super::super::nodes::NodeExecResult;
 use crate::models::WorkflowEdge;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UpstreamContext {
@@ -25,17 +25,21 @@ impl UpstreamContext {
             trigger_payload: trigger_payload.clone(),
             ..Default::default()
         };
+        let mut seen_sources: HashSet<&str> = HashSet::with_capacity(active_parents.len());
         for pe in active_parents {
+            if !seen_sources.insert(pe.source.as_str()) {
+                continue;
+            }
             let Some(pr) = results_by_node.get(&pe.source) else {
                 continue;
             };
             if pr.run.status == "failed" {
                 ctx.ok = false;
             }
-            ctx.strm_created += pr.run.strm_created;
-            ctx.strm_deleted += pr.run.strm_deleted;
-            ctx.changed_count += pr.run.changed_count;
-            ctx.dedupe_found += pr.dedupe_found;
+            ctx.strm_created = ctx.strm_created.saturating_add(pr.run.strm_created);
+            ctx.strm_deleted = ctx.strm_deleted.saturating_add(pr.run.strm_deleted);
+            ctx.changed_count = ctx.changed_count.saturating_add(pr.run.changed_count);
+            ctx.dedupe_found = ctx.dedupe_found.saturating_add(pr.dedupe_found);
             if !pr.run.summary.is_empty() && !is_trigger_kind(&pr.run.kind) {
                 ctx.summaries
                     .push(format!("{}: {}", pr.run.label, pr.run.summary));

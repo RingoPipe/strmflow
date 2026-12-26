@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef } from 'react';
 import type {
   AccountDriveRole,
   AccountHealthSnapshot,
@@ -73,6 +74,21 @@ export function OAuthStudioTabContent({
   onOpenDirectCleanup,
   onDiscoveredDrives,
 }: OAuthStudioTabContentProps) {
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleImported = useCallback(async () => {
+    await refreshAccountsDomain();
+    if (mountedRef.current) {
+      onSectionTabChange('pools');
+    }
+  }, [onSectionTabChange]);
+
   return (
     <TabPanel
       id={`${tabsPrefix}-panel-${sectionTab}`}
@@ -121,13 +137,7 @@ export function OAuthStudioTabContent({
           fallback={<TabLoadingFallback />}
           resetKey={sectionTab}
           render={(ServiceAccountImportTab) => (
-            <ServiceAccountImportTab
-              pools={pools}
-              onImported={async () => {
-                await refreshAccountsDomain();
-                onSectionTabChange('pools');
-              }}
-            />
+            <ServiceAccountImportTab pools={pools} onImported={handleImported} />
           )}
         />
       )}

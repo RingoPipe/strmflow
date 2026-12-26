@@ -1,7 +1,9 @@
 import type { AppConfig } from '../../../types/config';
+import { AlertBanner } from '../../ui/AlertBanner';
 import { FieldInput, FormRow, Switch } from '../../ui/FormControls';
 import { SecretInput } from '../../ui/SecretInput';
 import { btnSecondaryCls, inputCls } from '../../ui/styles';
+import { generateSecureToken } from '../systemSettingsHelpers';
 
 interface AuthCredentialsFieldsProps {
   draft: AppConfig;
@@ -9,6 +11,9 @@ interface AuthCredentialsFieldsProps {
 }
 
 export function AuthCredentialsFields({ draft, onChange }: AuthCredentialsFieldsProps) {
+  const showDomainLockoutWarning =
+    Boolean(draft.server.restrict_to_domain) && !draft.server.public_url?.trim();
+
   return (
     <>
       <FormRow label="登录密码鉴权">
@@ -22,6 +27,7 @@ export function AuthCredentialsFields({ draft, onChange }: AuthCredentialsFields
       <FormRow label="管理员账号">
         <FieldInput
           required
+          autoComplete="username"
           value={draft.auth.username}
           onChange={(e) =>
             onChange({ ...draft, auth: { ...draft.auth, username: e.target.value } })
@@ -50,7 +56,7 @@ export function AuthCredentialsFields({ draft, onChange }: AuthCredentialsFields
             onClick={() =>
               onChange({
                 ...draft,
-                auth: { ...draft.auth, api_token: crypto.randomUUID() },
+                auth: { ...draft.auth, api_token: generateSecureToken() },
               })
             }
             className={btnSecondaryCls}
@@ -60,7 +66,7 @@ export function AuthCredentialsFields({ draft, onChange }: AuthCredentialsFields
         </div>
       </FormRow>
       <FormRow label="限制域名访问" tip="仅允许通过下方配置的公网域名访问面板">
-        <div className="pt-1">
+        <div className="space-y-2 pt-1">
           <Switch
             checked={draft.server.restrict_to_domain ?? false}
             onChange={(v) =>
@@ -70,6 +76,11 @@ export function AuthCredentialsFields({ draft, onChange }: AuthCredentialsFields
               })
             }
           />
+          {showDomainLockoutWarning && (
+            <AlertBanner variant="warning" compact>
+              尚未配置「公网 HTTPS 域名」，开启限制域名访问可能导致无法通过当前地址登录面板。
+            </AlertBanner>
+          )}
         </div>
       </FormRow>
     </>

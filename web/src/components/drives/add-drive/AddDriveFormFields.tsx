@@ -16,6 +16,7 @@ interface AddDriveFormFieldsProps {
   fieldErrors: AddDriveFieldErrors;
   onChange: (next: AddDriveDraft) => void;
   onValidatedFieldChange: (field: AddDriveField, next: AddDriveDraft) => void;
+  onClearErrors?: () => void;
 }
 
 export function AddDriveFormFields({
@@ -24,6 +25,7 @@ export function AddDriveFormFields({
   fieldErrors,
   onChange,
   onValidatedFieldChange,
+  onClearErrors,
 }: AddDriveFormFieldsProps) {
   const isOpenList = newDrive.provider_type === 'open_list';
 
@@ -35,6 +37,7 @@ export function AddDriveFormFields({
           onChange={(e) => {
             const nextProvider: CloudProviderType =
               e.target.value === 'open_list' ? 'open_list' : 'google_drive';
+            onClearErrors?.();
             onChange({
               ...newDrive,
               provider_type: nextProvider,

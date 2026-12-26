@@ -6,6 +6,7 @@ import type { TelegramConfig } from '../../types';
 import type { StudioTab, UseTelegramTemplateStudioParams } from '../studioDraftHelpers';
 
 export interface UseTelegramStudioActionsParams {
+  open?: boolean;
   event: TelegramTemplateEventKey;
   eventLabel: string;
   telegramConfig: TelegramConfig;

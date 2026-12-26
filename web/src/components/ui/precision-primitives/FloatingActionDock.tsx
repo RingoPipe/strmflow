@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { createPortal } from 'react-dom';
 import { useAnimatedPresence } from '../../../hooks/useAnimatedPresence';
@@ -25,10 +25,7 @@ export function FloatingActionDock({
   const lastChildrenRef = useRef<React.ReactNode>(children);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
-  const dockIdRef = useRef<symbol | null>(null);
-  if (!dockIdRef.current) {
-    dockIdRef.current = Symbol('FloatingActionDock');
-  }
+  const [dockId] = useState(() => Symbol('FloatingActionDock'));
   const isClosing = state === 'closed';
 
   if (visible) {
@@ -41,8 +38,8 @@ export function FloatingActionDock({
     node.inert = isClosing;
     if (isClosing) {
       node.setAttribute('inert', '');
-      if (node.contains(document.activeElement)) {
-        (document.activeElement as HTMLElement).blur();
+      if (node.contains(document.activeElement) && document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
       }
     } else {
       node.removeAttribute('inert');
@@ -50,7 +47,6 @@ export function FloatingActionDock({
   }, [isClosing]);
 
   useLayoutEffect(() => {
-    const dockId = dockIdRef.current!;
     const dockNode = dockRef.current;
     if (!visible || !mounted || !dockNode || typeof document === 'undefined') {
       return;
@@ -94,7 +90,7 @@ export function FloatingActionDock({
       activeFloatingDocks.delete(dockId);
       syncFloatingDockScrollPadding();
     };
-  }, [visible, mounted]);
+  }, [dockId, visible, mounted]);
 
   if (!mounted || typeof document === 'undefined' || !document.body) return null;
 

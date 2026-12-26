@@ -91,6 +91,7 @@ Line two &gt; three</PLOT>
             year: Some(2024),
             status: "Continuing".into(),
             plot: "Line one\nLine two > three".into(),
+            genres: Vec::new(),
             season_number: Some(0),
         }
     );

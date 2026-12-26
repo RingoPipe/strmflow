@@ -256,4 +256,23 @@ describe('AuthSecuritySection', () => {
       });
     }
   });
+
+  it('warns when restrict_to_domain is enabled without public_url and sets username autocomplete', async () => {
+    const draft = makeConfig({
+      server: {
+        ...makeConfig().server,
+        public_url: '',
+        restrict_to_domain: true,
+      },
+    });
+    const { container } = render(<AuthSecuritySection draft={draft} onChange={vi.fn()} />);
+
+    expect(screen.getByLabelText('管理员账号')).toHaveAttribute('autocomplete', 'username');
+    expect(screen.getByText(/尚未配置「公网 HTTPS 域名」/)).toBeInTheDocument();
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
 });

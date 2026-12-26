@@ -66,4 +66,40 @@ describe('SystemSettingsNav', () => {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it('supports ArrowDown, ArrowUp, ArrowRight, ArrowLeft, Home, and End keyboard focus movement', async () => {
+    const user = userEvent.setup();
+    render(
+      <SystemSettingsNav
+        activeSection="auth"
+        sectionDirty={makeCleanDirtyMap()}
+        onSelectSection={vi.fn()}
+      />
+    );
+
+    const buttons = screen.getAllByRole('button');
+    buttons[0].focus();
+    expect(buttons[0]).toHaveFocus();
+
+    await user.keyboard('{ArrowDown}');
+    expect(buttons[1]).toHaveFocus();
+
+    await user.keyboard('{ArrowRight}');
+    expect(buttons[2]).toHaveFocus();
+
+    await user.keyboard('{ArrowLeft}');
+    expect(buttons[1]).toHaveFocus();
+
+    await user.keyboard('{End}');
+    expect(buttons[buttons.length - 1]).toHaveFocus();
+
+    await user.keyboard('{ArrowDown}');
+    expect(buttons[0]).toHaveFocus();
+
+    await user.keyboard('{ArrowUp}');
+    expect(buttons[buttons.length - 1]).toHaveFocus();
+
+    await user.keyboard('{Home}');
+    expect(buttons[0]).toHaveFocus();
+  });
 });

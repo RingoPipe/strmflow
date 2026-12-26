@@ -170,4 +170,78 @@ describe('ConfirmModal and useConfirm', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('settles superseded confirm calls with false and preserves original trigger focus restoration', async () => {
+    const user = userEvent.setup();
+    const outcomes: string[] = [];
+
+    function OverlappingHarness() {
+      const confirm = useConfirm();
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            void confirm({ title: '第一次确认', message: '首次提示' }).then((ok) =>
+              outcomes.push(`first:${String(ok)}`)
+            );
+            void confirm({ title: '第二次确认', message: '覆盖提示' }).then((ok) =>
+              outcomes.push(`second:${String(ok)}`)
+            );
+          }}
+        >
+          连续触发
+        </button>
+      );
+    }
+
+    render(
+      <ConfirmProvider>
+        <OverlappingHarness />
+      </ConfirmProvider>
+    );
+
+    const trigger = screen.getByRole('button', { name: '连续触发' });
+    await user.click(trigger);
+
+    expect(await screen.findByRole('heading', { name: '第二次确认' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认' }));
+
+    await waitFor(() => {
+      expect(outcomes).toEqual(['first:false', 'second:true']);
+    });
+    expect(trigger).toHaveFocus();
+  });
+
+  it('resolves pending confirm promise with false when ConfirmProvider unmounts', async () => {
+    const user = userEvent.setup();
+    const settled = vi.fn();
+
+    function UnmountHarness() {
+      const confirm = useConfirm();
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            void confirm({ title: '卸载测试', message: '确认？' }).then(settled);
+          }}
+        >
+          打开确认
+        </button>
+      );
+    }
+
+    const { unmount } = render(
+      <ConfirmProvider>
+        <UnmountHarness />
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: '打开确认' }));
+    expect(await screen.findByRole('heading', { name: '卸载测试' })).toBeInTheDocument();
+
+    unmount();
+    await waitFor(() => {
+      expect(settled).toHaveBeenCalledWith(false);
+    });
+  });
 });

@@ -53,7 +53,11 @@ export function TelegramWorkbenchEventTabs({
                 }`}
               >
                 {ev.label}
-                {isCustom && <span className="ml-1 opacity-80">•</span>}
+                {isCustom && (
+                  <span aria-hidden="true" className="ml-1 opacity-80">
+                    •
+                  </span>
+                )}
               </Tabs.Trigger>
             );
           })}

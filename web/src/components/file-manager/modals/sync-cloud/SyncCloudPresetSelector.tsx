@@ -57,13 +57,7 @@ export function SyncCloudPresetSelector({
                   : 'border-border-default bg-surface-card hover:border-border-strong'
               }`}
             >
-              <div
-                className={`text-xs font-semibold ${
-                  active ? 'text-ink-primary' : 'text-slate-800 dark:text-zinc-200'
-                }`}
-              >
-                {p.title}
-              </div>
+              <div className="text-xs font-semibold text-ink-primary">{p.title}</div>
               <div className="text-[11px] text-ink-muted mt-0.5 leading-snug">{p.desc}</div>
             </ToggleButton>
           );

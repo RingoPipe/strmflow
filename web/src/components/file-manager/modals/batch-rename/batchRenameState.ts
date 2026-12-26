@@ -40,16 +40,13 @@ export interface BatchRenameState {
   executing: boolean;
 }
 
-export type SetRuleFieldAction = {
-  [K in keyof BatchRenameRuleState]: {
-    type: 'SET_RULE_FIELD';
-    field: K;
-    value: BatchRenameRuleState[K];
-  };
-}[keyof BatchRenameRuleState];
+export interface SetRulePatchAction {
+  type: 'SET_RULE_PATCH';
+  patch: Partial<BatchRenameRuleState>;
+}
 
 export type BatchRenameAction =
-  | SetRuleFieldAction
+  | SetRulePatchAction
   | { type: 'PREVIEW_START' }
   | { type: 'PREVIEW_SUCCESS'; rows: FmBatchRenamePreviewRow[] }
   | { type: 'PREVIEW_ERROR'; error: string }
@@ -122,12 +119,12 @@ export function batchRenameReducer(
   action: BatchRenameAction
 ): BatchRenameState {
   switch (action.type) {
-    case 'SET_RULE_FIELD':
+    case 'SET_RULE_PATCH':
       return {
         ...state,
         rule: {
           ...state.rule,
-          [action.field]: action.value,
+          ...action.patch,
         },
         loading: true,
         previewErr: '',

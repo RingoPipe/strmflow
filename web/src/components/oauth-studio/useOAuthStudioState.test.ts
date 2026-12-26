@@ -179,4 +179,54 @@ describe('useOAuthStudioState', () => {
     expect(result.current.modalState.discovered).toBeNull();
     expect(result.current.modalState.directCleanupSas).toBeNull();
   });
+
+  it('sanitizes unsafe OAuth URLs/states and scrubs editReauthSession when target account is removed', async () => {
+    const acc1 = makeAccount({ id: 'acc-1', name: 'Primary OAuth' });
+    const clearSaSelection = vi.fn();
+    const refreshSpy = vi
+      .spyOn(appDomainsStore, 'refreshAccountsDomain')
+      .mockResolvedValue(undefined);
+
+    const { result, rerender, unmount } = renderHook(
+      ({ accounts }: { accounts: GoogleAccount[] }) =>
+        useOAuthStudioState(accounts, clearSaSelection),
+      { initialProps: { accounts: [acc1] } }
+    );
+
+    act(() => {
+      result.current.modalActions.onAddOAuthSessionChange(
+        makeAddSession({
+          redirect_uri: 'javascript:alert(1)',
+          oauthState: '  state-clean\r\n ',
+        })
+      );
+      result.current.modalActions.onEditReauthSessionChange(
+        makeEditSession({
+          accountId: 'acc-1',
+          reauthRedirectUri: 'data:text/html,xss',
+          reauthUrl: 'http://insecure.example.com/auth',
+          reauthState: '\tstate-reauth\n',
+        })
+      );
+    });
+
+    expect(result.current.modalState.addOAuthSession?.redirect_uri).toBe('');
+    expect(result.current.modalState.addOAuthSession?.oauthState).toBe('state-clean');
+    expect(result.current.modalState.editReauthSession?.reauthRedirectUri).toBe('');
+    expect(result.current.modalState.editReauthSession?.reauthUrl).toBe('');
+    expect(result.current.modalState.editReauthSession?.reauthState).toBe('state-reauth');
+
+    // Deleting acc-1 scrubs editReauthSession from state.
+    rerender({ accounts: [] });
+    expect(result.current.modalState.editReauthSession).toBeNull();
+
+    // Unmounting guards onDirectCleanupCompleted from firing stale side effects.
+    const onDirectCleanupCompleted = result.current.modalActions.onDirectCleanupCompleted;
+    unmount();
+    await act(async () => {
+      await onDirectCleanupCompleted();
+    });
+    expect(clearSaSelection).not.toHaveBeenCalled();
+    expect(refreshSpy).not.toHaveBeenCalled();
+  });
 });

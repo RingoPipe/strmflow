@@ -44,9 +44,9 @@ export function CompareStrmResultsPanel({
               className={btnPrimaryCls}
             >
               {fixing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <FilePlus2 className="h-3.5 w-3.5" />
+                <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               补生成缺失 STRM
             </button>
@@ -57,7 +57,7 @@ export function CompareStrmResultsPanel({
               onClick={onDeleteOrphans}
               className={btnDangerCls}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               清理全部孤儿
             </button>
           ) : null

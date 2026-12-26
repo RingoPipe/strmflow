@@ -423,7 +423,9 @@ describe('SeriesDetailDrawer', () => {
         ...TV_CARD,
         status: '',
         series_ended: false,
+        any_season_ended: false,
       },
+      seasons: TV_DETAIL.seasons.map((s) => ({ ...s, season_ended: false })),
     };
 
     render(

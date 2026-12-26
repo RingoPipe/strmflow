@@ -76,7 +76,7 @@ export function TaskFolderMappingsSection({
               onClick={() => onOpenDirPicker(driveId)}
               className={btnPrimaryCls}
             >
-              <FolderPlus className="h-3.5 w-3.5" /> 从网盘目录树勾选文件夹
+              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" /> 从网盘目录树勾选文件夹
             </button>
           )}
           <button
@@ -84,7 +84,7 @@ export function TaskFolderMappingsSection({
             onClick={() => onSetMappings([...mappings, createEmptyFolderMapping()])}
             className={btnSecondaryCls}
           >
-            <Plus className="h-3.5 w-3.5" /> 手动添加行
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 手动添加行
           </button>
         </div>
       </div>

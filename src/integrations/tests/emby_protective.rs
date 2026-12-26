@@ -165,7 +165,7 @@ async fn test_emby_notify_filtering_manual_fallback_and_poster_validation() {
         }],
     };
 
-    // 1. notify_emby_changes honors refresh_on_metadata=false, path_mappings, and UpdateType
+    // notify_emby_changes honors refresh_on_metadata=false, path_mappings, and UpdateType
     let events = vec![
         DownstreamChangeEvent {
             action: "create".into(),
@@ -214,7 +214,7 @@ async fn test_emby_notify_filtering_manual_fallback_and_poster_validation() {
             .any(|u| u["Path"] == "/emby/media/Movies/B/b.strm" && u["UpdateType"] == "Deleted"));
     }
 
-    // 2. manual_force_refresh_emby falls back to /emby/Library/Media/Updated when Items is empty
+    // manual_force_refresh_emby falls back to /emby/Library/Media/Updated when Items is empty
     let manual = dispatcher
         .manual_force_refresh_emby(
             std::slice::from_ref(&srv),
@@ -241,7 +241,7 @@ async fn test_emby_notify_filtering_manual_fallback_and_poster_validation() {
         .await
         .is_err());
 
-    // 3. proxy_emby_poster rejects invalid item_id and sends maxWidth=340, quality=85, api_key
+    // proxy_emby_poster rejects invalid item_id and sends maxWidth=340, quality=85, api_key
     for bad_id in ["", "../etc/passwd", "foo/bar", "id with space", "a?b=c"] {
         let err = dispatcher
             .proxy_emby_poster(&srv, bad_id)
@@ -269,4 +269,108 @@ async fn test_emby_notify_filtering_manual_fallback_and_poster_validation() {
     }
 
     handle.abort();
+}
+
+#[tokio::test]
+async fn test_emby_validation_malformed_json_and_jellyfin_path_and_auth() {
+    use axum::{
+        extract::Query,
+        http::{HeaderMap, StatusCode},
+        routing::get,
+        Json, Router,
+    };
+
+    let jf_seen_header = Arc::new(Mutex::new(String::new()));
+    let jf_had_api_key_query = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let app = Router::new()
+        .route(
+            "/emby/System/Info",
+            get(|| async { (StatusCode::OK, "{not-valid-json") }),
+        )
+        .route(
+            "/System/Info",
+            get({
+                let hdr = jf_seen_header.clone();
+                let had_q = jf_had_api_key_query.clone();
+                move |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+                    *hdr.lock() = headers
+                        .get("x-emby-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    if q.contains_key("api_key") {
+                        had_q.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    Json(json!({
+                        "ServerName": "Jellyfin-Box",
+                        "Version": "10.9.11",
+                        "OperatingSystemDisplayName": "Linux"
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/Library/VirtualFolders",
+            get(|| async {
+                Json(json!([{
+                    "Name": "Movies",
+                    "ItemId": "jf-lib-1",
+                    "Locations": ["/jellyfin/movies"]
+                }]))
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _handle = super::AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    // Empty/whitespace host must be rejected before network call
+    let blank_host_srv = EmbyServerConfig {
+        id: "e-blank".into(),
+        name: "BlankHost".into(),
+        server_type: crate::models::MediaServerType::Emby,
+        enabled: true,
+        host: "   ".into(),
+        public_host: String::new(),
+        api_key: "secret-key".into(),
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    };
+    assert!(dispatcher.test_emby_server(&blank_host_srv).await.is_err());
+
+    // Malformed JSON from /emby/System/Info returns an error
+    let malformed_srv = EmbyServerConfig {
+        host: format!("http://{}", addr),
+        ..blank_host_srv.clone()
+    };
+    assert!(dispatcher.test_emby_server(&malformed_srv).await.is_err());
+
+    // Jellyfin uses root paths without /emby prefix and authenticates via X-Emby-Token only
+    let jf_srv = EmbyServerConfig {
+        id: "jf-1".into(),
+        name: "JellyfinMain".into(),
+        server_type: crate::models::MediaServerType::Jellyfin,
+        host: format!("http://{}", addr),
+        api_key: "jf-token-xyz".into(),
+        ..blank_host_srv
+    };
+    let jf_res = dispatcher.test_emby_server(&jf_srv).await.unwrap();
+    assert_eq!(jf_res.server_name, "Jellyfin-Box");
+    assert_eq!(jf_res.version, "10.9.11");
+    assert_eq!(jf_res.libraries.len(), 1);
+    assert_eq!(jf_res.libraries[0].name, "Movies");
+    assert_eq!(jf_seen_header.lock().as_str(), "jf-token-xyz");
+    assert!(
+        !jf_had_api_key_query.load(std::sync::atomic::Ordering::SeqCst),
+        "Jellyfin requests must not send api_key in query string"
+    );
 }

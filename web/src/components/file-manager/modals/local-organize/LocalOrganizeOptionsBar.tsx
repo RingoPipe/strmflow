@@ -26,7 +26,7 @@ export function LocalOrganizeOptionsBar({
       {ORGANIZE_OPTION_ITEMS.map(({ key, label }) => (
         <label
           key={key}
-          className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer"
+          className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer"
         >
           <input
             type="checkbox"

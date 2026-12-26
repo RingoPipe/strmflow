@@ -3,6 +3,7 @@ import type { MediaMigrationRule } from '../../../types/mediaCatalog';
 import { cn } from '../cn';
 import {
   formatCompletionScopeLabel,
+  formatConnectorClusterPolicyLabel,
   formatGranularityLabel,
   formatSharedMetaModeLabel,
   formatVersionPolicyLabel,
@@ -71,6 +72,9 @@ export function MigrationRuleCard({
         </span>
         <span className="rounded-md bg-surface-subtle px-2 py-0.5">
           版本：{formatVersionPolicyLabel(rule)}
+        </span>
+        <span className="rounded-md bg-surface-subtle px-2 py-0.5">
+          同源冲突：{formatConnectorClusterPolicyLabel(rule.connector_cluster_policy)}
         </span>
         {rule.granularity !== 'series' && (
           <span className="rounded-md bg-surface-subtle px-2 py-0.5">

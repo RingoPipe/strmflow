@@ -14,16 +14,16 @@ export function TaskReportOversizedMetaSection({
   oversizedSkippedCount,
 }: TaskReportOversizedMetaSectionProps) {
   return (
-    <div className="rounded-md border border-border-default bg-surface-card overflow-hidden">
+    <section className="rounded-md border border-border-default bg-surface-card overflow-hidden">
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border-default bg-surface-subtle text-xs">
         <div className="flex items-center gap-1.5 min-w-0 font-medium text-amber-700 dark:text-amber-400">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">
             已跳过 {oversizedSkippedCount}{' '}
             个超过单文件体积上限的元数据（可在仪表盘「需要处理」中按需勾选拉取）
           </span>
         </div>
-        <span className="text-[11px] text-ink-muted shrink-0 font-mono">
+        <span className="text-[11px] text-ink-muted shrink-0 font-mono tabular-nums">
           {oversizedItems.length} 项明细
         </span>
       </div>
@@ -45,6 +45,6 @@ export function TaskReportOversizedMetaSection({
           </div>
         ))}
       </ScrollableRegion>
-    </div>
+    </section>
   );
 }
