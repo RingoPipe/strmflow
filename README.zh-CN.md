@@ -18,7 +18,7 @@
 
 <p>
   基于 <strong>Rust + React</strong> 构建的高性能<strong>云盘目录树增量监控与 <code>.strm</code> 编排引擎</strong>。<br/>
-  单文件内嵌前后端与 SQLite WAL 索引，零外部运行依赖；原生支持 Google Drive 实时 Push Webhook、多 SA 并发号池、Emby + 神医助手外挂字幕零 <code>ffprobe</code> 同步与可视化 DAG 工作流。
+  单文件内嵌前后端与 SQLite WAL 索引，零外部运行依赖；原生支持 <strong>Google Drive / 共享网盘</strong>与 <strong>OpenList</strong> 云源、实时 Push Webhook、多 SA 并发号池、Emby / Jellyfin + 神医助手外挂字幕零 <code>ffprobe</code> 同步与可视化 DAG 工作流。
 </p>
 
 </div>
@@ -40,10 +40,10 @@
 
 | 模块 | 能力说明 |
 | :--- | :--- |
-| **共享网盘底座与号池调度** | 每个共享盘仅维护一份本地 SQLite WAL 目录树与游标，支持任意深层子文件夹分流监控与**四象限出入边界**（移入级联展开、移出整目录清理、改名与洗版刷新）；支持 OAuth / SA 并发号池、最小并发/故障转移调度、自动并发探顶与 GCP 全自动 SA 签发。 |
+| **多云源底座与号池调度** | 统一维护 **Google Drive / 共享盘** 与 **OpenList** 云源的本地 SQLite WAL 目录树（OpenList 支持单盘 QPS/抖动限流、429 重试、连通性测试与直连元数据下载）；支持任意深层子文件夹分流监控与**四象限出入边界**（移入级联展开、移出整目录清理、改名与洗版刷新）；Google Drive 支持 OAuth / SA 并发号池、最小并发/故障转移调度、自动并发探顶与 GCP 全自动 SA 签发。 |
 | **三模式同步与双阶段元数据** | 支持全量拉树对齐 / 扫本地挂载（均支持 **Dry-Run 演练预览**）、API 游标增量追赶（`Changes.List`）与 **GD Push Webhook 实时推送**（通道自动续期 + 防抖聚合）。视频存活期解耦缺失下载、冲突策略与本地单边策略；消亡期按文件名茎边界执行 5 层级多版本配对孤儿清理。 |
 | **企业级防误删安全护栏** | 整目录快速删除前校验同名兄弟目录、本地受保护字幕与**删除阈值安全熔断**（按数量/比例触发人工审批队列）；内置基于本地索引的云盘重名检测与合并整合（全部移入 Google Drive 回收站，30 天可恢复）。 |
-| **下游媒体联动与可视化编排** | **Emby** 双触发刷新 + **神医助手（StrmAssistant）**单集/目录外挂字幕精准同步（**0 `ffprobe`**）及可选单集缺失媒体信息补提；**Rclone VFS** 与 **Alist** 缓存联动；Telegram / 企业微信 / 自定义 Webhook 通知；拖拽式 **DAG 工作流画布**与多介质**文件管理**。 |
+| **下游媒体联动与可视化编排** | **Emby / Jellyfin** 双触发刷新与媒体库 STRM 巡检工作台 + **神医助手（StrmAssistant）**单集/目录外挂字幕精准同步（**0 `ffprobe`**）及可选单集缺失媒体信息补提；**Rclone VFS** 与 **Alist** 缓存联动；Telegram / 企业微信 / 自定义 Webhook 通知；拖拽式 **DAG 工作流画布**与多介质**文件管理**。 |
 
 ---
 
@@ -51,9 +51,10 @@
 
 ```mermaid
 flowchart LR
-    subgraph Cloud["Google Drive / 共享网盘"]
+    subgraph Cloud["云盘源 (Google Drive / OpenList)"]
         GD_API["Drive API v3<br/>(OAuth / SA 并发号池)"]
         GD_PUSH["Push Webhook<br/>(自动续期 + 防抖聚合)"]
+        OL_API["OpenList API<br/>(QPS/抖动限流 + 元数据直下)"]
     end
 
     subgraph Core["StrmFlow 单文件核心 (Rust + 内嵌 React 控制台)"]
@@ -65,13 +66,14 @@ flowchart LR
     end
 
     subgraph Downstream["媒体服务器与下游通知"]
-        EMBY["Emby + 神医助手<br/>(刷库 & 0-ffprobe 外挂字幕)"]
+        EMBY["Emby / Jellyfin + 神医助手<br/>(刷库 & 0-ffprobe 外挂字幕)"]
         RCLONE["Rclone VFS / Alist<br/>缓存联动刷新"]
         NOTIFY["Telegram / 企业微信 /<br/>自定义 Webhook"]
     end
 
     GD_API --> TREE
     GD_PUSH --> TREE
+    OL_API --> TREE
     TREE --> SYNC
     SYNC --> GUARD
     GUARD --> EMBY
