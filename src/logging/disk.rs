@@ -289,7 +289,7 @@ mod tests {
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let counter = Arc::new(AtomicU64::new(0));
-        let tracker = DiskLogErrorTracker::new(Arc::clone(&counter), Duration::from_secs(60));
+        let mut tracker = DiskLogErrorTracker::new(Arc::clone(&counter), Duration::from_secs(60));
         let err = std::io::Error::other("io failure");
 
         // First error warns immediately; next two are suppressed within the 60s window.
@@ -301,8 +301,10 @@ mod tests {
             2
         );
 
-        // Reset last_warn_at to simulate the throttle window elapsing deterministically.
-        *tracker.last_warn_at.lock() = Instant::now().checked_sub(Duration::from_secs(120));
+        // Zero the warn interval while keeping last_warn_at = Some(prev) so the
+        // Some(prev) >= warn_interval branch is exercised regardless of host uptime.
+        assert!(tracker.last_warn_at.lock().is_some());
+        tracker.warn_interval = Duration::ZERO;
         tracker.record_error("flush", Path::new("/tmp/a.log"), &err);
         assert_eq!(counter.load(Ordering::Relaxed), 4);
         assert_eq!(

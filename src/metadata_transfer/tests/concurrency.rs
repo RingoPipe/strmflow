@@ -124,15 +124,26 @@ async fn test_adaptive_slot_limiter_pauses_resumes_and_cancels_while_paused() {
 
     let limiter_w = limiter.clone();
     let ctrl_w = Arc::clone(&ctrl);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_w = Arc::clone(&entered);
     let acquired = Arc::new(tokio::sync::Notify::new());
     let acquired_w = Arc::clone(&acquired);
     let waiter = tokio::spawn(async move {
+        entered_w.notify_one();
         let guard = limiter_w.acquire(&ctrl_w).await;
         acquired_w.notify_one();
         guard
     });
 
-    // While paused, acquire must not take a slot even though capacity is free.
+    // Wait for the waiter task to enter acquire() and verify it stays parked while paused.
+    entered.notified().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), acquired.notified())
+            .await
+            .is_err(),
+        "waiter must remain parked while paused"
+    );
+    assert!(!waiter.is_finished());
     assert_eq!(limiter.inflight(), 0);
     ctrl.resume();
 
@@ -147,12 +158,31 @@ async fn test_adaptive_slot_limiter_pauses_resumes_and_cancels_while_paused() {
     drop(guard);
     assert_eq!(limiter.inflight(), 0);
 
-    // Cancelling while paused wakes the waiter and returns None without leaking inflight.
+    // Cancelling while paused wakes the parked waiter and returns None without leaking inflight.
     let cancel_ctrl = Arc::new(JobControl::new());
     cancel_ctrl.pause();
     let limiter_c = limiter.clone();
     let cancel_ctrl_w = Arc::clone(&cancel_ctrl);
-    let cancel_waiter = tokio::spawn(async move { limiter_c.acquire(&cancel_ctrl_w).await });
+    let cancel_entered = Arc::new(tokio::sync::Notify::new());
+    let cancel_entered_w = Arc::clone(&cancel_entered);
+    let cancel_done = Arc::new(tokio::sync::Notify::new());
+    let cancel_done_w = Arc::clone(&cancel_done);
+    let cancel_waiter = tokio::spawn(async move {
+        cancel_entered_w.notify_one();
+        let res = limiter_c.acquire(&cancel_ctrl_w).await;
+        cancel_done_w.notify_one();
+        res
+    });
+
+    cancel_entered.notified().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), cancel_done.notified())
+            .await
+            .is_err(),
+        "cancel_waiter must remain parked while paused"
+    );
+    assert!(!cancel_waiter.is_finished());
+    assert_eq!(limiter.inflight(), 0);
     cancel_ctrl.cancel();
 
     let res = tokio::time::timeout(Duration::from_secs(2), cancel_waiter)

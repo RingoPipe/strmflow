@@ -495,10 +495,19 @@ fn test_upload_preload_budget_exact_remaining_batch_cap_smaller_than_file_cap() 
 
 #[tokio::test]
 async fn test_upload_batch_pauses_resumes_and_drop_aborts_inflight() {
+    struct NotifyOnDrop(Arc<tokio::sync::Notify>);
+    impl Drop for NotifyOnDrop {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
     let entered = Arc::new(tokio::sync::Notify::new());
     let entered_srv = Arc::clone(&entered);
     let release = Arc::new(tokio::sync::Notify::new());
     let release_srv = Arc::clone(&release);
+    let handler_dropped = Arc::new(tokio::sync::Notify::new());
+    let handler_dropped_srv = Arc::clone(&handler_dropped);
     let hits = Arc::new(AtomicUsize::new(0));
     let hits_srv = Arc::clone(&hits);
 
@@ -507,10 +516,12 @@ async fn test_upload_batch_pauses_resumes_and_drop_aborts_inflight() {
         post(move || {
             let entered = Arc::clone(&entered_srv);
             let release = Arc::clone(&release_srv);
+            let handler_dropped = Arc::clone(&handler_dropped_srv);
             let hits = Arc::clone(&hits_srv);
             async move {
                 let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
                 if n == 2 {
+                    let _on_drop = NotifyOnDrop(handler_dropped);
                     entered.notify_one();
                     release.notified().await;
                 }
@@ -607,6 +618,9 @@ async fn test_upload_batch_pauses_resumes_and_drop_aborts_inflight() {
         _ = entered.notified() => {}
     }
     drop(drop_fut);
+    tokio::time::timeout(Duration::from_secs(2), handler_dropped.notified())
+        .await
+        .expect("dropping upload_batch should disconnect the in-flight server handler");
     release.notify_waiters();
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
