@@ -108,18 +108,20 @@ describe('brandIconStore', () => {
   });
 
   it('tolerates localStorage failures during setBrandIcon and resetBrandIconStoreForTest', () => {
-    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const setItemSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError');
     });
-    const removeItemSpy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+    const removeItemSpy = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => {
       throw new Error('SecurityError');
     });
 
     try {
       expect(() => setBrandIcon('monochrome-loop')).not.toThrow();
+      expect(setItemSpy).toHaveBeenCalledWith(BRAND_ICON_STORAGE_KEY, 'monochrome-loop');
       expect(getBrandIcon()).toBe('monochrome-loop');
 
       expect(() => resetBrandIconStoreForTest()).not.toThrow();
+      expect(removeItemSpy).toHaveBeenCalledWith(BRAND_ICON_STORAGE_KEY);
       expect(getBrandIcon()).toBe(DEFAULT_BRAND_ICON);
     } finally {
       setItemSpy.mockRestore();

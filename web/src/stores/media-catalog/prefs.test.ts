@@ -68,16 +68,18 @@ describe('media-catalog prefs', () => {
   });
 
   it('tolerates localStorage exceptions during write and clear', () => {
-    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError');
     });
-    const removeItemSpy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+    const removeItemSpy = vi.spyOn(window.localStorage, 'removeItem').mockImplementation(() => {
       throw new Error('SecurityError');
     });
 
     try {
       expect(() => writeStoredPrefs(makeState())).not.toThrow();
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
       expect(() => clearStoredPrefs()).not.toThrow();
+      expect(removeItemSpy).toHaveBeenCalledTimes(1);
     } finally {
       setItemSpy.mockRestore();
       removeItemSpy.mockRestore();
