@@ -16,11 +16,12 @@ export function observeVirtualElementRect<
 
   const emit = () => {
     const rect = element.getBoundingClientRect();
-    const width = rect.width || element.clientWidth;
-    const height = rect.height || element.clientHeight;
-    if (height > 0) {
+    const width = Number.isFinite(rect.width) && rect.width > 0 ? rect.width : element.clientWidth;
+    const height =
+      Number.isFinite(rect.height) && rect.height > 0 ? rect.height : element.clientHeight;
+    if (Number.isFinite(height) && height > 0) {
       cb({
-        width: width > 0 ? width : DEFAULT_VIRTUAL_INITIAL_RECT.width,
+        width: Number.isFinite(width) && width > 0 ? width : DEFAULT_VIRTUAL_INITIAL_RECT.width,
         height,
       });
     }
@@ -48,13 +49,13 @@ export function measureVirtualElement<TScrollElement extends Element, TItemEleme
 ): number {
   const borderBoxHeight = entry?.borderBoxSize?.[0]?.blockSize;
   const measured =
-    borderBoxHeight && borderBoxHeight > 0
+    typeof borderBoxHeight === 'number' && Number.isFinite(borderBoxHeight) && borderBoxHeight > 0
       ? borderBoxHeight
       : element.getBoundingClientRect().height;
-  if (measured > 0) {
+  if (Number.isFinite(measured) && measured > 0) {
     return measured;
   }
   const indexAttr = element.getAttribute('data-index');
-  const index = indexAttr !== null ? Number(indexAttr) : 0;
-  return instance.options.estimateSize(Number.isNaN(index) ? 0 : index);
+  const index = indexAttr !== null && indexAttr.trim() !== '' ? Number(indexAttr) : 0;
+  return instance.options.estimateSize(Number.isInteger(index) && index >= 0 ? index : 0);
 }

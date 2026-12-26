@@ -64,6 +64,20 @@ describe('autoLayoutGraph', () => {
     expect(laid[1].x).toBe(40);
     expect(laid[1].y).toBe(50 + (NODE_H + 46));
   });
+
+  it('handles prototype-property node IDs and self-loops without collisions', () => {
+    const nodes = [makeNode('constructor'), makeNode('toString'), makeNode('__proto__')];
+    const edges: WorkflowEdge[] = [
+      { id: 'e1', source: 'constructor', source_port: 'out', target: 'toString' },
+      { id: 'e2', source: '__proto__', source_port: 'out', target: '__proto__' },
+    ];
+    const laid = autoLayoutGraph(nodes, edges);
+    const byId = new Map(laid.map((n) => [n.id, n]));
+
+    expect(byId.get('constructor')?.x).toBe(40);
+    expect(byId.get('toString')?.x).toBe(40 + (NODE_W + 84));
+    expect(byId.get('__proto__')?.x).toBe(40);
+  });
 });
 
 describe('getOutputPortOffset', () => {
@@ -278,5 +292,22 @@ describe('summarizeNodeConfig', () => {
       config: undefined as unknown as Record<string, unknown>,
     };
     expect(summarizeNodeConfig(noConfigNode, drives, tasks)).toBe('等待 5 秒');
+
+    expect(
+      summarizeNodeConfig(makeNode('proto1', 'condition', { rule: 'toString' }), drives, tasks)
+    ).toBe('toString');
+    expect(summarizeNodeConfig(makeNode('proto2', 'condition', { rule: 123 }), drives, tasks)).toBe(
+      '条件判断'
+    );
+    expect(
+      summarizeNodeConfig(
+        makeNode('proto3', 'drive_pull_tree', { drive_id: 'constructor' }),
+        drives,
+        tasks
+      )
+    ).toBe('网盘: constructor');
+    expect(
+      summarizeNodeConfig(makeNode('proto4', 'task_sync', { task_id: 'toString' }), drives, tasks)
+    ).toBe('toString · 树同步');
   });
 });

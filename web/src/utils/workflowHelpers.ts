@@ -5,47 +5,62 @@ export const NODE_H = 76;
 
 export function autoLayoutGraph(nodes: WorkflowNode[], edges: WorkflowEdge[]): WorkflowNode[] {
   if (nodes.length === 0) return nodes;
-  const inDeg: Record<string, number> = {};
-  const adj: Record<string, string[]> = {};
+  const inDeg = new Map<string, number>();
+  const adj = new Map<string, string[]>();
   for (const n of nodes) {
-    inDeg[n.id] = 0;
-    adj[n.id] = [];
+    inDeg.set(n.id, 0);
+    adj.set(n.id, []);
   }
   for (const e of edges) {
-    if (adj[e.source] && inDeg[e.target] !== undefined) {
-      adj[e.source].push(e.target);
-      inDeg[e.target]++;
+    const targets = adj.get(e.source);
+    const targetDeg = inDeg.get(e.target);
+    if (targets && targetDeg !== undefined) {
+      targets.push(e.target);
+      inDeg.set(e.target, targetDeg + 1);
     }
   }
-  const layer: Record<string, number> = {};
-  const q: string[] = nodes.filter((n) => inDeg[n.id] === 0).map((n) => n.id);
-  for (const id of q) layer[id] = 0;
+  const layer = new Map<string, number>();
+  const q: string[] = [];
+  for (const [id, deg] of inDeg) {
+    if (deg === 0) {
+      q.push(id);
+      layer.set(id, 0);
+    }
+  }
   let head = 0;
   while (head < q.length) {
     const u = q[head++];
-    for (const v of adj[u]) {
-      layer[v] = Math.max(layer[v] ?? 0, layer[u] + 1);
-      inDeg[v]--;
-      if (inDeg[v] <= 0) q.push(v);
+    const uLayer = layer.get(u) ?? 0;
+    for (const v of adj.get(u) ?? []) {
+      layer.set(v, Math.max(layer.get(v) ?? 0, uLayer + 1));
+      const nextDeg = (inDeg.get(v) ?? 0) - 1;
+      inDeg.set(v, nextDeg);
+      if (nextDeg === 0) q.push(v);
     }
   }
-  const buckets: Record<number, WorkflowNode[]> = {};
+  const buckets = new Map<number, WorkflowNode[]>();
   for (const n of nodes) {
-    const l = layer[n.id] ?? 0;
-    if (!buckets[l]) buckets[l] = [];
-    buckets[l].push(n);
+    const l = layer.get(n.id) ?? 0;
+    const group = buckets.get(l);
+    if (group) {
+      group.push(n);
+    } else {
+      buckets.set(l, [n]);
+    }
   }
-  const pos: Record<string, { x: number; y: number }> = {};
-  for (const [lStr, group] of Object.entries(buckets)) {
-    const l = Number(lStr);
+  const pos = new Map<string, { x: number; y: number }>();
+  for (const [l, group] of buckets) {
     group.forEach((n, idx) => {
-      pos[n.id] = {
+      pos.set(n.id, {
         x: 40 + l * (NODE_W + 84),
         y: 50 + idx * (NODE_H + 46),
-      };
+      });
     });
   }
-  return nodes.map((n) => ({ ...n, x: pos[n.id].x, y: pos[n.id].y }));
+  return nodes.map((n) => {
+    const coord = pos.get(n.id) ?? { x: 40, y: 50 };
+    return { ...n, x: coord.x, y: coord.y };
+  });
 }
 
 export function getOutputPortOffset(kind: string, port: string): { dx: number; dy: number } {
@@ -54,6 +69,10 @@ export function getOutputPortOffset(kind: string, port: string): { dx: number; d
     if (port === 'false') return { dx: NODE_W, dy: NODE_H * 0.72 };
   }
   return { dx: NODE_W, dy: NODE_H * 0.5 };
+}
+
+function lookupOwnLabel(map: Record<string, string>, key: string): string {
+  return Object.prototype.hasOwnProperty.call(map, key) && map[key] ? map[key] : key;
 }
 
 export function summarizeNodeConfig(
@@ -81,22 +100,25 @@ export function summarizeNodeConfig(
         always_true: '恒为 True',
         always_false: '恒为 False',
       };
-      return ruleMap[c.rule] || c.rule || '条件判断';
+      const rule = typeof c.rule === 'string' ? c.rule : '';
+      return Object.prototype.hasOwnProperty.call(ruleMap, rule)
+        ? ruleMap[rule]
+        : rule || '条件判断';
     }
     case 'delay':
       return `等待 ${c.seconds ?? 5} 秒`;
     case 'merge':
       return '等待上游并行分支汇合';
     case 'drive_pull_tree':
-      return c.drive_id ? `网盘: ${driveNameById[c.drive_id] || c.drive_id}` : '请选择网盘';
+      return c.drive_id ? `网盘: ${lookupOwnLabel(driveNameById, c.drive_id)}` : '请选择网盘';
     case 'drive_incremental':
-      return `${c.drive_id ? driveNameById[c.drive_id] || c.drive_id : '未选网盘'}${c.dry_run ? ' [演练]' : ''}`;
+      return `${c.drive_id ? lookupOwnLabel(driveNameById, c.drive_id) : '未选网盘'}${c.dry_run ? ' [演练]' : ''}`;
     case 'drive_dedupe':
-      return `${c.drive_id ? driveNameById[c.drive_id] || c.drive_id : '未选网盘'} · ${c.dry_run ? '预览' : '执行'}`;
+      return `${c.drive_id ? lookupOwnLabel(driveNameById, c.drive_id) : '未选网盘'} · ${c.dry_run ? '预览' : '执行'}`;
     case 'task_sync': {
       const mLabel =
         c.mode === 'full_local' ? '扫本地' : c.mode === 'incremental_api' ? '增量' : '树同步';
-      return `${c.task_id ? taskNameById[c.task_id] || c.task_id : '未选任务'} · ${mLabel}${c.dry_run ? ' [演练]' : ''}`;
+      return `${c.task_id ? lookupOwnLabel(taskNameById, c.task_id) : '未选任务'} · ${mLabel}${c.dry_run ? ' [演练]' : ''}`;
     }
     case 'rclone_refresh':
       return c.path ? `目录: ${c.path}` : '全盘缓存刷新';

@@ -82,7 +82,7 @@ export interface MoviePilotTestResult {
   message: string;
 }
 
-export interface ParsedMediaSpecs {
+interface ParsedMediaSpecs {
   resolution: string;
   source: string;
   video_codec: string;

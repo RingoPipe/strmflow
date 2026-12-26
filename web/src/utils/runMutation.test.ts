@@ -49,4 +49,32 @@ describe('runMutation', () => {
 
     expect(notify).not.toHaveBeenCalled();
   });
+
+  it('catches synchronous throws and absorbs notify sink errors without unhandled rejections', async () => {
+    const throwingNotify = vi.fn().mockImplementation(() => {
+      throw new Error('toast container unmounted');
+    });
+
+    const syncResult = await runMutation(() => {
+      throw new Error('sync boom');
+    }, throwingNotify);
+
+    expect(syncResult).toBeUndefined();
+    expect(throwingNotify).toHaveBeenCalledWith('error', 'sync boom');
+  });
+
+  it('handles concurrent mutations independently', async () => {
+    const notify = vi.fn();
+    const [okRes, errRes] = await Promise.all([
+      runMutation(async () => 42, notify),
+      runMutation(async () => {
+        throw new Error('second failed');
+      }, notify),
+    ]);
+
+    expect(okRes).toBe(42);
+    expect(errRes).toBeUndefined();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith('error', 'second failed');
+  });
 });

@@ -9,16 +9,10 @@ export type {
   MoviePilotTestResult,
   MpTemplateParseResult,
   OutboundWebhookConfig,
-  ParsedMediaSpecs,
   RcloneTarget,
   WebhookFormat,
 } from './config/integrations';
-export type {
-  TelegramInlineButtonStyle,
-  TelegramInlineButtonTemplate,
-  TelegramSavedTemplate,
-  TelegramTopicRouting,
-} from './config/notifications';
+export type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from './config/notifications';
 export type {
   CloudLinkType,
   CloudStatusRule,
@@ -34,7 +28,6 @@ export type {
   OAuthAppDraft,
   UpdateApplyResult,
   UpdateCapability,
-  UpdateCheckInfo,
   UpdateConfig,
   UpdateStatusSnapshot,
 } from './config/system';

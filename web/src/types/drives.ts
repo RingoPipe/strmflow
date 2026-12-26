@@ -97,7 +97,8 @@ export function parseOpenListConfig(raw?: string | null): OpenListSourceConfig {
     return {
       host: typeof parsed.host === 'string' ? parsed.host : defaults.host,
       token: typeof parsed.token === 'string' ? parsed.token : defaults.token,
-      root_path: typeof parsed.root_path === 'string' && parsed.root_path ? parsed.root_path : '/',
+      root_path:
+        typeof parsed.root_path === 'string' && parsed.root_path.trim() ? parsed.root_path : '/',
       password: typeof parsed.password === 'string' ? parsed.password : defaults.password,
       qps_limit:
         typeof parsed.qps_limit === 'number' && Number.isFinite(parsed.qps_limit)

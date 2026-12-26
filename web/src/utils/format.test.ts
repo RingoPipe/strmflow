@@ -41,6 +41,13 @@ describe('formatNodeScale', () => {
     expect(formatNodeScale(12500)).toBe('1.3 万');
     expect(formatNodeScale(999)).toBe('999');
   });
+
+  it('clamps non-finite and non-positive node counts to 0', () => {
+    expect(formatNodeScale(0)).toBe('0');
+    expect(formatNodeScale(-42)).toBe('0');
+    expect(formatNodeScale(Number.NaN)).toBe('0');
+    expect(formatNodeScale(Number.POSITIVE_INFINITY)).toBe('0');
+  });
 });
 
 describe('time and duration formatters', () => {
@@ -111,6 +118,46 @@ describe('time and duration formatters', () => {
         { state: 'running', started_at: new Date(now - 12_000).toISOString() },
         now,
         fetchedAt
+      )
+    ).toBe(12);
+  });
+
+  it('guards non-finite and invalid values across time, duration, and job elapsed formatters', () => {
+    expect(formatEpoch(Number.NaN)).toBe('-');
+    expect(formatEpoch(Number.POSITIVE_INFINITY)).toBe('-');
+    expect(formatUnixTime(Number.NaN)).toBe('-');
+    expect(formatUnixTime(Number.POSITIVE_INFINITY)).toBe('-');
+
+    expect(formatDuration(-50)).toBe('0 ms');
+    expect(formatDuration(Number.NaN)).toBe('0 ms');
+    expect(formatDuration(Number.POSITIVE_INFINITY)).toBe('0 ms');
+
+    expect(formatElapsed(Number.NaN)).toBe('00:00');
+    expect(formatElapsed(Number.POSITIVE_INFINITY)).toBe('00:00');
+
+    const recentIso = new Date(Date.now() - 10_000).toISOString();
+    expect(formatShortTime(recentIso, Number.NaN)).toBe('刚刚');
+    expect(formatCompactTime(recentIso, Number.NaN).rel).toBe('刚刚');
+
+    expect(
+      computeJobElapsedSec(
+        { state: 'running', elapsed_seconds: Number.NaN, started_at: 'invalid-date' },
+        15_000,
+        10_000
+      )
+    ).toBe(0);
+    expect(
+      computeJobElapsedSec(
+        { state: 'running', elapsed_seconds: -5, started_at: '2026-01-01T00:00:00Z' },
+        Number.NaN,
+        10_000
+      )
+    ).toBe(0);
+    expect(
+      computeJobElapsedSec(
+        { state: 'running', elapsed_seconds: 12, started_at: '2026-01-01T00:00:00Z' },
+        15_000,
+        Number.NaN
       )
     ).toBe(12);
   });

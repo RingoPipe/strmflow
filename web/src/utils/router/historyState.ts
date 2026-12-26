@@ -80,6 +80,7 @@ export function readHistoryTab(state: unknown): ModuleTabKey | null {
 }
 
 export function stampInitialHistoryState(tab: ModuleTabKey): void {
+  if (typeof window === 'undefined') return;
   const existingIdx = readHistoryIdx(window.history.state);
   if (existingIdx !== null) {
     committedHistoryIdx = existingIdx;
@@ -87,9 +88,10 @@ export function stampInitialHistoryState(tab: ModuleTabKey): void {
   }
   committedHistoryIdx = 0;
   try {
+    const rawState = window.history.state;
     const baseState =
-      typeof window.history.state === 'object' && window.history.state !== null
-        ? (window.history.state as Record<string, unknown>)
+      typeof rawState === 'object' && rawState !== null && !Array.isArray(rawState)
+        ? (rawState as Record<string, unknown>)
         : {};
     window.history.replaceState({ ...baseState, tab, historyIdx: 0 }, '');
   } catch {

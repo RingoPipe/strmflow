@@ -34,6 +34,9 @@ export function formatBytes(bytes: number, options?: FormatBytesOptions): string
 }
 
 export function formatNodeScale(nodes: number): string {
+  if (!Number.isFinite(nodes) || nodes <= 0) {
+    return '0';
+  }
   if (nodes >= 10_000) {
     return `${(nodes / 10_000).toFixed(1)} 万`;
   }
@@ -41,14 +44,14 @@ export function formatNodeScale(nodes: number): string {
 }
 
 export function formatEpoch(ts: number): string {
-  if (!ts || ts <= 0) return '-';
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return '-';
   const d = new Date(ts * 1000);
   if (Number.isNaN(d.getTime())) return '-';
   return d.toISOString().slice(0, 10);
 }
 
 export function formatUnixTime(ts: number): string {
-  if (!ts || ts <= 0) return '-';
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return '-';
   const d = new Date(ts * 1000);
   if (Number.isNaN(d.getTime())) return '-';
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -59,7 +62,8 @@ export function formatShortTime(ts: string, nowMs: number = Date.now()): string 
   try {
     const d = new Date(ts);
     if (Number.isNaN(d.getTime())) return ts;
-    const diffSec = Math.max(0, Math.floor((nowMs - d.getTime()) / 1000));
+    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const diffSec = Math.max(0, Math.floor((safeNow - d.getTime()) / 1000));
     if (diffSec < 60) return '刚刚';
     if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
     if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
@@ -82,7 +86,8 @@ export function formatCompactTime(
     const main = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
       d.getMinutes()
     )}:${pad(d.getSeconds())}`;
-    const diff = Math.max(0, Math.floor((nowMs - d.getTime()) / 1000));
+    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const diff = Math.max(0, Math.floor((safeNow - d.getTime()) / 1000));
     const rel =
       diff < 60
         ? '刚刚'
@@ -98,12 +103,13 @@ export function formatCompactTime(
 }
 
 export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0 ms';
   if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
   return `${ms} ms`;
 }
 
 export function formatElapsed(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
+  const s = Number.isFinite(sec) ? Math.max(0, Math.floor(sec)) : 0;
   const mins = Math.floor(s / 60);
   const rem = s % 60;
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
@@ -114,9 +120,16 @@ export function computeJobElapsedSec(
   nowMs: number,
   fetchedAtMs: number
 ): number {
-  const delta = job.state === 'paused' ? 0 : Math.max(0, Math.floor((nowMs - fetchedAtMs) / 1000));
-  if (typeof job.elapsed_seconds === 'number') {
-    return job.elapsed_seconds + delta;
+  const delta =
+    job.state === 'paused' || !Number.isFinite(nowMs) || !Number.isFinite(fetchedAtMs)
+      ? 0
+      : Math.max(0, Math.floor((nowMs - fetchedAtMs) / 1000));
+  if (typeof job.elapsed_seconds === 'number' && Number.isFinite(job.elapsed_seconds)) {
+    return Math.max(0, job.elapsed_seconds) + delta;
   }
-  return Math.max(0, Math.floor((nowMs - new Date(job.started_at).getTime()) / 1000));
+  const startedMs = new Date(job.started_at).getTime();
+  if (!Number.isFinite(nowMs) || !Number.isFinite(startedMs)) {
+    return 0;
+  }
+  return Math.max(0, Math.floor((nowMs - startedMs) / 1000));
 }

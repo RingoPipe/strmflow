@@ -12,7 +12,7 @@ export function createEmptyTask(
   const firstPath = presetMappings[0]?.cloud_path || '/';
   const isOpenList = Boolean(selectedDrive && isOpenListDrive(selectedDrive));
   const openListHost = isOpenList
-    ? parseOpenListConfig(selectedDrive?.provider_config_json).host
+    ? parseOpenListConfig(selectedDrive?.provider_config_json).host.trim()
     : '';
   return {
     id: '',

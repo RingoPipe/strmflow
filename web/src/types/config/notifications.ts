@@ -1,10 +1,10 @@
-export interface TelegramTopicRouting {
+interface TelegramTopicRouting {
   chat_id?: string;
   message_thread_id?: number | null;
   disable_notification?: boolean | null;
 }
 
-export type TelegramInlineButtonStyle = '' | 'primary' | 'success' | 'danger';
+type TelegramInlineButtonStyle = '' | 'primary' | 'success' | 'danger';
 
 export interface TelegramInlineButtonTemplate {
   text: string;

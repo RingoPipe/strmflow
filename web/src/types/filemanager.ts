@@ -3,8 +3,6 @@ export type {
   FmMoveInspectReq,
   FmMoveInspectResp,
   FmMoveMigrationOpts,
-  FmMoveMigrationSummary,
-  FmMoveTaskMatch,
   FmOpResult,
   FmPreviewResp,
   LocalMoveConflictPolicy,

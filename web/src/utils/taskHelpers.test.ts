@@ -120,6 +120,15 @@ describe('createEmptyTask', () => {
     const taskFallbackDef = createEmptyTask(cfg, 'drv-ol-2', [], openListNoHost);
     expect(taskFallbackDef.cloud_base_url).toBe('http://fallback-host:5244');
 
+    const openListWhitespaceHost = makeDrive({
+      drive_id: 'drv-ol-ws',
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify({ host: '   ' }),
+    });
+    expect(createEmptyTask(cfg, 'drv-ol-ws', [], openListWhitespaceHost).cloud_base_url).toBe(
+      'http://fallback-host:5244'
+    );
+
     const cfgNoDefaultUrl = makeConfig({
       strm_defaults: {
         ...baseDefaults,
@@ -348,6 +357,18 @@ describe('previewStrmLine', () => {
     expect(previewStrmLine(alistSlashless)).toBe(
       'https://alist.example.com/raw/files/Movies/Show/Season%201/S01E01.mkv'
     );
+
+    const whitespaceBase = makeTask({
+      strm_mode: 'cloud',
+      cloud_link_type: 'alist',
+      cloud_base_url: '   ',
+      cloud_url_suffix: '',
+      folder_mappings: [],
+      cloud_monitor_path: '/Movies',
+    });
+    expect(previewStrmLine(whitespaceBase)).toBe(
+      'http://127.0.0.1:19798/d/Movies/Show/Season%201/S01E01.mkv'
+    );
   });
 });
 
@@ -424,5 +445,8 @@ describe('encodeUrlPathPreservingSlashes', () => {
       'Shows/Season%201/Ep%20%5B01%5D.mkv'
     );
     expect(encodeUrlPathPreservingSlashes('/Movies//Dune #1.mkv')).toBe('/Movies/Dune%20%231.mkv');
+    expect(encodeUrlPathPreservingSlashes('/番剧/第01集\t?.mkv')).toBe(
+      '/%E7%95%AA%E5%89%A7/%E7%AC%AC01%E9%9B%86%09%3F.mkv'
+    );
   });
 });

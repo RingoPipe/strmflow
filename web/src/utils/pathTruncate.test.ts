@@ -171,5 +171,17 @@ describe('pathTruncate', () => {
     const cjkTight = truncatePathMiddle('葬送的芙莉莲第一季全集高清收藏版', 5);
     expect(cjkTight).toBe('葬…版');
     expect(measureVisualWidth(cjkTight)).toBeLessThanOrEqual(5);
+
+    // Non-finite maxUnits and nullish inputs never crash or produce lone ellipsis
+    expect(truncatePathMiddle('/Media/LongPath/Movie.mkv', Number.NaN)).toBe(
+      '/Media/LongPath/Movie.mkv'
+    );
+    expect(truncatePathMiddle('/Media/LongPath/Movie.mkv', Number.POSITIVE_INFINITY)).toBe(
+      '/Media/LongPath/Movie.mkv'
+    );
+    expect(truncatePathMiddle('/Media/LongPath/Movie.mkv', Number.NEGATIVE_INFINITY)).toBe(
+      '/Media/LongPath/Movie.mkv'
+    );
+    expect(measureVisualWidth(undefined as unknown as string)).toBe(0);
   });
 });
