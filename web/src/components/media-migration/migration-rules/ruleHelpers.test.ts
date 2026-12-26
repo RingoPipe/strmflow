@@ -4,10 +4,12 @@ import {
   clampQuietDays,
   emptyDraft,
   formatCompletionScopeLabel,
+  formatConnectorClusterPolicyLabel,
   formatGranularityLabel,
   formatSharedMetaModeLabel,
   formatVersionPolicyLabel,
   parseCompletionScope,
+  parseConnectorClusterPolicy,
   parseExecutionMode,
   parseGranularity,
   parsePreferredGroups,
@@ -98,6 +100,12 @@ describe('ruleHelpers', () => {
     expect(formatSharedMetaModeLabel('skip')).toBe('不同步（Emby 自刷）');
     expect(formatSharedMetaModeLabel('copy')).toBe('复制两边保留');
     expect(formatSharedMetaModeLabel(undefined)).toBe('复制两边保留');
+
+    expect(formatConnectorClusterPolicyLabel('fallback_approval')).toBe('降级人工审批');
+    expect(formatConnectorClusterPolicyLabel('auto_merge')).toBe('自动规范合并');
+    expect(formatConnectorClusterPolicyLabel('migrate_as_is')).toBe('原样直接迁移');
+    expect(formatConnectorClusterPolicyLabel('strict')).toBe('严格跳过');
+    expect(formatConnectorClusterPolicyLabel(undefined)).toBe('降级人工审批');
   });
 
   it('safely parses malformed enum strings, clamps quiet_days, and validates rule drafts', () => {
@@ -117,6 +125,11 @@ describe('ruleHelpers', () => {
 
     expect(parseSharedMetaMode('skip')).toBe('skip');
     expect(parseSharedMetaMode('invalid')).toBe('copy');
+
+    expect(parseConnectorClusterPolicy('auto_merge')).toBe('auto_merge');
+    expect(parseConnectorClusterPolicy('migrate_as_is')).toBe('migrate_as_is');
+    expect(parseConnectorClusterPolicy('strict')).toBe('strict');
+    expect(parseConnectorClusterPolicy('invalid')).toBe('fallback_approval');
 
     expect(clampQuietDays(-10)).toBe(0);
     expect(clampQuietDays('abc')).toBe(0);

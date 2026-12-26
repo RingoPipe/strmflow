@@ -1,5 +1,21 @@
-import { ArrowRightLeft, CheckSquare, Loader2, Square, X } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowRightLeft, CheckSquare, GitMerge, Loader2, Square, X } from 'lucide-react';
+import type { PendingMediaMigrationItem } from '../../../types/mediaCatalog';
 import type { PendingApprovalBatch } from '../../../types/tasks';
+
+const KEEP_AS_IS_VALUE = '__keep_as_is__';
+const CUSTOM_GROUP_VALUE = '__custom__';
+
+function isClusterItem(item: PendingMediaMigrationItem): boolean {
+  return Boolean(item.has_connector_cluster) || (item.merge_source_groups?.length ?? 0) >= 2;
+}
+
+function getDefaultMergeChoice(item: PendingMediaMigrationItem): string {
+  const target = item.merge_target_group?.trim();
+  if (target) return target;
+  const firstGroup = item.merge_source_groups?.[0]?.trim();
+  return firstGroup || KEEP_AS_IS_VALUE;
+}
 
 interface MediaMigrationBatchCardProps {
   batch: PendingApprovalBatch;
@@ -9,7 +25,11 @@ interface MediaMigrationBatchCardProps {
   batchLocked: boolean;
   onToggleItem: (batchId: string, itemKey: string) => void;
   onSetBatchAll: (batchId: string, keys: string[], checked: boolean) => void;
-  onApproveSelected: (batch: PendingApprovalBatch, selectedKeys: string[]) => void;
+  onApproveSelected: (
+    batch: PendingApprovalBatch,
+    selectedKeys: string[],
+    mergeTargetOverrides?: Record<string, string>
+  ) => void;
   onReject: (batch: PendingApprovalBatch) => void;
 }
 
@@ -24,12 +44,41 @@ export function MediaMigrationBatchCard({
   onApproveSelected,
   onReject,
 }: MediaMigrationBatchCardProps) {
+  const [mergeChoices, setMergeChoices] = useState<Record<string, string>>({});
+  const [customTargets, setCustomTargets] = useState<Record<string, string>>({});
+
   const items = batch.media_migration_items ?? [];
   const allKeys = items.map((it) => it.item_key);
   const selectedKeys = items
     .filter((it) => selectedMap[it.item_key] !== false)
     .map((it) => it.item_key);
   const allSelected = allKeys.length > 0 && selectedKeys.length === allKeys.length;
+
+  const hasInvalidCustomTarget = items.some((it) => {
+    if (!selectedKeys.includes(it.item_key) || !isClusterItem(it)) return false;
+    const choice = mergeChoices[it.item_key] ?? getDefaultMergeChoice(it);
+    return choice === CUSTOM_GROUP_VALUE && !(customTargets[it.item_key] ?? '').trim();
+  });
+
+  const handleApproveClick = () => {
+    const overrides: Record<string, string> = {};
+    for (const it of items) {
+      if (!selectedKeys.includes(it.item_key) || !isClusterItem(it)) continue;
+      const choice = mergeChoices[it.item_key] ?? getDefaultMergeChoice(it);
+      if (choice === KEEP_AS_IS_VALUE) {
+        overrides[it.item_key] = '';
+      } else if (choice === CUSTOM_GROUP_VALUE) {
+        overrides[it.item_key] = (customTargets[it.item_key] ?? '').trim();
+      } else {
+        overrides[it.item_key] = choice;
+      }
+    }
+    if (Object.keys(overrides).length > 0) {
+      onApproveSelected(batch, selectedKeys, overrides);
+    } else {
+      onApproveSelected(batch, selectedKeys);
+    }
+  };
 
   return (
     <div className="rounded-xl border border-border-success surface-card p-3.5 space-y-2.5">
@@ -65,24 +114,65 @@ export function MediaMigrationBatchCard({
       </div>
 
       {items.length > 0 && (
-        <ul className="max-h-48 overflow-y-auto divide-y divide-border-subtle rounded-lg border border-border-subtle bg-surface-subtle/40 text-xs">
+        <ul className="max-h-60 overflow-y-auto divide-y divide-border-subtle rounded-lg border border-border-subtle bg-surface-subtle/40 text-xs">
           {items.map((it) => {
             const checked = selectedMap[it.item_key] !== false;
+            const cluster = isClusterItem(it);
+            const sourceGroups = it.merge_source_groups ?? [];
+            const choice = mergeChoices[it.item_key] ?? getDefaultMergeChoice(it);
+            const customVal = customTargets[it.item_key] ?? '';
             return (
-              <li
-                key={it.item_key}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5"
-              >
-                <label className="flex items-center gap-2 min-w-0 cursor-pointer flex-1">
-                  <input
-                    type="checkbox"
-                    disabled={batchLocked}
-                    checked={checked}
-                    onChange={() => onToggleItem(batch.id, it.item_key)}
-                  />
-                  <span className="truncate font-medium text-ink-primary">{it.title}</span>
-                </label>
-                <span className="shrink-0 text-[11px] text-ink-muted">{it.summary}</span>
+              <li key={it.item_key} className="px-2.5 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 min-w-0 cursor-pointer flex-1">
+                    <input
+                      type="checkbox"
+                      disabled={batchLocked}
+                      checked={checked}
+                      onChange={() => onToggleItem(batch.id, it.item_key)}
+                    />
+                    <span className="truncate font-medium text-ink-primary">{it.title}</span>
+                  </label>
+                  <span className="shrink-0 text-[11px] text-ink-muted">{it.summary}</span>
+                </div>
+                {cluster && (
+                  <div className="pl-5 flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1 rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning">
+                      <GitMerge className="w-3 h-3" aria-hidden="true" />
+                      同源版本连接词冲突
+                    </span>
+                    <select
+                      aria-label={`选择 ${it.title} 合并目标制作组`}
+                      disabled={batchLocked || !checked}
+                      value={choice}
+                      onChange={(e) =>
+                        setMergeChoices((prev) => ({ ...prev, [it.item_key]: e.target.value }))
+                      }
+                      className="rounded-md border border-control-border bg-surface-card px-2 py-0.5 text-[11px] text-ink-primary disabled:opacity-50"
+                    >
+                      {sourceGroups.map((g) => (
+                        <option key={g} value={g}>
+                          统一为 {g}
+                        </option>
+                      ))}
+                      <option value={KEEP_AS_IS_VALUE}>不改名原样迁移</option>
+                      <option value={CUSTOM_GROUP_VALUE}>自定义制作组名...</option>
+                    </select>
+                    {choice === CUSTOM_GROUP_VALUE && (
+                      <input
+                        type="text"
+                        aria-label={`自定义 ${it.title} 制作组名`}
+                        disabled={batchLocked || !checked}
+                        value={customVal}
+                        onChange={(e) =>
+                          setCustomTargets((prev) => ({ ...prev, [it.item_key]: e.target.value }))
+                        }
+                        placeholder="输入目标制作组名"
+                        className="w-36 rounded-md border border-control-border bg-surface-card px-2 py-0.5 text-[11px] text-ink-primary disabled:opacity-50"
+                      />
+                    )}
+                  </div>
+                )}
               </li>
             );
           })}
@@ -101,8 +191,8 @@ export function MediaMigrationBatchCard({
         </button>
         <button
           type="button"
-          disabled={batchLocked || selectedKeys.length === 0}
-          onClick={() => onApproveSelected(batch, selectedKeys)}
+          disabled={batchLocked || selectedKeys.length === 0 || hasInvalidCustomTarget}
+          onClick={handleApproveClick}
           className="sf-btn-primary inline-flex items-center gap-1 rounded-lg border px-3 py-1 text-xs font-semibold disabled:opacity-50"
         >
           {isBusy || batchRunning ? (

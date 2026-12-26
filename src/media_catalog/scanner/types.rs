@@ -35,6 +35,7 @@ pub(in crate::media_catalog) struct ScannedMediaEntry {
     pub tmdb_id: Option<i64>,
     pub nfo_status: String,
     pub nfo_plot: String,
+    pub nfo_genres: Vec<String>,
     pub is_movie: bool,
     pub total_video_files: usize,
     pub latest_modified_at: i64,

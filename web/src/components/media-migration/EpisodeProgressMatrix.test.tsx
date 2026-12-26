@@ -574,4 +574,45 @@ describe('EpisodeProgressMatrix', () => {
     resolveMerge();
     await Promise.resolve();
   });
+
+  it('renders honest local-only summary and hides official complete icon when groupingMode is local', () => {
+    const season: SeasonCatalogDetail = {
+      season_number: 1,
+      season_name: 'Season 1',
+      folder_id: 'sf1',
+      folder_name: 'Season 1',
+      expected_episodes: 12,
+      aired_episodes: 12,
+      season_ended: false,
+      latest_air_date: '',
+      versions: [
+        {
+          version_key: 'LINETV@ADWeb · 1080p',
+          release_group: 'LINETV@ADWeb',
+          quality: '1080p',
+          language: '',
+          present_count: 12,
+          expected_count: 12,
+          aired_count: 12,
+          complete: true,
+          latest_modified_at: 1700000000,
+          cells: [
+            {
+              episode: 1,
+              state: 'present',
+              file_name: 'E01.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+          ],
+        },
+      ],
+    };
+
+    render(<EpisodeProgressMatrix season={season} groupingMode="local" />);
+    expect(screen.getByText(/本地已入库 12 集（未接入官方基准）/)).toBeInTheDocument();
+    expect(screen.queryByText(/12\/12 集已播/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('已齐集')).not.toBeInTheDocument();
+  });
 });

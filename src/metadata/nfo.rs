@@ -15,6 +15,7 @@ pub struct ParsedNfoMetadata {
     pub status: String,
     pub plot: String,
     pub season_number: Option<u32>,
+    pub genres: Vec<String>,
 }
 
 fn re_uniqueid_tmdb() -> &'static Regex {
@@ -75,6 +76,11 @@ fn re_season_number_tag() -> &'static Regex {
     })
 }
 
+fn re_genre_tag() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?is)<genre>(.*?)</genre>").expect("valid genre tag regex"))
+}
+
 fn extract_tag_value(xml: &str, re: &Regex) -> String {
     let Some(cap) = re.captures(xml) else {
         return String::new();
@@ -129,6 +135,17 @@ pub fn parse_nfo_str(xml: &str) -> ParsedNfoMetadata {
     let season_number = extract_tag_value(xml, re_season_number_tag())
         .parse::<u32>()
         .ok();
+    let mut genres = Vec::new();
+    for cap in re_genre_tag().captures_iter(xml) {
+        let g = unescape_xml_entities(cap[1].trim());
+        if !g.is_empty()
+            && !genres
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&g))
+        {
+            genres.push(g);
+        }
+    }
 
     ParsedNfoMetadata {
         tmdb_id,
@@ -138,6 +155,7 @@ pub fn parse_nfo_str(xml: &str) -> ParsedNfoMetadata {
         status,
         plot,
         season_number,
+        genres,
     }
 }
 

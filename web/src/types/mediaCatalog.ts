@@ -141,6 +141,8 @@ export type MediaMigrationCompletionScope = 'season_ended' | 'series_ended';
 export type MediaMigrationVersionPolicy =
   'all_versions' | 'preferred_groups' | 'any_version_quiet_days';
 export type MediaMigrationExecutionMode = 'approval' | 'auto';
+export type MediaMigrationConnectorClusterPolicy =
+  'fallback_approval' | 'auto_merge' | 'migrate_as_is' | 'strict';
 
 interface MediaCatalogMigrateItemReq {
   folder_id: string;
@@ -206,6 +208,7 @@ export interface MediaMigrationRule {
   refresh_emby: boolean;
   refresh_rclone: boolean;
   execution_mode: MediaMigrationExecutionMode;
+  connector_cluster_policy?: MediaMigrationConnectorClusterPolicy;
   cron_expr: string;
   last_run_at?: string | null;
   last_summary: string;
@@ -221,6 +224,10 @@ interface RuleMatchCandidate {
   season_folder_name: string;
   version_key?: string;
   file_ids?: string[];
+  merge_target_group?: string;
+  merge_source_groups?: string[];
+  has_connector_cluster?: boolean;
+  requires_approval?: boolean;
   summary: string;
 }
 
@@ -252,6 +259,7 @@ export interface PendingMediaMigrationItem {
   file_ids?: string[];
   merge_target_group?: string;
   merge_source_groups?: string[];
+  has_connector_cluster?: boolean;
   summary: string;
   conflict_policy: string;
   shared_meta_mode?: SharedMetaSyncMode;

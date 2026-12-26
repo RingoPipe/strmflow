@@ -5,7 +5,9 @@ mod tmdb;
 mod types;
 
 pub use bangumi::{
-    fetch_bangumi_cover_bytes, fetch_subject_and_episodes_cached, search_anime_cached,
+    build_bangumi_search_cache_key, fetch_bangumi_cover_bytes, fetch_subject_and_episodes_cached,
+    fetch_subject_sequel_id_cached, resolve_bangumi_season_subjects_cached, search_anime_cached,
+    search_anime_with_hints_cached,
 };
 pub use tmdb::{
     fetch_episode_group_detail_cached, fetch_movie_details_cached, fetch_tv_details_cached,

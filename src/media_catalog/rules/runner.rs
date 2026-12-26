@@ -41,8 +41,9 @@ async fn enqueue_approval_batch(
             season_folder_name: c.season_folder_name.clone(),
             version_key: c.version_key.clone(),
             file_ids: c.file_ids.clone(),
-            merge_target_group: String::new(),
-            merge_source_groups: Vec::new(),
+            merge_target_group: c.merge_target_group.clone(),
+            merge_source_groups: c.merge_source_groups.clone(),
+            has_connector_cluster: c.has_connector_cluster,
             summary: c.summary.clone(),
             conflict_policy: rule.conflict_policy.clone(),
             shared_meta_mode: rule.shared_meta_mode,
@@ -96,8 +97,8 @@ async fn execute_auto_rule_migration(
                 season_folder_name: c.season_folder_name.clone(),
                 version_key: c.version_key.clone(),
                 file_ids: c.file_ids.clone(),
-                merge_target_group: String::new(),
-                merge_source_groups: Vec::new(),
+                merge_target_group: c.merge_target_group.clone(),
+                merge_source_groups: c.merge_source_groups.clone(),
             })
             .collect(),
     };
@@ -186,7 +187,24 @@ pub async fn run_media_migration_rule(
             enqueue_approval_batch(coord, &mut rule, &candidates, &mut report).await?;
         }
         MediaMigrationExecutionMode::Auto => {
-            execute_auto_rule_migration(coord, &mut rule, &candidates, &mut report).await?;
+            let (approval_items, auto_items): (Vec<_>, Vec<_>) =
+                candidates.into_iter().partition(|c| c.requires_approval);
+            let mut summary_parts: Vec<String> = Vec::new();
+            if !auto_items.is_empty() {
+                execute_auto_rule_migration(coord, &mut rule, &auto_items, &mut report).await?;
+                summary_parts.push(rule.last_summary.clone());
+            }
+            if !approval_items.is_empty() {
+                enqueue_approval_batch(coord, &mut rule, &approval_items, &mut report).await?;
+                summary_parts.push(format!(
+                    "{} 项命中同源连接词拆分已转入待办审批",
+                    approval_items.len()
+                ));
+            }
+            if summary_parts.len() > 1 {
+                rule.last_summary = summary_parts.join("；");
+                let _ = coord.db.upsert_media_migration_rule(&rule).await;
+            }
         }
     }
     Ok(report)

@@ -10,6 +10,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 
 pub(super) async fn list_approvals(
     State(st): State<ApiState>,
@@ -27,6 +28,8 @@ pub(super) async fn list_approvals(
 pub(super) struct ApproveBatchReq {
     #[serde(default)]
     selected_keys: Option<Vec<String>>,
+    #[serde(default)]
+    merge_target_overrides: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -40,7 +43,10 @@ pub(super) async fn approve_batch(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<ApproveBatchReq>>,
 ) -> ApiResult<SyncExecutionStats> {
-    let selected_keys = body.and_then(|Json(req)| req.selected_keys);
+    let (selected_keys, merge_target_overrides) = match body {
+        Some(Json(req)) => (req.selected_keys, req.merge_target_overrides),
+        None => (None, None),
+    };
     let is_media_migration = st
         .coord
         .db
@@ -50,9 +56,14 @@ pub(super) async fn approve_batch(
         .flatten()
         .is_some_and(|b| b.kind == ApprovalBatchKind::MediaMigration);
     let rep = if is_media_migration {
-        crate::media_catalog::approve_media_migration_batch(&st.coord, &id, selected_keys)
-            .await
-            .map_err(bad_request_err)?
+        crate::media_catalog::approve_media_migration_batch(
+            &st.coord,
+            &id,
+            selected_keys,
+            merge_target_overrides,
+        )
+        .await
+        .map_err(bad_request_err)?
     } else {
         st.coord
             .approve_pending_batch_with_selection(&id, selected_keys)
@@ -67,7 +78,10 @@ pub(super) async fn start_approve_batch(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<ApproveBatchReq>>,
 ) -> ApiResult<TaskRunStartResponse> {
-    let selected_keys = body.and_then(|Json(req)| req.selected_keys);
+    let (selected_keys, merge_target_overrides) = match body {
+        Some(Json(req)) => (req.selected_keys, req.merge_target_overrides),
+        None => (None, None),
+    };
     let is_media_migration = st
         .coord
         .db
@@ -77,8 +91,13 @@ pub(super) async fn start_approve_batch(
         .flatten()
         .is_some_and(|b| b.kind == ApprovalBatchKind::MediaMigration);
     let res = if is_media_migration {
-        crate::media_catalog::spawn_approve_media_migration_batch(&st.coord, &id, selected_keys)
-            .await
+        crate::media_catalog::spawn_approve_media_migration_batch(
+            &st.coord,
+            &id,
+            selected_keys,
+            merge_target_overrides,
+        )
+        .await
     } else {
         st.coord
             .spawn_approve_pending_batch_with_selection(&id, selected_keys)

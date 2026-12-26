@@ -188,6 +188,7 @@ pub(in crate::media_catalog) fn build_scanned_media_entry(
     let tmdb_id = nfo.as_ref().and_then(|n| n.tmdb_id).or(folder_tmdb);
     let nfo_status = nfo.as_ref().map(|n| n.status.clone()).unwrap_or_default();
     let nfo_plot = nfo.as_ref().map(|n| n.plot.clone()).unwrap_or_default();
+    let nfo_genres = nfo.as_ref().map(|n| n.genres.clone()).unwrap_or_default();
     let cloud_path = format!(
         "{}/{}",
         ctx.root_cloud_path.trim_end_matches('/'),
@@ -219,6 +220,7 @@ pub(in crate::media_catalog) fn build_scanned_media_entry(
         tmdb_id,
         nfo_status,
         nfo_plot,
+        nfo_genres,
         is_movie,
         total_video_files: summary.total_video_files,
         latest_modified_at: summary.latest_modified_at,

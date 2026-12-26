@@ -89,13 +89,14 @@ async fn execute_media_migration_approval_batch_with_job(
     coord: &SyncCoordinator,
     batch: PendingApprovalBatch,
     selected_keys: Option<Vec<String>>,
+    merge_target_overrides: Option<HashMap<String, String>>,
     t0: std::time::Instant,
     job_guard: crate::engine::ActiveJobGuard,
 ) -> Result<crate::models::SyncExecutionStats> {
     let selected_set: Option<std::collections::HashSet<String>> = selected_keys
         .filter(|keys| !keys.is_empty())
         .map(|keys| keys.into_iter().collect());
-    let chosen: Vec<_> = batch
+    let mut chosen: Vec<_> = batch
         .media_migration_items
         .iter()
         .filter(|it| {
@@ -106,6 +107,13 @@ async fn execute_media_migration_approval_batch_with_job(
         })
         .cloned()
         .collect();
+    if let Some(overrides) = merge_target_overrides.as_ref() {
+        for item in &mut chosen {
+            if let Some(target) = overrides.get(&item.item_key) {
+                item.merge_target_group = target.trim().to_string();
+            }
+        }
+    }
     if chosen.is_empty() {
         let _ = coord.db.take_pending_approval(&batch.id).await?;
         drop(job_guard);
@@ -159,6 +167,7 @@ pub async fn approve_media_migration_batch(
     coord: &SyncCoordinator,
     batch_id: &str,
     selected_keys: Option<Vec<String>>,
+    merge_target_overrides: Option<HashMap<String, String>>,
 ) -> Result<crate::models::SyncExecutionStats> {
     let _claim_guard = coord
         .try_claim_pending_approval(batch_id)
@@ -176,14 +185,22 @@ pub async fn approve_media_migration_batch(
         "放行媒体归档迁移",
         "正在无损迁移网盘文件与本地元数据...",
     );
-    execute_media_migration_approval_batch_with_job(coord, batch, selected_keys, t0, job_guard)
-        .await
+    execute_media_migration_approval_batch_with_job(
+        coord,
+        batch,
+        selected_keys,
+        merge_target_overrides,
+        t0,
+        job_guard,
+    )
+    .await
 }
 
 pub async fn spawn_approve_media_migration_batch(
     coord: &SyncCoordinator,
     batch_id: &str,
     selected_keys: Option<Vec<String>>,
+    merge_target_overrides: Option<HashMap<String, String>>,
 ) -> Result<crate::models::TaskRunStartResponse> {
     if coord.is_shutting_down() {
         anyhow::bail!("服务正在关闭，无法启动审批任务");
@@ -214,6 +231,7 @@ pub async fn spawn_approve_media_migration_batch(
             &coord_bg,
             batch,
             selected_keys,
+            merge_target_overrides,
             t0,
             job_guard,
         )

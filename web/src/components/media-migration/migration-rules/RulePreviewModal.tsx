@@ -50,7 +50,19 @@ export function RulePreviewModal({ report, onClose }: RulePreviewModalProps) {
             <ul className="divide-y divide-border-subtle rounded-xl border border-border-default bg-surface-subtle/40">
               {report.candidates.map((c) => (
                 <li key={c.item_key} className="px-3 py-2 flex items-center justify-between gap-2">
-                  <span className="font-medium text-ink-primary truncate">{c.title}</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-medium text-ink-primary truncate">{c.title}</span>
+                    {c.requires_approval && (
+                      <span className="shrink-0 rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning">
+                        降级审批
+                      </span>
+                    )}
+                    {!c.requires_approval && c.has_connector_cluster && (
+                      <span className="shrink-0 rounded border border-border-badge bg-surface-badge px-1.5 py-0.5 text-[10px] font-medium text-ink-badge">
+                        同源合并
+                      </span>
+                    )}
+                  </div>
                   <span className="shrink-0 text-ink-muted">{c.summary}</span>
                 </li>
               ))}

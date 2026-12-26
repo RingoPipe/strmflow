@@ -6,6 +6,7 @@ import { computeMatrixLayout } from './episode-matrix/episodeMatrixUtils';
 
 export interface EpisodeProgressMatrixProps {
   season: SeasonCatalogDetail;
+  groupingMode?: string;
   selectedVersionKey?: string;
   onSelectVersionForMigrate?: (versionKey: string) => void;
   onMergeCluster?: (cluster: MergeableVersionCluster, targetGroup: string) => Promise<void>;
@@ -13,6 +14,7 @@ export interface EpisodeProgressMatrixProps {
 
 export function EpisodeProgressMatrix({
   season,
+  groupingMode,
   selectedVersionKey,
   onSelectVersionForMigrate,
   onMergeCluster,
@@ -64,6 +66,7 @@ export function EpisodeProgressMatrix({
     <div className="space-y-2.5">
       <EpisodeMatrixGrid
         season={season}
+        groupingMode={groupingMode}
         layout={layout}
         selectedVersionKey={selectedVersionKey}
         showQuickMigrate={showQuickMigrate}

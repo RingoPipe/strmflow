@@ -6,6 +6,7 @@ import { cn } from '../cn';
 export interface SeriesOverviewHeaderProps {
   detail: MediaCatalogEntryDetail;
   isMovie: boolean;
+  currentSeasonEnded?: boolean;
   detailPosterSrc: string;
   posterFailed: boolean;
   loading: boolean;
@@ -19,6 +20,7 @@ export interface SeriesOverviewHeaderProps {
 export function SeriesOverviewHeader({
   detail,
   isMovie,
+  currentSeasonEnded = false,
   detailPosterSrc,
   posterFailed,
   loading,
@@ -29,6 +31,17 @@ export function SeriesOverviewHeader({
   onGroupingChange,
 }: SeriesOverviewHeaderProps) {
   const groupingSelectId = useId();
+  const isCompletedBadge =
+    !isMovie && (detail.card.series_ended || currentSeasonEnded || detail.card.any_season_ended);
+  const statusBadgeLabel = isMovie
+    ? '电影'
+    : detail.card.series_ended
+      ? '全剧已完结'
+      : currentSeasonEnded
+        ? '本季已完结'
+        : detail.card.any_season_ended
+          ? '有季完结'
+          : detail.card.status || '连载中';
 
   return (
     <div className="flex flex-col sm:flex-row gap-4 rounded-xl border border-border-default bg-surface-subtle/50 p-3.5">
@@ -55,16 +68,12 @@ export function SeriesOverviewHeader({
               'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold',
               isMovie
                 ? 'border-border-badge bg-surface-badge text-ink-badge'
-                : detail.card.series_ended
+                : isCompletedBadge
                   ? 'border-border-success bg-surface-success text-ink-success'
                   : 'border-border-warning bg-surface-warning text-ink-warning'
             )}
           >
-            {isMovie
-              ? '电影'
-              : detail.card.series_ended
-                ? '全剧已完结'
-                : detail.card.status || '连载中'}
+            {statusBadgeLabel}
           </span>
           {detail.card.year && (
             <span className="rounded-md bg-surface-badge border border-border-badge px-2 py-0.5 text-xs text-ink-badge tabular-nums">
@@ -97,6 +106,7 @@ export function SeriesOverviewHeader({
             type="button"
             onClick={onRefresh}
             disabled={loading}
+            title="仅向 TMDB / Bangumi 重新查询官方剧集与完结状态，不会刷新 Emby 媒体库"
             className="ml-auto inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
           >
             <RefreshCw className={cn('w-3 h-3', loading && 'animate-spin')} aria-hidden="true" />

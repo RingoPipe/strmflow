@@ -95,6 +95,7 @@ export function SeriesDetailDrawer({
           <SeriesOverviewHeader
             detail={ctrl.detail}
             isMovie={ctrl.isMovie}
+            currentSeasonEnded={Boolean(ctrl.currentSeason?.season_ended)}
             detailPosterSrc={ctrl.detailPosterSrc}
             posterFailed={ctrl.posterFailed}
             loading={ctrl.loading}
@@ -119,6 +120,7 @@ export function SeriesDetailDrawer({
               seasons={ctrl.detail.seasons}
               activeSeason={ctrl.activeSeason}
               currentSeason={ctrl.currentSeason}
+              groupingMode={ctrl.detail.card.grouping_mode}
               granularity={ctrl.granularity}
               selectedVersionKey={ctrl.selectedVersionKey}
               onSelectSeason={ctrl.setActiveSeason}

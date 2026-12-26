@@ -133,4 +133,64 @@ describe('MediaMigrationBatchCard', () => {
     expect(screen.queryByRole('button', { name: /全选/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /放行迁移 \(0\)/ })).toBeDisabled();
   });
+
+  it('lets users pick merge target, keep-as-is, or custom group for connector-cluster items', () => {
+    const onApproveSelected = vi.fn();
+    const clusterBatch: PendingApprovalBatch = {
+      ...BATCH,
+      media_migration_items: [
+        {
+          ...BATCH.media_migration_items![0],
+          item_key: 'season:ranma:3',
+          title: '乱马½ · Season 3',
+          has_connector_cluster: true,
+          merge_target_group: '喵萌奶茶屋&LoliHouse',
+          merge_source_groups: ['喵萌奶茶屋&LoliHouse', '喵萌奶茶屋@LoliHouse'],
+          summary: 'Season 3 完结（连接词冲突需审批）',
+        },
+      ],
+    };
+
+    render(
+      <MediaMigrationBatchCard
+        batch={clusterBatch}
+        selectedMap={{}}
+        isBusy={false}
+        batchRunning={false}
+        batchLocked={false}
+        onToggleItem={vi.fn()}
+        onSetBatchAll={vi.fn()}
+        onApproveSelected={onApproveSelected}
+        onReject={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('同源版本连接词冲突')).toBeInTheDocument();
+    const select = screen.getByLabelText('选择 乱马½ · Season 3 合并目标制作组');
+
+    // Default choice submits recommended merge target.
+    fireEvent.click(screen.getByRole('button', { name: /放行迁移 \(1\)/ }));
+    expect(onApproveSelected).toHaveBeenLastCalledWith(clusterBatch, ['season:ranma:3'], {
+      'season:ranma:3': '喵萌奶茶屋&LoliHouse',
+    });
+
+    // Choosing keep-as-is submits empty string override so backend skips renaming.
+    fireEvent.change(select, { target: { value: '__keep_as_is__' } });
+    fireEvent.click(screen.getByRole('button', { name: /放行迁移 \(1\)/ }));
+    expect(onApproveSelected).toHaveBeenLastCalledWith(clusterBatch, ['season:ranma:3'], {
+      'season:ranma:3': '',
+    });
+
+    // Choosing custom disables approve until non-empty group name is typed.
+    fireEvent.change(select, { target: { value: '__custom__' } });
+    expect(screen.getByRole('button', { name: /放行迁移 \(1\)/ })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('自定义 乱马½ · Season 3 制作组名'), {
+      target: { value: 'Nekomoe+LoliHouse' },
+    });
+    expect(screen.getByRole('button', { name: /放行迁移 \(1\)/ })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: /放行迁移 \(1\)/ }));
+    expect(onApproveSelected).toHaveBeenLastCalledWith(clusterBatch, ['season:ranma:3'], {
+      'season:ranma:3': 'Nekomoe+LoliHouse',
+    });
+  });
 });

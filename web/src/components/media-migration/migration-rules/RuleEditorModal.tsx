@@ -8,6 +8,7 @@ import {
   MAX_QUIET_DAYS,
   MIN_QUIET_DAYS,
   parseCompletionScope,
+  parseConnectorClusterPolicy,
   parseExecutionMode,
   parseGranularity,
   parseSharedMetaMode,
@@ -214,6 +215,28 @@ export function RuleEditorModal({
             </select>
           </label>
         </div>
+
+        <label className="block space-y-1">
+          <span className="text-ink-muted">同源版本连接词冲突处理（&amp; / @ 分裂互补）</span>
+          <select
+            aria-label="同源版本连接词冲突处理"
+            value={draft.connector_cluster_policy ?? 'fallback_approval'}
+            onChange={(e) =>
+              onDraftChange({
+                ...draft,
+                connector_cluster_policy: parseConnectorClusterPolicy(e.target.value),
+              })
+            }
+            className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-ink-primary"
+          >
+            <option value="fallback_approval">
+              降级为人工审批（推荐：普通条目自动迁，冲突条目进审批自选目标组名）
+            </option>
+            <option value="auto_merge">自动规范合并后迁移（按推荐制作组统一命名）</option>
+            <option value="migrate_as_is">不改名原样直接迁移（保留原文件名）</option>
+            <option value="strict">严格模式（仅单版本齐集触发，连接词分裂跳过）</option>
+          </select>
+        </label>
 
         {draft.version_policy === 'preferred_groups' && (
           <label className="block space-y-1">

@@ -320,7 +320,9 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                       ? catalog.tmdb_source === 'telegram_fallback'
                         ? 'TMDB 已联动（复用 Telegram Key）'
                         : 'TMDB 已就绪'
-                      : '纯本地多版本模式（配置 TMDB Key 可解锁官方完结基准）'}
+                      : catalog.bangumi_enabled
+                        ? 'Bangumi 番剧官方基准已启用（配置 TMDB Key 可解锁美剧/剧集组）'
+                        : '纯本地多版本模式（配置 TMDB Key 可解锁官方完结基准）'}
                   </span>
                 )}
                 {filteredItems.length > 0 && (

@@ -45,18 +45,40 @@ export const tasksApi = {
 
   listApprovals: (opts?: ApiRequestOptions) =>
     req<PendingApprovalBatch[]>('/api/approvals', { signal: opts?.signal }),
-  approveBatch: (id: string, selectedKeys?: string[]) =>
+  approveBatch: (
+    id: string,
+    selectedKeys?: string[],
+    mergeTargetOverrides?: Record<string, string>
+  ) =>
     req<SyncExecutionStats>(`/api/approvals/${id}/approve`, {
       method: 'POST',
-      ...(selectedKeys !== undefined
-        ? { body: JSON.stringify({ selected_keys: selectedKeys }) }
+      ...(selectedKeys !== undefined || mergeTargetOverrides !== undefined
+        ? {
+            body: JSON.stringify({
+              ...(selectedKeys !== undefined ? { selected_keys: selectedKeys } : {}),
+              ...(mergeTargetOverrides !== undefined
+                ? { merge_target_overrides: mergeTargetOverrides }
+                : {}),
+            }),
+          }
         : {}),
     }),
-  startApproveBatch: (id: string, selectedKeys?: string[]) =>
+  startApproveBatch: (
+    id: string,
+    selectedKeys?: string[],
+    mergeTargetOverrides?: Record<string, string>
+  ) =>
     req<TaskRunStartResponse>(`/api/approvals/${id}/approve/start`, {
       method: 'POST',
-      ...(selectedKeys !== undefined
-        ? { body: JSON.stringify({ selected_keys: selectedKeys }) }
+      ...(selectedKeys !== undefined || mergeTargetOverrides !== undefined
+        ? {
+            body: JSON.stringify({
+              ...(selectedKeys !== undefined ? { selected_keys: selectedKeys } : {}),
+              ...(mergeTargetOverrides !== undefined
+                ? { merge_target_overrides: mergeTargetOverrides }
+                : {}),
+            }),
+          }
         : {}),
     }),
   rejectBatch: (id: string, opts?: { mute?: boolean }) =>
