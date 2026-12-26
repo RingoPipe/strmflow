@@ -54,6 +54,25 @@ impl SchedulerRuntimeState {
             scheduled_tasks: tokio::task::JoinSet::new(),
         }
     }
+
+    pub(super) fn schedule_pool_error_drain(
+        &mut self,
+        coord: &SyncCoordinator,
+        shutdown_rx: &tokio::sync::watch::Receiver<bool>,
+    ) {
+        let coord_bg = coord.clone();
+        let mut shutdown_bg = shutdown_rx.clone();
+        self.in_flight.spawn_if_idle_on(
+            "pool_error_drain".to_string(),
+            &mut self.scheduled_tasks,
+            async move {
+                tokio::select! {
+                    _ = coord_bg.drain_pending_pool_errors() => {}
+                    _ = shutdown_bg.wait_for(|&shutting_down| shutting_down) => {}
+                }
+            },
+        );
+    }
 }
 
 struct SchedulerSnapshot {
@@ -204,15 +223,19 @@ pub(super) async fn run_scheduler_tick(
         now,
         &mut state.last_mount_probe,
     );
+    state.schedule_pool_error_drain(coord, shutdown_rx);
     {
         let coord_bg = coord.clone();
         let cfg_bg = snapshot.cfg;
+        let mut shutdown_bg = shutdown_rx.clone();
         state.in_flight.spawn_if_idle_on(
             "pool_health_recovery".to_string(),
             &mut state.scheduled_tasks,
             async move {
-                coord_bg.drain_pending_pool_errors().await;
-                coord_bg.evaluate_pool_recovery(&cfg_bg).await;
+                tokio::select! {
+                    _ = coord_bg.evaluate_pool_recovery(&cfg_bg) => {}
+                    _ = shutdown_bg.wait_for(|&shutting_down| shutting_down) => {}
+                }
             },
         );
     }

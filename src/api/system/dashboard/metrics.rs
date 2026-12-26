@@ -18,9 +18,11 @@ pub(super) async fn collect_overview(st: &ApiState, summary: bool) -> Result<Ove
             .map(|c| c.health_monitor.watch_expiry_warn_hours)
             .unwrap_or(12)
     };
+    let warn_window_ms =
+        i64::try_from(warn_hours.saturating_mul(3600).saturating_mul(1000)).unwrap_or(i64::MAX);
     let max_expiration_ms = chrono::Utc::now()
         .timestamp_millis()
-        .saturating_add(warn_hours.saturating_mul(3600).saturating_mul(1000) as i64);
+        .saturating_add(warn_window_ms);
     let (counts, history, expiring_watches, recent_failed_workflows) = st
         .coord
         .db

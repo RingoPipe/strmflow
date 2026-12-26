@@ -32,6 +32,7 @@ pub(crate) async fn stop_cleared_watch_targets(
 ) {
     for target in targets {
         crate::engine::clear_watch_renewal_throttle(coord, &target.drive_id);
+        coord.clear_watch_health(&target.drive_id);
         if target.watch.channel_id.is_empty() || target.watch.resource_id.is_empty() {
             continue;
         }

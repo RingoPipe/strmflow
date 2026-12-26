@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use strmflow::engine::{
     prune_watch_renewal_throttles, renew_drive_watch_channel_scheduled, should_renew_watch_channel,
@@ -128,13 +128,13 @@ pub(super) fn schedule_watch_drive_maintenance(
     // Fallback poll for webhook-watched drives and 6-day channel renewal
     let fallback_secs = cfg.server.fallback_poll_minutes.saturating_mul(60);
     let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
-    prune_watch_renewal_throttles(
-        coord,
-        drives
-            .iter()
-            .filter(|d| !d.watch_channel_id.is_empty())
-            .map(|d| d.drive_id.as_str()),
-    );
+    let active_watch_ids: HashSet<String> = drives
+        .iter()
+        .filter(|d| !d.watch_channel_id.is_empty())
+        .map(|d| d.drive_id.clone())
+        .collect();
+    prune_watch_renewal_throttles(coord, active_watch_ids.iter().map(String::as_str));
+    coord.prune_watch_failures(&active_watch_ids);
 
     for d in drives {
         if d.watch_channel_id.is_empty() {

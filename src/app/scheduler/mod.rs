@@ -44,9 +44,15 @@ pub(crate) fn spawn_background_schedulers(
             if *shutdown_rx.borrow() {
                 break;
             }
-            coord.drain_pending_pool_errors().await;
             if run_tick {
                 run_scheduler_tick(&coord, &shutdown_rx, &mut state).await;
+            } else {
+                strmflow::metrics::reap_join_set_finished(
+                    &mut state.scheduled_tasks,
+                    "scheduled",
+                    Some(&coord),
+                );
+                state.schedule_pool_error_drain(&coord, &shutdown_rx);
             }
         }
 

@@ -31,6 +31,7 @@ pub(in crate::api::drives) async fn stop_drive_watch(
     let (drive, cleared_watch, acc_opt) =
         cleared_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
+    st.coord.clear_watch_health(&id);
     if let (Some(cleared), Some(acc)) = (cleared_watch, acc_opt) {
         stop_watch_channel_best_effort(
             &st.coord,

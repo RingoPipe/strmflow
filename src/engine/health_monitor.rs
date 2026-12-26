@@ -9,7 +9,9 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::Notify;
+
+const MAX_PENDING_POOL_ERRORS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountProbeStatus {
@@ -54,6 +56,7 @@ pub(crate) struct PoolErrorSignal {
 #[derive(Debug, Clone, Default)]
 struct ResourceHealthEntry {
     unhealthy: bool,
+    alert_active: bool,
     last_alert_at: Option<Instant>,
     last_reason: Option<String>,
 }
@@ -70,13 +73,12 @@ struct HealthMonitorInner {
     resources: HashMap<String, ResourceHealthEntry>,
     mount_probes: HashMap<String, MountProbeStatus>,
     watch_failures: HashMap<String, WatchFailureEntry>,
+    pending_pool_errors: HashMap<(String, &'static str), PoolErrorSignal>,
 }
 
 #[derive(Clone)]
 pub struct HealthMonitor {
     inner: Arc<Mutex<HealthMonitorInner>>,
-    pool_error_tx: mpsc::UnboundedSender<PoolErrorSignal>,
-    pool_error_rx: Arc<Mutex<mpsc::UnboundedReceiver<PoolErrorSignal>>>,
     pool_error_notify: Arc<Notify>,
 }
 
@@ -88,27 +90,45 @@ impl Default for HealthMonitor {
 
 impl HealthMonitor {
     pub fn new() -> Self {
-        let (tx, rx) = mpsc::unbounded_channel();
         Self {
             inner: Arc::new(Mutex::new(HealthMonitorInner::default())),
-            pool_error_tx: tx,
-            pool_error_rx: Arc::new(Mutex::new(rx)),
             pool_error_notify: Arc::new(Notify::new()),
         }
     }
 
     pub(crate) fn enqueue_pool_error(&self, signal: PoolErrorSignal) {
-        if self.pool_error_tx.send(signal).is_ok() {
+        if !matches!(
+            signal.kind,
+            PoolErrorKind::AuthDead | PoolErrorKind::DailyQuota
+        ) {
+            return;
+        }
+        let key = (signal.account_id.clone(), signal.kind.as_metric_label());
+        let accepted = {
+            let mut guard = self.inner.lock();
+            if guard.pending_pool_errors.contains_key(&key)
+                || guard.pending_pool_errors.len() < MAX_PENDING_POOL_ERRORS
+            {
+                guard.pending_pool_errors.insert(key, signal);
+                true
+            } else {
+                false
+            }
+        };
+        if accepted {
             self.pool_error_notify.notify_one();
         }
     }
 
     pub(crate) fn drain_pool_error_signals(&self) -> Vec<PoolErrorSignal> {
-        let mut rx = self.pool_error_rx.lock();
-        let mut signals = Vec::new();
-        while let Ok(sig) = rx.try_recv() {
-            signals.push(sig);
-        }
+        let mut guard = self.inner.lock();
+        let drained = std::mem::take(&mut guard.pending_pool_errors);
+        let mut signals: Vec<PoolErrorSignal> = drained.into_values().collect();
+        signals.sort_by(|a, b| {
+            a.account_id
+                .cmp(&b.account_id)
+                .then_with(|| a.kind.as_metric_label().cmp(b.kind.as_metric_label()))
+        });
         signals
     }
 
@@ -136,15 +156,22 @@ impl HealthMonitor {
             entry.last_reason = reason;
             if let Some(last) = entry.last_alert_at {
                 if now.saturating_duration_since(last) < cooldown {
+                    entry.alert_active = false;
                     return HealthTransition::SuppressedCooldown;
                 }
             }
             entry.last_alert_at = Some(now);
+            entry.alert_active = true;
             HealthTransition::Triggered
         } else if entry.unhealthy {
             entry.unhealthy = false;
             entry.last_reason = None;
-            HealthTransition::Recovered
+            if entry.alert_active {
+                entry.alert_active = false;
+                HealthTransition::Recovered
+            } else {
+                HealthTransition::StayedHealthy
+            }
         } else {
             HealthTransition::StayedHealthy
         }
@@ -197,6 +224,24 @@ impl HealthMonitor {
         guard.watch_failures.remove(drive_id);
     }
 
+    pub fn clear_watch_health(&self, drive_id: &str) {
+        let mut guard = self.inner.lock();
+        guard.watch_failures.remove(drive_id);
+        guard.resources.remove(&format!("watch:{}", drive_id));
+    }
+
+    pub fn prune_watch_failures(&self, active_drive_ids: &HashSet<String>) {
+        let mut guard = self.inner.lock();
+        guard
+            .watch_failures
+            .retain(|drive_id, _| active_drive_ids.contains(drive_id));
+        guard.resources.retain(|key, _| {
+            key.strip_prefix("watch:")
+                .map(|drive_id| active_drive_ids.contains(drive_id))
+                .unwrap_or(true)
+        });
+    }
+
     pub fn collect_watch_alerts(
         &self,
         drives: &[DriveWatchSnapshot],
@@ -204,7 +249,8 @@ impl HealthMonitor {
         now_epoch_ms: i64,
     ) -> Vec<WatchHealthSummary> {
         let failures = self.inner.lock().watch_failures.clone();
-        let warn_window_ms = warn_hours.saturating_mul(3600).saturating_mul(1000) as i64;
+        let warn_window_ms =
+            i64::try_from(warn_hours.saturating_mul(3600).saturating_mul(1000)).unwrap_or(i64::MAX);
         let mut alerts = Vec::new();
         let mut seen = HashSet::new();
 
@@ -307,13 +353,21 @@ impl SyncCoordinator {
     }
 
     pub async fn drain_pending_pool_errors(&self) {
-        let signals = self.health_monitor.drain_pool_error_signals();
-        for sig in signals {
+        loop {
             if self.is_shutting_down() {
                 break;
             }
-            self.process_pool_error(&sig.account_id, &sig.drive_id, sig.kind, &sig.raw_err)
-                .await;
+            let signals = self.health_monitor.drain_pool_error_signals();
+            if signals.is_empty() {
+                break;
+            }
+            for sig in signals {
+                if self.is_shutting_down() {
+                    return;
+                }
+                self.process_pool_error(&sig.account_id, &sig.drive_id, sig.kind, &sig.raw_err)
+                    .await;
+            }
         }
     }
 
@@ -859,6 +913,48 @@ impl SyncCoordinator {
         }
     }
 
+    pub(in crate::engine) async fn report_mount_guard_config_error(
+        &self,
+        cfg: &AppConfig,
+        task_id: &str,
+        group_id: &str,
+        alert: &str,
+    ) {
+        let key = format!("mount_guard:{}:{}", task_id, group_id);
+        if self.health_monitor.evaluate_transition(
+            &key,
+            true,
+            Some(alert.to_string()),
+            Instant::now(),
+            cooldown_from_config(cfg),
+        ) == HealthTransition::Triggered
+        {
+            let _ = self
+                .dispatcher
+                .broadcast_notification(
+                    cfg,
+                    &self.gdrive.get_client(),
+                    "system_health",
+                    "StrmFlow 掉盘拦截告警",
+                    alert,
+                )
+                .await;
+        }
+    }
+
+    pub(in crate::engine) fn clear_mount_guard_config_error(&self, task_id: &str, group_id: &str) {
+        let key = format!("mount_guard:{}:{}", task_id, group_id);
+        self.health_monitor.inner.lock().resources.remove(&key);
+    }
+
+    pub fn clear_watch_health(&self, drive_id: &str) {
+        self.health_monitor.clear_watch_health(drive_id);
+    }
+
+    pub fn prune_watch_failures(&self, active_drive_ids: &HashSet<String>) {
+        self.health_monitor.prune_watch_failures(active_drive_ids);
+    }
+
     pub fn failed_mount_probes(&self) -> Vec<MountProbeStatus> {
         self.health_monitor.failed_mount_probes()
     }
@@ -997,7 +1093,7 @@ mod tests {
                 t0 + Duration::from_secs(70),
                 cooldown
             ),
-            HealthTransition::Recovered
+            HealthTransition::StayedHealthy
         );
         assert_eq!(
             monitor.evaluate_transition(
@@ -1009,6 +1105,71 @@ mod tests {
             ),
             HealthTransition::Triggered
         );
+        assert_eq!(
+            monitor.evaluate_transition(
+                "mount:r1",
+                false,
+                None,
+                t0 + Duration::from_secs(910),
+                cooldown
+            ),
+            HealthTransition::Recovered
+        );
+    }
+
+    #[test]
+    fn test_pool_error_queue_coalesces_and_bounds_signals() {
+        let monitor = HealthMonitor::new();
+        for i in 0..10 {
+            monitor.enqueue_pool_error(PoolErrorSignal {
+                account_id: "acc-dup".to_string(),
+                drive_id: "drv-1".to_string(),
+                kind: PoolErrorKind::AuthDead,
+                raw_err: format!("err-{}", i),
+            });
+        }
+        let drained = monitor.drain_pool_error_signals();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].account_id, "acc-dup");
+        assert_eq!(drained[0].raw_err, "err-9");
+
+        for i in 0..(MAX_PENDING_POOL_ERRORS + 32) {
+            monitor.enqueue_pool_error(PoolErrorSignal {
+                account_id: format!("acc-{:04}", i),
+                drive_id: "drv-1".to_string(),
+                kind: PoolErrorKind::DailyQuota,
+                raw_err: "quota".to_string(),
+            });
+        }
+        let bounded = monitor.drain_pool_error_signals();
+        assert_eq!(bounded.len(), MAX_PENDING_POOL_ERRORS);
+    }
+
+    #[test]
+    fn test_watch_health_clear_and_prune_removes_ghost_alerts() {
+        let monitor = HealthMonitor::new();
+        let t0 = Instant::now();
+        let cooldown = Duration::from_secs(900);
+
+        monitor.record_watch_failure("drv-1", "Drive 1", "renewal_failed", "403");
+        monitor.record_watch_failure("drv-2", "Drive 2", "non_https_skipped", "http");
+        assert_eq!(
+            monitor.evaluate_transition("watch:drv-1", true, Some("403".into()), t0, cooldown),
+            HealthTransition::Triggered
+        );
+
+        monitor.clear_watch_health("drv-1");
+        let alerts = monitor.collect_watch_alerts(&[], 12, 0);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].drive_id, "drv-2");
+        assert_eq!(
+            monitor.evaluate_transition("watch:drv-1", true, Some("403".into()), t0, cooldown),
+            HealthTransition::Triggered
+        );
+
+        let active: HashSet<String> = HashSet::new();
+        monitor.prune_watch_failures(&active);
+        assert!(monitor.collect_watch_alerts(&[], 12, 0).is_empty());
     }
 
     #[tokio::test]
@@ -1138,6 +1299,57 @@ mod tests {
                 .filter(|(et, _)| et == "mount_dropped")
                 .count(),
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn test_ensure_task_mount_healthy_deduplicates_alerts_with_cooldown() {
+        let (url, notify_hits) = spawn_notify_sink().await;
+        let (coord, dir, events) = build_test_coord(&url).await;
+        let allowed_dir = dir.path().join("allowed");
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        let coord = coord.with_allowed_local_roots(vec![allowed_dir.clone()]);
+
+        let missing_sign = allowed_dir.join(".missing_sign");
+        let mut cfg = coord.db.load_config().unwrap();
+        cfg.mount_checks = vec![CloudStatusRule {
+            id: "mc-drop".to_string(),
+            name: "Dropped Mount".to_string(),
+            enabled: true,
+            sign_file: missing_sign.to_string_lossy().to_string(),
+            sign_file_url: String::new(),
+        }];
+
+        let mut task = crate::models::SyncTask {
+            id: "task-mount-dedup".to_string(),
+            name: "Dedup Task".to_string(),
+            mount_check_group_id: "mc-drop".to_string(),
+            ..Default::default()
+        };
+
+        assert!(coord.ensure_task_mount_healthy(&task, &cfg).await.is_err());
+        assert!(coord.ensure_task_mount_healthy(&task, &cfg).await.is_err());
+        assert_eq!(
+            notify_hits.load(Ordering::SeqCst),
+            1,
+            "repeated mount failures must send only one cooldown-gated alert"
+        );
+        assert_eq!(
+            events
+                .lock()
+                .iter()
+                .filter(|(et, _)| et == "mount_dropped")
+                .count(),
+            1
+        );
+
+        task.mount_check_group_id = "mc-missing".to_string();
+        assert!(coord.ensure_task_mount_healthy(&task, &cfg).await.is_err());
+        assert!(coord.ensure_task_mount_healthy(&task, &cfg).await.is_err());
+        assert_eq!(
+            notify_hits.load(Ordering::SeqCst),
+            2,
+            "missing rule guard alerts must also be cooldown-gated"
         );
     }
 }

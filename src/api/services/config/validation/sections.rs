@@ -47,6 +47,24 @@ pub(super) fn validate_core_and_logging_config(cfg: &AppConfig) -> Result<(), St
     if cfg.strm_defaults.default_min_video_size_mb > 1_048_576 {
         return Err("strm_defaults.default_min_video_size_mb 不能超过 1048576".to_string());
     }
+    if cfg.health_monitor.mount_probe_interval_secs == 0
+        || cfg.health_monitor.mount_probe_interval_secs > 86_400
+    {
+        return Err("health_monitor.mount_probe_interval_secs 必须在 1 到 86400 之间".to_string());
+    }
+    if cfg.health_monitor.alert_cooldown_secs > 86_400 {
+        return Err("health_monitor.alert_cooldown_secs 不能超过 86400".to_string());
+    }
+    if !cfg.health_monitor.pool_healthy_ratio_threshold.is_finite()
+        || !(0.0..=1.0).contains(&cfg.health_monitor.pool_healthy_ratio_threshold)
+    {
+        return Err(
+            "health_monitor.pool_healthy_ratio_threshold 必须在 0.0 到 1.0 之间".to_string(),
+        );
+    }
+    if cfg.health_monitor.watch_expiry_warn_hours > 720 {
+        return Err("health_monitor.watch_expiry_warn_hours 不能超过 720".to_string());
+    }
     Ok(())
 }
 

@@ -150,13 +150,13 @@ pub async fn renew_expiring_watch_channels(coord: &SyncCoordinator) -> usize {
             return 0;
         }
     };
-    prune_watch_renewal_throttles(
-        coord,
-        drives
-            .iter()
-            .filter(|d| !d.watch_channel_id.is_empty())
-            .map(|d| d.drive_id.as_str()),
-    );
+    let active_watch_ids: std::collections::HashSet<String> = drives
+        .iter()
+        .filter(|d| !d.watch_channel_id.is_empty())
+        .map(|d| d.drive_id.clone())
+        .collect();
+    prune_watch_renewal_throttles(coord, active_watch_ids.iter().map(String::as_str));
+    coord.prune_watch_failures(&active_watch_ids);
     let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
     let mut renewed = 0usize;
     for d in drives {

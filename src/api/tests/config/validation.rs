@@ -595,6 +595,61 @@ fn test_validate_app_config_rejects_empty_and_whitespace_auth_username() {
 }
 
 #[test]
+fn test_validate_app_config_checks_health_monitor_bounds() {
+    let base = AppConfig::default();
+    assert!(validate_app_config(&base).is_ok());
+
+    for bad_ratio in [-0.01, 1.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut cfg = base.clone();
+        cfg.health_monitor.pool_healthy_ratio_threshold = bad_ratio;
+        let err = validate_app_config(&cfg).unwrap_err();
+        assert!(
+            err.contains("health_monitor.pool_healthy_ratio_threshold"),
+            "unexpected err for ratio {:?}: {}",
+            bad_ratio,
+            err
+        );
+    }
+
+    for bad_interval in [0, 86_401] {
+        let mut cfg = base.clone();
+        cfg.health_monitor.mount_probe_interval_secs = bad_interval;
+        let err = validate_app_config(&cfg).unwrap_err();
+        assert!(
+            err.contains("health_monitor.mount_probe_interval_secs"),
+            "unexpected err for interval {}: {}",
+            bad_interval,
+            err
+        );
+    }
+
+    let mut bad_cooldown = base.clone();
+    bad_cooldown.health_monitor.alert_cooldown_secs = 86_401;
+    let err = validate_app_config(&bad_cooldown).unwrap_err();
+    assert!(
+        err.contains("health_monitor.alert_cooldown_secs"),
+        "unexpected err: {}",
+        err
+    );
+
+    let mut bad_warn_hours = base.clone();
+    bad_warn_hours.health_monitor.watch_expiry_warn_hours = 721;
+    let err = validate_app_config(&bad_warn_hours).unwrap_err();
+    assert!(
+        err.contains("health_monitor.watch_expiry_warn_hours"),
+        "unexpected err: {}",
+        err
+    );
+
+    let mut edge_valid = base;
+    edge_valid.health_monitor.mount_probe_interval_secs = 86_400;
+    edge_valid.health_monitor.alert_cooldown_secs = 0;
+    edge_valid.health_monitor.pool_healthy_ratio_threshold = 0.0;
+    edge_valid.health_monitor.watch_expiry_warn_hours = 720;
+    assert!(validate_app_config(&edge_valid).is_ok());
+}
+
+#[test]
 fn test_prepare_preserved_config_secrets_trims_username_before_rotation_check() {
     let mut existing = AppConfig::default();
     existing.auth.username = "admin".to_string();
