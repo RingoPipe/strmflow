@@ -126,6 +126,65 @@ describe('api/client helpers', () => {
     });
   });
 
+  it('drains HTTP 401 response bodies before throwing ApiError(UNAUTHORIZED, 401)', async () => {
+    const res = jsonResponse({ error: '用户名或密码错误' }, 401);
+    const textSpy = vi.spyOn(res, 'text');
+    fetchMock.mockResolvedValueOnce(res);
+
+    await expect(
+      req('/api/auth/login', { method: 'POST', skipUnauthorizedHandler: true })
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      const apiErr = err as ApiError;
+      expect(apiErr.status).toBe(401);
+      expect(apiErr.message).toBe('UNAUTHORIZED');
+      return true;
+    });
+
+    expect(textSpy).toHaveBeenCalledTimes(1);
+    expect(res.bodyUsed).toBe(true);
+  });
+
+  it('ignores body-read rejections and missing res.text() on HTTP 401 responses', async () => {
+    const listener = vi.fn();
+    const unsub = subscribeUnauthorized(listener);
+    const failingText = vi.fn(() => Promise.reject(new Error('stream aborted')));
+
+    try {
+      fetchMock.mockResolvedValueOnce({
+        status: 401,
+        text: failingText,
+      } as unknown as Response);
+
+      await expect(req('/api/overview')).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ApiError);
+        const apiErr = err as ApiError;
+        expect(apiErr.status).toBe(401);
+        expect(apiErr.message).toBe('UNAUTHORIZED');
+        return true;
+      });
+      expect(failingText).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      fetchMock.mockResolvedValueOnce({
+        status: 401,
+      } as unknown as Response);
+
+      await expect(
+        req('/api/auth/login', { method: 'POST', skipUnauthorizedHandler: true })
+      ).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ApiError);
+        const apiErr = err as ApiError;
+        expect(apiErr.status).toBe(401);
+        expect(apiErr.message).toBe('UNAUTHORIZED');
+        return true;
+      });
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsub();
+    }
+  });
+
   it('throws ApiError(403) for CSRF validation failed and allows subsequent valid requests to succeed', async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ error: 'CSRF validation failed' }, 403))
