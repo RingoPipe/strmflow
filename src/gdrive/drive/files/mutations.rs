@@ -13,6 +13,7 @@ impl GdriveDriveClient<'_> {
         old_parent_id: &str,
         new_parent_id: &str,
     ) -> Result<()> {
+        let safe_file_id = crate::gdrive::drive::validate_and_encode_drive_id(file_id, "file_id")?;
         let mut q = vec![
             ("supportsAllDrives", "true".to_string()),
             ("addParents", new_parent_id.to_string()),
@@ -21,7 +22,9 @@ impl GdriveDriveClient<'_> {
         if !old_parent_id.is_empty() && old_parent_id != new_parent_id {
             q.push(("removeParents", old_parent_id.to_string()));
         }
-        let url = self.inner.api_url(&format!("/drive/v3/files/{}", file_id));
+        let url = self
+            .inner
+            .api_url(&format!("/drive/v3/files/{}", safe_file_id));
         self.inner
             .patch_json_with_retry(acc, &url, &q, &json!({}))
             .await?;
@@ -35,11 +38,14 @@ impl GdriveDriveClient<'_> {
         file_id: &str,
         new_name: &str,
     ) -> Result<()> {
+        let safe_file_id = crate::gdrive::drive::validate_and_encode_drive_id(file_id, "file_id")?;
         let q = vec![
             ("supportsAllDrives", "true".to_string()),
             ("fields", "id,name".to_string()),
         ];
-        let url = self.inner.api_url(&format!("/drive/v3/files/{}", file_id));
+        let url = self
+            .inner
+            .api_url(&format!("/drive/v3/files/{}", safe_file_id));
         self.inner
             .patch_json_with_retry(acc, &url, &q, &json!({ "name": new_name }))
             .await?;
@@ -48,11 +54,12 @@ impl GdriveDriveClient<'_> {
 
     /// Moves a Drive item to Trash (`trashed = true`, recoverable for 30 days; never hard-deletes).
     pub async fn trash_file(&self, acc: &GoogleAccount, file_id: &str) -> Result<()> {
+        let safe_file_id = crate::gdrive::drive::validate_and_encode_drive_id(file_id, "file_id")?;
         let q = vec![
             ("supportsAllDrives", "true".to_string()),
             ("fields", "id,trashed".to_string()),
         ];
-        let url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
+        let url = self.inner.drive_v3_url(&format!("/files/{}", safe_file_id));
         self.inner
             .patch_json_with_retry(acc, &url, &q, &json!({ "trashed": true }))
             .await?;
@@ -106,6 +113,7 @@ impl GdriveDriveClient<'_> {
         dst_parent_id: &str,
         new_name: Option<&str>,
     ) -> Result<CloudNode> {
+        let safe_file_id = crate::gdrive::drive::validate_and_encode_drive_id(file_id, "file_id")?;
         let pid = if dst_parent_id.is_empty() {
             drive_id
         } else {
@@ -122,7 +130,9 @@ impl GdriveDriveClient<'_> {
         if let Some(n) = new_name.filter(|s| !s.trim().is_empty()) {
             body["name"] = json!(n.trim());
         }
-        let url = self.inner.drive_v3_url(&format!("/files/{}/copy", file_id));
+        let url = self
+            .inner
+            .drive_v3_url(&format!("/files/{}/copy", safe_file_id));
         let val = self
             .inner
             .post_json_with_retry(acc, &url, &q, &body)

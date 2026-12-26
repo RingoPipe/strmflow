@@ -1,5 +1,7 @@
-use super::super::GdriveAdminClient;
-use super::helpers::{encode_path_segment, extract_next_page_token};
+use super::super::{validate_email_identifier, GdriveAdminClient};
+use super::helpers::{
+    encode_path_segment, extract_next_page_token, validate_cloud_identity_resource_name,
+};
 use crate::models::GoogleAccount;
 use anyhow::Result;
 use serde_json::json;
@@ -11,7 +13,7 @@ impl GdriveAdminClient<'_> {
         acc: &GoogleAccount,
         group_email: &str,
     ) -> Result<Vec<String>> {
-        let ge = group_email.trim();
+        let ge = validate_email_identifier(group_email, "群组邮箱")?;
         let encoded_ge = encode_path_segment(ge);
         let url = self
             .inner
@@ -56,7 +58,8 @@ impl GdriveAdminClient<'_> {
         let Some(rname) = self.lookup_cloud_identity_group_name(acc, ge).await? else {
             return Ok(Vec::new());
         };
-        self.list_cloud_identity_members(acc, &rname).await
+        let safe_rname = validate_cloud_identity_resource_name(&rname)?;
+        self.list_cloud_identity_members(acc, safe_rname).await
     }
 
     async fn list_cloud_identity_members(
@@ -64,9 +67,10 @@ impl GdriveAdminClient<'_> {
         acc: &GoogleAccount,
         group_resource_name: &str,
     ) -> Result<Vec<String>> {
+        let safe_rname = validate_cloud_identity_resource_name(group_resource_name)?;
         let ci_url = self
             .inner
-            .cloud_identity_v1_url(&format!("/{}/memberships", group_resource_name));
+            .cloud_identity_v1_url(&format!("/{}/memberships", safe_rname));
         let mut ci_out = Vec::new();
         let mut ci_pt = String::new();
         for _ in 0..20 {
@@ -97,8 +101,8 @@ impl GdriveAdminClient<'_> {
         group_email: &str,
         member_email: &str,
     ) -> Result<()> {
-        let ge = group_email.trim();
-        let me = member_email.trim();
+        let ge = validate_email_identifier(group_email, "群组邮箱")?;
+        let me = validate_email_identifier(member_email, "成员邮箱")?;
         let encoded_ge = encode_path_segment(ge);
         let encoded_me = encode_path_segment(me);
         let url = self
@@ -109,20 +113,29 @@ impl GdriveAdminClient<'_> {
             Err(e) => {
                 // Fallback to Cloud Identity lookup + delete membership
                 if let Ok(Some(rname)) = self.lookup_cloud_identity_group_name(acc, ge).await {
-                    let mlookup_url = self
-                        .inner
-                        .cloud_identity_v1_url(&format!("/{}/memberships:lookup", rname));
-                    if let Ok(mval) = self
-                        .inner
-                        .get_json_with_retry(acc, &mlookup_url, &[("memberKey.id", me.to_string())])
-                        .await
-                    {
-                        if let Some(mname) = mval.get("name").and_then(|v| v.as_str()) {
-                            let del_url = self.inner.cloud_identity_v1_url(&format!("/{}", mname));
-                            return self
-                                .inner
-                                .delete_generic_with_retry(acc, &del_url, &[])
-                                .await;
+                    if let Ok(safe_rname) = validate_cloud_identity_resource_name(&rname) {
+                        let mlookup_url = self
+                            .inner
+                            .cloud_identity_v1_url(&format!("/{}/memberships:lookup", safe_rname));
+                        if let Ok(mval) = self
+                            .inner
+                            .get_json_with_retry(
+                                acc,
+                                &mlookup_url,
+                                &[("memberKey.id", me.to_string())],
+                            )
+                            .await
+                        {
+                            if let Some(mname) = mval.get("name").and_then(|v| v.as_str()) {
+                                let safe_mname = validate_cloud_identity_resource_name(mname)?;
+                                let del_url = self
+                                    .inner
+                                    .cloud_identity_v1_url(&format!("/{}", safe_mname));
+                                return self
+                                    .inner
+                                    .delete_generic_with_retry(acc, &del_url, &[])
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -139,12 +152,13 @@ impl GdriveAdminClient<'_> {
         ci_group_resource: Option<&str>,
         member_email: &str,
     ) -> Result<bool> {
-        let ge = group_email.trim();
-        let me = member_email.trim();
+        let ge = validate_email_identifier(group_email, "群组邮箱")?;
+        let me = validate_email_identifier(member_email, "成员邮箱")?;
 
-        // Path A: Cloud Identity Groups API if we have a `groups/...` resource name
+        // Path A: Cloud Identity Groups API if we have a valid `groups/...` resource name
         if let Some(res_name) = ci_group_resource.filter(|s| s.starts_with("groups/")) {
-            return self.add_cloud_identity_member(acc, res_name, me).await;
+            let safe_res = validate_cloud_identity_resource_name(res_name)?;
+            return self.add_cloud_identity_member(acc, safe_res, me).await;
         }
 
         // Path B: Admin SDK Directory API
@@ -167,7 +181,8 @@ impl GdriveAdminClient<'_> {
                 }
                 // Fallback to Cloud Identity lookup + add on 403/404 API-not-enabled
                 if let Ok(Some(rname)) = self.lookup_cloud_identity_group_name(acc, ge).await {
-                    return self.add_cloud_identity_member(acc, &rname, me).await;
+                    let safe_rname = validate_cloud_identity_resource_name(&rname)?;
+                    return self.add_cloud_identity_member(acc, safe_rname, me).await;
                 }
                 Err(e)
             }
@@ -180,9 +195,10 @@ impl GdriveAdminClient<'_> {
         group_resource_name: &str,
         member_email: &str,
     ) -> Result<bool> {
+        let safe_rname = validate_cloud_identity_resource_name(group_resource_name)?;
         let url = self
             .inner
-            .cloud_identity_v1_url(&format!("/{}/memberships", group_resource_name));
+            .cloud_identity_v1_url(&format!("/{}/memberships", safe_rname));
         let body = json!({
             "preferredMemberKey": { "id": member_email },
             "roles": [{ "name": "MEMBER" }],

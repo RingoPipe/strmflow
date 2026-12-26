@@ -11,6 +11,7 @@ impl GdriveAdminClient<'_> {
         acc: &GoogleAccount,
         project_id: &str,
     ) -> Result<Vec<String>> {
+        let project_id = super::validate_gcp_project_id(project_id)?;
         let url = self
             .inner
             .iam_v1_url(&format!("/projects/{}/serviceAccounts", project_id));
@@ -48,6 +49,8 @@ impl GdriveAdminClient<'_> {
         account_id: &str,
         display_name: &str,
     ) -> Result<String> {
+        let project_id = super::validate_gcp_project_id(project_id)?;
+        let account_id = super::validate_gcp_project_id(account_id)?;
         let url = self
             .inner
             .iam_v1_url(&format!("/projects/{}/serviceAccounts", project_id));
@@ -75,12 +78,12 @@ impl GdriveAdminClient<'_> {
         project_id: &str,
         sa_email: &str,
     ) -> Result<ParsedServiceAccountJson> {
-        let encoded_em: String =
-            url::form_urlencoded::byte_serialize(sa_email.trim().as_bytes()).collect();
+        let pid = super::validate_gcp_project_id(project_id)?;
+        let em = super::validate_email_identifier(sa_email, "Service Account 邮箱")?;
+        let encoded_em = super::encode_admin_path_segment(em);
         let url = self.inner.iam_v1_url(&format!(
             "/projects/{}/serviceAccounts/{}/keys",
-            project_id.trim(),
-            encoded_em
+            pid, encoded_em
         ));
         let body = json!({
             "privateKeyType": "TYPE_GOOGLE_CREDENTIALS_FILE",
@@ -110,11 +113,14 @@ impl GdriveAdminClient<'_> {
         sa_email: &str,
     ) -> Result<()> {
         let em = sa_email.trim();
-        let pid = project_id.trim();
-        if pid.is_empty() || !super::is_user_managed_sa_email(em) {
+        let pid = match super::validate_gcp_project_id(project_id) {
+            Ok(p) => p,
+            Err(_) => bail!("安全拦截：拒绝删除非用户自建的 Service Account（{}）", em),
+        };
+        if !super::is_user_managed_sa_email(em) {
             bail!("安全拦截：拒绝删除非用户自建的 Service Account（{}）", em);
         }
-        let encoded_em: String = url::form_urlencoded::byte_serialize(em.as_bytes()).collect();
+        let encoded_em = super::encode_admin_path_segment(em);
         let url = self
             .inner
             .iam_v1_url(&format!("/projects/{}/serviceAccounts/{}", pid, encoded_em));

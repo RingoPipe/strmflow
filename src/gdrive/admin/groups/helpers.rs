@@ -1,10 +1,34 @@
-use super::super::GdriveAdminClient;
+use super::super::{encode_admin_path_segment, GdriveAdminClient};
 use crate::models::{GoogleAccount, OrgGroupBrief};
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
 pub(super) fn encode_path_segment(raw: &str) -> String {
-    url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
+    encode_admin_path_segment(raw)
+}
+
+pub(super) fn validate_cloud_identity_resource_name(raw: &str) -> Result<&str> {
+    let trimmed = raw.trim().trim_start_matches('/');
+    if !trimmed.starts_with("groups/") || trimmed.len() > 256 {
+        bail!("无效的 Cloud Identity 资源路径");
+    }
+    let segments: Vec<&str> = trimmed.split('/').collect();
+    let valid_shape = segments.len() == 2 || (segments.len() == 4 && segments[2] == "memberships");
+    if !valid_shape {
+        bail!("无效的 Cloud Identity 资源路径结构");
+    }
+    for seg in segments {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            bail!("无效的 Cloud Identity 资源标识");
+        }
+    }
+    Ok(trimmed)
 }
 
 pub(super) fn extract_next_page_token(val: &Value) -> String {
@@ -96,6 +120,19 @@ mod tests {
             "tok-123"
         );
         assert_eq!(extract_next_page_token(&json!({})), "");
+
+        assert_eq!(
+            validate_cloud_identity_resource_name("groups/01abc_def").unwrap(),
+            "groups/01abc_def"
+        );
+        assert_eq!(
+            validate_cloud_identity_resource_name("/groups/01abc/memberships/m-9").unwrap(),
+            "groups/01abc/memberships/m-9"
+        );
+        assert!(validate_cloud_identity_resource_name("groups/../users/u1").is_err());
+        assert!(validate_cloud_identity_resource_name("groups/01abc?foo=bar").is_err());
+        assert!(validate_cloud_identity_resource_name("users/01abc").is_err());
+        assert!(validate_cloud_identity_resource_name("groups/01abc/other/x").is_err());
     }
 
     #[test]

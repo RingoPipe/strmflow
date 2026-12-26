@@ -17,7 +17,7 @@ impl GdriveDriveClient<'_> {
         } else {
             folder_id
         };
-        let safe_id = pid.replace('\\', "\\\\").replace('\'', "\\'");
+        let safe_id = crate::gdrive::drive::escape_drive_query_literal(pid);
         let mut nodes = Vec::new();
         let mut page_token = String::new();
         for page_idx in 0..20 {
@@ -77,7 +77,7 @@ impl GdriveDriveClient<'_> {
         is_team_drive: bool,
         folder_id: &str,
     ) -> Result<bool> {
-        let safe_id = folder_id.replace('\\', "\\\\").replace('\'', "\\'");
+        let safe_id = crate::gdrive::drive::escape_drive_query_literal(folder_id);
         let mut q = vec![
             ("pageSize", "1".to_string()),
             ("q", format!("'{}' in parents and trashed = false", safe_id)),

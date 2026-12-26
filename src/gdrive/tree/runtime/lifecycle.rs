@@ -9,6 +9,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 impl ShardedPullRuntime {
+    pub(in crate::gdrive::tree) fn abort_all_tasks(&self) {
+        self.signal_done();
+        let handles: Vec<tokio::task::JoinHandle<()>> = self.handles.lock().drain(..).collect();
+        for jh in handles {
+            jh.abort();
+        }
+    }
+
     pub(in crate::gdrive) async fn drain_workers(
         &self,
         supervisor_handle: Option<tokio::task::JoinHandle<()>>,
@@ -27,8 +35,7 @@ impl ShardedPullRuntime {
                     && self.active_workers.load(Ordering::SeqCst) == 0
                     && self.queue.lock().is_empty()
                 {
-                    self.done_flag.store(true, Ordering::SeqCst);
-                    self.done_notify.notify_waiters();
+                    self.signal_done();
                     break;
                 }
                 continue;
@@ -37,15 +44,13 @@ impl ShardedPullRuntime {
                 let _ = jh.await;
             }
             if self.active_workers.load(Ordering::SeqCst) == 0 && self.queue.lock().is_empty() {
-                self.done_flag.store(true, Ordering::SeqCst);
-                self.done_notify.notify_waiters();
+                self.signal_done();
                 break;
             }
         }
 
         if let Some(sup) = supervisor_handle {
-            self.done_flag.store(true, Ordering::SeqCst);
-            self.done_notify.notify_waiters();
+            self.signal_done();
             let _ = sup.await;
         }
         // Await any straggler worker handle spawned right before done_flag
@@ -92,5 +97,56 @@ impl ShardedPullRuntime {
             calibrated_workers: final_calibrated,
             calibration_finalized,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gdrive::tree::{PooledPullPlan, ShardedPullCallbacks, ShardedPullConfig};
+    use crate::gdrive::GoogleDriveHub;
+    use crate::models::PoolScheduleStrategy;
+
+    #[tokio::test]
+    async fn abort_all_tasks_marks_stopping_and_aborts_pending_handles() {
+        let rt = ShardedPullRuntime::new(
+            GoogleDriveHub::new("", 0.0).expect("hub"),
+            Vec::new(),
+            Vec::new(),
+            1,
+            0,
+            ShardedPullConfig {
+                pool_key: "pool-test".to_string(),
+                drive_id: "drive-test".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::RoundRobin,
+                plan: PooledPullPlan {
+                    fixed_workers: 1,
+                    max_streams: 1,
+                    calibrate: false,
+                },
+                cooldown_base_secs: 60,
+                control: None,
+            },
+            ShardedPullCallbacks {
+                on_progress: Arc::new(|_, _, _, _| {}),
+                on_calibration_log: Arc::new(|_| {}),
+            },
+        );
+
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+        let jh = tokio::spawn(async move {
+            let _tx = tx;
+            futures::future::pending::<()>().await;
+        });
+        rt.handles.lock().push(jh);
+
+        rt.abort_all_tasks();
+
+        assert!(rt.is_stopping());
+        assert!(rt.handles.lock().is_empty());
+        // Dropping the aborted task drops `tx`, closing the oneshot channel.
+        let closed = tokio::time::timeout(Duration::from_secs(1), &mut rx).await;
+        assert!(matches!(closed, Ok(Err(_))));
     }
 }

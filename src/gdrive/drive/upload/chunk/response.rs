@@ -109,7 +109,7 @@ impl GdriveDriveClient<'_> {
         } else {
             session.stall_count = 0;
         }
-        if next_offset != session.offset + filled as u64 {
+        if next_offset != session.offset.saturating_add(filled as u64) {
             file.seek(SeekFrom::Start(next_offset)).await?;
         }
         session.offset = next_offset;

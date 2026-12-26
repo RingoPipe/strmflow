@@ -116,16 +116,12 @@ impl GdriveTreeClient<'_> {
         };
 
         let Some((lo, shards)) = self
-            .init_sharded_pull_shards(
-                &probe_acc,
-                &config.drive_id,
-                config.is_team_drive,
-                config.plan.calibrate,
-                effective_initial,
-                config.cooldown_base_secs,
-            )
+            .init_sharded_pull_shards(&probe_acc, &config, effective_initial)
             .await?
         else {
+            if config.control.as_deref().is_some_and(|c| c.is_cancelled()) {
+                return Ok(None);
+            }
             return self
                 .pull_single_stream_fallback(
                     &probe_acc,
@@ -152,6 +148,7 @@ impl GdriveTreeClient<'_> {
             },
         ));
 
+        let mut drop_guard = ShardedPullDropGuard::new(runtime.clone());
         let pull_started = Instant::now();
         for idx in 0..effective_initial {
             runtime.spawn_worker(idx);
@@ -168,7 +165,32 @@ impl GdriveTreeClient<'_> {
         };
 
         runtime.drain_workers(supervisor_handle).await;
+        drop_guard.disarm();
         runtime.finalize_pull_result(start_token, &calibrator_state, calibrate, pull_started)
+    }
+}
+
+struct ShardedPullDropGuard {
+    runtime: Option<Arc<ShardedPullRuntime>>,
+}
+
+impl ShardedPullDropGuard {
+    fn new(runtime: Arc<ShardedPullRuntime>) -> Self {
+        Self {
+            runtime: Some(runtime),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.runtime = None;
+    }
+}
+
+impl Drop for ShardedPullDropGuard {
+    fn drop(&mut self) {
+        if let Some(rt) = self.runtime.take() {
+            rt.abort_all_tasks();
+        }
     }
 }
 

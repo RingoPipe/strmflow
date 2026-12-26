@@ -56,6 +56,7 @@ impl GdriveAdminClient<'_> {
         project_id: &str,
         display_name: &str,
     ) -> Result<String> {
+        let project_id = super::super::validate_gcp_project_id(project_id)?;
         let safe_name = sanitize_gcp_project_display_name(display_name, project_id);
         let body = json!({
             "projectId": project_id,
@@ -78,9 +79,10 @@ impl GdriveAdminClient<'_> {
             .unwrap_or_default()
             .to_string();
         if !op_name.is_empty() {
+            let safe_op = super::super::validate_gcp_operation_name(&op_name)?;
             let poll_url = self
                 .inner
-                .cloud_resource_manager_v1_url(&format!("/{}", op_name.trim_start_matches('/')));
+                .cloud_resource_manager_v1_url(&format!("/{}", safe_op));
             for _ in 0..25 {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 let st = self.inner.get_json_with_retry(acc, &poll_url, &[]).await?;

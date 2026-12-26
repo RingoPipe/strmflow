@@ -21,12 +21,20 @@ impl ShardedPullRuntime {
             let mut last_tick = Instant::now();
 
             loop {
-                if rt.done_flag.load(Ordering::SeqCst) {
+                if rt.is_stopping() {
+                    break;
+                }
+                if rt.control.as_deref().is_some_and(|c| c.is_cancelled()) {
+                    rt.signal_cancelled();
                     break;
                 }
                 let tick_interval = rt.hub.tree().calibration_interval();
                 let _ = tokio::time::timeout(tick_interval, rt.done_notify.notified()).await;
-                if rt.done_flag.load(Ordering::SeqCst) {
+                if rt.is_stopping() {
+                    break;
+                }
+                if rt.control.as_deref().is_some_and(|c| c.is_cancelled()) {
+                    rt.signal_cancelled();
                     break;
                 }
                 if rt.control.as_deref().is_some_and(|c| c.is_paused()) {

@@ -12,6 +12,7 @@ use std::path::Path;
 use tokio::io::AsyncReadExt;
 
 pub const RESUMABLE_UPLOAD_CHUNK_SIZE: usize = 8 * 1024 * 1024;
+pub(super) const MAX_RESUMABLE_UPLOAD_CHUNK_SIZE: usize = 64 * 1024 * 1024;
 pub(super) const RESUMABLE_CHUNK_MAX_RETRIES: u32 = 5;
 pub(super) const RESUMABLE_MAX_STALL_RETRIES: u32 = 3;
 
@@ -69,9 +70,10 @@ impl GdriveDriveClient<'_> {
         spec: ResumableUploadSpec<'_>,
     ) -> Result<CloudNode> {
         let init_url = if let Some(fid) = spec.existing_file_id {
+            let safe_fid = crate::gdrive::drive::validate_and_encode_drive_id(fid, "file_id")?;
             self.inner.api_url(&format!(
                 "/upload/drive/v3/files/{}?uploadType=resumable&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
-                fid
+                safe_fid
             ))
         } else {
             self.inner.api_url(
@@ -123,7 +125,7 @@ impl GdriveDriveClient<'_> {
             return self.upload_empty_file(&mut session).await;
         }
 
-        let eff_chunk = req.chunk_size.max(1);
+        let eff_chunk = req.chunk_size.clamp(1, MAX_RESUMABLE_UPLOAD_CHUNK_SIZE);
         while session.offset < session.total_size {
             if req.control.is_some_and(|c| c.is_cancelled()) {
                 bail!("任务已取消");

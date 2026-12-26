@@ -48,14 +48,32 @@ impl GdriveDriveClient<'_> {
         is_team_drive: bool,
     ) -> AccountDriveRole {
         let now = Utc::now();
+        let safe_drive_id =
+            match crate::gdrive::drive::validate_and_encode_drive_id(drive_id, "drive_id") {
+                Ok(id) => id,
+                Err(e) => {
+                    return AccountDriveRole {
+                        account_id: acc.id.clone(),
+                        drive_id: drive_id.to_string(),
+                        role: "error".to_string(),
+                        can_read: false,
+                        can_upload: false,
+                        can_trash_move: false,
+                        error: e.to_string().chars().take(180).collect(),
+                        checked_at: now,
+                    };
+                }
+            };
         let res = if is_team_drive && drive_id != "root" {
             let url = self
                 .inner
-                .api_url(&format!("/drive/v3/drives/{}", drive_id));
+                .api_url(&format!("/drive/v3/drives/{}", safe_drive_id));
             let q = vec![("fields", "id,name,capabilities".to_string())];
             self.inner.get_json_with_retry(acc, &url, &q).await
         } else {
-            let url = self.inner.api_url(&format!("/drive/v3/files/{}", drive_id));
+            let url = self
+                .inner
+                .api_url(&format!("/drive/v3/files/{}", safe_drive_id));
             let q = vec![
                 ("supportsAllDrives", "true".to_string()),
                 ("fields", "id,name,capabilities".to_string()),

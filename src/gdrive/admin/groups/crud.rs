@@ -1,5 +1,8 @@
-use super::super::GdriveAdminClient;
-use super::helpers::{encode_path_segment, extract_next_page_token, parse_org_group_brief};
+use super::super::{validate_email_identifier, GdriveAdminClient};
+use super::helpers::{
+    encode_path_segment, extract_next_page_token, parse_org_group_brief,
+    validate_cloud_identity_resource_name,
+};
 use crate::models::{GoogleAccount, OrgGroupBrief};
 use anyhow::{anyhow, Context, Result};
 use serde_json::json;
@@ -44,7 +47,7 @@ impl GdriveAdminClient<'_> {
 
     /// Deletes an entire org group (Admin Directory API with Cloud Identity fallback).
     pub async fn org_delete_group(&self, acc: &GoogleAccount, group_email: &str) -> Result<()> {
-        let ge = group_email.trim();
+        let ge = validate_email_identifier(group_email, "群组邮箱")?;
         let encoded_ge = encode_path_segment(ge);
         let url = self
             .inner
@@ -53,7 +56,10 @@ impl GdriveAdminClient<'_> {
             Ok(()) => Ok(()),
             Err(e) => {
                 if let Ok(Some(rname)) = self.lookup_cloud_identity_group_name(acc, ge).await {
-                    let del_url = self.inner.cloud_identity_v1_url(&format!("/{}", rname));
+                    let safe_rname = validate_cloud_identity_resource_name(&rname)?;
+                    let del_url = self
+                        .inner
+                        .cloud_identity_v1_url(&format!("/{}", safe_rname));
                     return self
                         .inner
                         .delete_generic_with_retry(acc, &del_url, &[])
@@ -73,7 +79,7 @@ impl GdriveAdminClient<'_> {
         group_name: &str,
         create_if_missing: bool,
     ) -> Result<String> {
-        let ge = group_email.trim();
+        let ge = validate_email_identifier(group_email, "群组邮箱")?;
         let encoded_ge = encode_path_segment(ge);
         let admin_get = self
             .inner
@@ -123,6 +129,6 @@ impl GdriveAdminClient<'_> {
                 )
             })?
             .ok_or_else(|| anyhow!("Cloud Identity 未返回群组 resource name"))?;
-        Ok(res_name)
+        Ok(validate_cloud_identity_resource_name(&res_name)?.to_string())
     }
 }

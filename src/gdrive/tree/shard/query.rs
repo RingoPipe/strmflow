@@ -61,7 +61,7 @@ pub(super) fn collect_shard_page_nodes(
             if let Some(node) = crate::gdrive::drive::parse_file_json(f, drive_id) {
                 if node.modified_time > 0 {
                     if let Some(prev) = *prev_mtime {
-                        if node.modified_time > prev + 1 {
+                        if node.modified_time > prev.saturating_add(1) {
                             *is_monotonic_desc = false;
                         }
                     }

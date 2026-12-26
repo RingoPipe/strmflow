@@ -4,7 +4,7 @@ use crate::gdrive::RequestAbortCtx;
 use anyhow::{bail, Result};
 
 pub(super) fn format_chunk_content_range(offset: u64, filled: usize, total_size: u64) -> String {
-    let end = offset + filled as u64 - 1;
+    let end = offset.saturating_add((filled as u64).saturating_sub(1));
     format!("bytes {}-{}/{}", offset, end, total_size)
 }
 
@@ -62,6 +62,11 @@ mod tests {
         assert_eq!(
             format_chunk_content_range(8 * 1024 * 1024, 512, 8 * 1024 * 1024 + 512),
             "bytes 8388608-8389119/8389120"
+        );
+        assert_eq!(format_chunk_content_range(0, 0, 10), "bytes 0-0/10");
+        assert_eq!(
+            format_chunk_content_range(u64::MAX, 4, u64::MAX),
+            format!("bytes {}-{}/{}", u64::MAX, u64::MAX, u64::MAX)
         );
     }
 }
