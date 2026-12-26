@@ -50,3 +50,85 @@ impl GdriveDriveClient<'_> {
         self.inner.compute_backoff_duration(default_ms)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gdrive::GoogleDriveHub;
+    use reqwest::StatusCode;
+    use std::time::Duration;
+
+    #[test]
+    fn test_is_retryable_transfer_status_matrix() {
+        assert!(is_retryable_transfer_status(
+            StatusCode::TOO_MANY_REQUESTS,
+            ""
+        ));
+        assert!(is_retryable_transfer_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ""
+        ));
+        assert!(is_retryable_transfer_status(
+            StatusCode::BAD_GATEWAY,
+            "upstream reset"
+        ));
+        assert!(is_retryable_transfer_status(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ""
+        ));
+        assert!(is_retryable_transfer_status(
+            StatusCode::GATEWAY_TIMEOUT,
+            ""
+        ));
+
+        // 403 is retryable only for transient rate-limit reasons, not quota exhaustion or ACL denial.
+        assert!(is_retryable_transfer_status(
+            StatusCode::FORBIDDEN,
+            r#"{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}"#
+        ));
+        assert!(is_retryable_transfer_status(
+            StatusCode::FORBIDDEN,
+            "userRateLimitExceeded"
+        ));
+        assert!(!is_retryable_transfer_status(
+            StatusCode::FORBIDDEN,
+            "rateLimitExceeded downloadQuotaExceeded"
+        ));
+        assert!(!is_retryable_transfer_status(
+            StatusCode::FORBIDDEN,
+            "userRateLimitExceeded dailyLimitExceeded"
+        ));
+        assert!(!is_retryable_transfer_status(
+            StatusCode::FORBIDDEN,
+            "insufficientFilePermissions"
+        ));
+        assert!(!is_retryable_transfer_status(StatusCode::BAD_REQUEST, ""));
+        assert!(!is_retryable_transfer_status(StatusCode::UNAUTHORIZED, ""));
+        assert!(!is_retryable_transfer_status(StatusCode::NOT_FOUND, ""));
+    }
+
+    #[test]
+    fn test_transfer_retry_reason_and_backoff_bounds() {
+        assert_eq!(transfer_retry_reason(StatusCode::TOO_MANY_REQUESTS), "429");
+        assert_eq!(
+            transfer_retry_reason(StatusCode::FORBIDDEN),
+            "403_rate_limit"
+        );
+        assert_eq!(
+            transfer_retry_reason(StatusCode::SERVICE_UNAVAILABLE),
+            "5xx"
+        );
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        let d0 = hub.drive().transfer_backoff_duration(0);
+        assert!(d0 >= Duration::from_millis(1_150) && d0 < Duration::from_millis(1_650));
+        let d_cap = hub.drive().transfer_backoff_duration(10);
+        assert!(d_cap >= Duration::from_millis(16_150) && d_cap < Duration::from_millis(16_650));
+
+        hub.set_retry_backoff_ms(7);
+        assert_eq!(
+            hub.drive().transfer_backoff_duration(3),
+            Duration::from_millis(7)
+        );
+    }
+}

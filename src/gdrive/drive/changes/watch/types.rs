@@ -79,3 +79,77 @@ pub(super) fn parse_watch_registration(
         expiration_ms: final_exp,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_parse_watch_registration_variants_and_missing_resource_id() {
+        let reg_str = parse_watch_registration(
+            &json!({ "resourceId": " res-1 ", "expiration": "1700001234000" }),
+            "ch-1".to_string(),
+            999,
+        )
+        .unwrap();
+        assert_eq!(reg_str.channel_id, "ch-1");
+        assert_eq!(reg_str.resource_id, "res-1");
+        assert_eq!(reg_str.expiration_ms, 1_700_001_234_000);
+
+        let reg_num = parse_watch_registration(
+            &json!({ "resourceId": "res-2", "expiration": 1_700_009_999_000i64 }),
+            "ch-2".to_string(),
+            999,
+        )
+        .unwrap();
+        assert_eq!(reg_num.expiration_ms, 1_700_009_999_000);
+
+        // Missing or unparseable expiration falls back to default_exp_ms.
+        let reg_default = parse_watch_registration(
+            &json!({ "resourceId": "res-3", "expiration": "invalid" }),
+            "ch-3".to_string(),
+            123_456,
+        )
+        .unwrap();
+        assert_eq!(reg_default.expiration_ms, 123_456);
+
+        assert!(parse_watch_registration(&json!({}), "ch-4".to_string(), 1).is_err());
+        assert!(
+            parse_watch_registration(&json!({ "resourceId": "   " }), "ch-5".to_string(), 1)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn test_watch_register_http_error_display_and_downcast() {
+        let with_summary = anyhow::Error::new(WatchRegisterHttpError {
+            status: 429,
+            is_rate_limit: true,
+            retry_after: Some(Duration::from_secs(45)),
+            summary: Some("Rate Limit Exceeded".to_string()),
+        });
+        assert!(with_summary.to_string().contains("HTTP 429"));
+        assert!(with_summary.to_string().contains("Rate Limit Exceeded"));
+        assert_eq!(
+            watch_register_http_error(&with_summary),
+            Some((429, true, Some(Duration::from_secs(45))))
+        );
+
+        let without_summary = anyhow::Error::new(WatchRegisterHttpError {
+            status: 400,
+            is_rate_limit: false,
+            retry_after: None,
+            summary: None,
+        });
+        assert!(without_summary.to_string().contains("HTTP 400"));
+        assert!(!without_summary.to_string().contains('：'));
+        assert_eq!(
+            watch_register_http_error(&without_summary),
+            Some((400, false, None))
+        );
+
+        let unrelated = anyhow!("plain error");
+        assert_eq!(watch_register_http_error(&unrelated), None);
+    }
+}

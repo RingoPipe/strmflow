@@ -60,3 +60,62 @@ pub(super) fn token_ttl_from_response(val: &serde_json::Value) -> Duration {
         None => Duration::from_secs(DEFAULT_TOKEN_TTL_SECS),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_token_ttl_from_response_variants_and_bounds() {
+        assert_eq!(
+            token_ttl_from_response(&json!({ "expires_in": 3600 })),
+            Duration::from_secs(3600 - TOKEN_EXPIRY_SAFETY_MARGIN_SECS)
+        );
+        assert_eq!(
+            token_ttl_from_response(&json!({ "expires_in": " 7200 " })),
+            Duration::from_secs(7200 - TOKEN_EXPIRY_SAFETY_MARGIN_SECS)
+        );
+        // Values at or below the safety margin saturate cleanly to zero.
+        assert_eq!(
+            token_ttl_from_response(&json!({ "expires_in": TOKEN_EXPIRY_SAFETY_MARGIN_SECS })),
+            Duration::ZERO
+        );
+        assert_eq!(
+            token_ttl_from_response(&json!({ "expires_in": 30 })),
+            Duration::ZERO
+        );
+        // Oversized values clamp to MAX_TOKEN_TTL_SECS before subtracting the safety margin.
+        assert_eq!(
+            token_ttl_from_response(&json!({ "expires_in": u64::MAX })),
+            Duration::from_secs(MAX_TOKEN_TTL_SECS - TOKEN_EXPIRY_SAFETY_MARGIN_SECS)
+        );
+        // Missing or unparseable values fall back to DEFAULT_TOKEN_TTL_SECS.
+        assert_eq!(
+            token_ttl_from_response(&json!({})),
+            Duration::from_secs(DEFAULT_TOKEN_TTL_SECS)
+        );
+        assert_eq!(
+            token_ttl_from_response(&json!({ "expires_in": "not-a-number" })),
+            Duration::from_secs(DEFAULT_TOKEN_TTL_SECS)
+        );
+    }
+
+    #[test]
+    fn test_cached_token_freshness_boundary_and_overflow_fallback() {
+        let now = Instant::now();
+        let tok = CachedToken::new("tok-a".to_string(), now, Duration::from_secs(60));
+        assert!(tok.is_fresh(now));
+        assert!(tok.is_fresh(now + Duration::from_secs(59)));
+        assert!(!tok.is_fresh(now + Duration::from_secs(60)));
+
+        let zero_ttl = CachedToken::new("tok-zero".to_string(), now, Duration::ZERO);
+        assert!(!zero_ttl.is_fresh(now));
+
+        let overflow = CachedToken::new("tok-max".to_string(), now, Duration::MAX);
+        assert_eq!(
+            overflow.expires_at.saturating_duration_since(now),
+            Duration::from_secs(DEFAULT_TOKEN_TTL_SECS)
+        );
+    }
+}

@@ -109,3 +109,22 @@ pub(super) fn validate_downloaded_length(
         })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::validate_downloaded_length;
+
+    #[test]
+    fn test_validate_downloaded_length_matching_missing_and_mismatch() {
+        assert!(validate_downloaded_length("f1", 0, None).is_none());
+        assert!(validate_downloaded_length("f1", 4096, Some(4096)).is_none());
+
+        let short_err = validate_downloaded_length("file-abc", 1024, Some(2048)).unwrap();
+        let msg = short_err.to_string();
+        assert!(msg.contains("file-abc"));
+        assert!(msg.contains("1024/2048"));
+
+        let over_err = validate_downloaded_length("file-over", 2049, Some(2048)).unwrap();
+        assert!(over_err.to_string().contains("2049/2048"));
+    }
+}

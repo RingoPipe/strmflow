@@ -73,4 +73,43 @@ mod tests {
         assert!(name.ends_with(".part"));
         assert_eq!(name.len(), 20, "compact .part filename must be 20 chars");
     }
+
+    #[test]
+    fn test_part_file_guard_removes_on_drop_and_preserves_when_disarmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let removed_path = dir.path().join("cleanup.part");
+        std::fs::write(&removed_path, b"partial").unwrap();
+        {
+            let _guard = PartFileGuard::new(removed_path.clone());
+        }
+        assert!(!removed_path.exists());
+
+        let kept_path = dir.path().join("kept.part");
+        std::fs::write(&kept_path, b"complete").unwrap();
+        {
+            let mut guard = PartFileGuard::new(kept_path.clone());
+            guard.disarm();
+        }
+        assert!(kept_path.exists());
+
+        // Dropping a guard whose target file is already missing must be a clean no-op.
+        let missing_path = dir.path().join("already-gone.part");
+        let _guard = PartFileGuard::new(missing_path);
+    }
+
+    #[tokio::test]
+    async fn test_reset_part_writer_truncates_and_rewinds_to_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stream.part");
+        let file = tokio::fs::File::create(&path).await.unwrap();
+        let mut writer = BufWriter::new(file);
+        writer.write_all(b"stale-prefix-bytes").await.unwrap();
+
+        reset_part_writer(&mut writer).await.unwrap();
+        writer.write_all(b"fresh").await.unwrap();
+        writer.flush().await.unwrap();
+
+        let content = tokio::fs::read(&path).await.unwrap();
+        assert_eq!(content, b"fresh");
+    }
 }

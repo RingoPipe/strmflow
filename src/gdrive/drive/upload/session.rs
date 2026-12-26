@@ -215,3 +215,29 @@ impl GdriveDriveClient<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_resumable_range_next_offset;
+
+    #[test]
+    fn test_parse_resumable_range_next_offset_edge_cases() {
+        assert_eq!(parse_resumable_range_next_offset("bytes=0-0"), Some(1));
+        assert_eq!(
+            parse_resumable_range_next_offset("  bytes=0-1048575  "),
+            Some(1_048_576)
+        );
+        assert_eq!(parse_resumable_range_next_offset("bytes=10-20"), Some(21));
+        assert_eq!(parse_resumable_range_next_offset("bytes=0- 99"), Some(100));
+
+        // Malformed headers and u64::MAX overflow must return None cleanly.
+        assert_eq!(parse_resumable_range_next_offset(""), None);
+        assert_eq!(parse_resumable_range_next_offset("items=0-10"), None);
+        assert_eq!(parse_resumable_range_next_offset("bytes=1024"), None);
+        assert_eq!(parse_resumable_range_next_offset("bytes=0-abc"), None);
+        assert_eq!(
+            parse_resumable_range_next_offset(&format!("bytes=0-{}", u64::MAX)),
+            None
+        );
+    }
+}

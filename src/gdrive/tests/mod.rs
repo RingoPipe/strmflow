@@ -1,6 +1,7 @@
 mod admin;
 mod auth;
 mod concurrency;
+mod edge_cases;
 mod helpers;
 mod http_retry;
 mod pool;
