@@ -54,6 +54,7 @@ pub(crate) fn sanitize_error_for_log(raw: &str) -> String {
 
     static PEM_RE: OnceLock<Option<Regex>> = OnceLock::new();
     static BEARER_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static ESCAPED_JSON_SECRET_RE: OnceLock<Option<Regex>> = OnceLock::new();
     static JSON_SECRET_RE: OnceLock<Option<Regex>> = OnceLock::new();
     static KV_SECRET_RE: OnceLock<Option<Regex>> = OnceLock::new();
 
@@ -73,9 +74,18 @@ pub(crate) fn sanitize_error_for_log(raw: &str) -> String {
         out = re.replace_all(&out, "$1 [REDACTED]").into_owned();
     }
 
+    if let Some(re) = ESCAPED_JSON_SECRET_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(\\"(?:private_key|privateKeyData|access_token|refresh_token|client_secret|id_token)\\"\s*:\s*\\")(?:[^"\\]|\\[^"])*(\\")"#,
+        )
+        .ok()
+    }) {
+        out = re.replace_all(&out, "${1}[REDACTED]${2}").into_owned();
+    }
+
     if let Some(re) = JSON_SECRET_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)("(?:private_key|privateKeyData|access_token|refresh_token|client_secret|id_token)"\s*:\s*")[^"]*(")"#,
+            r#"(?i)("(?:private_key|privateKeyData|access_token|refresh_token|client_secret|id_token)"\s*:\s*")(?:[^"\\]|\\.)*(")"#,
         )
         .ok()
     }) {

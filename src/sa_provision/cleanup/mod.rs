@@ -89,6 +89,9 @@ impl SaProvisionService {
         }
 
         // Local StrmFlow record cleanup
+        if !report.cancelled && !req.dry_run && ctx.is_cancelled().await {
+            report.cancelled = true;
+        }
         if !report.cancelled && (req.delete_local_sas || req.delete_pool) {
             let local_input = LocalCleanupInput {
                 req,

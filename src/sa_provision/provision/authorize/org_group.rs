@@ -4,7 +4,7 @@ use super::PhaseBAuthorizeCtx;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionStepLog};
 use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
 use crate::sa_provision::SaProvisionService;
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 
 struct OrgGroupSyncTarget<'a> {
     org_acc: &'a GoogleAccount,
@@ -52,7 +52,8 @@ impl SaProvisionService {
             .gdrive
             .admin()
             .org_ensure_group(&org_acc, ge, &req.group_name, req.create_group_if_missing)
-            .await?;
+            .await
+            .map_err(|e| anyhow!("{}", sanitize_error_for_log(&format!("{:#}", e))))?;
         let ci_res = if group_handle.starts_with("groups/") {
             Some(group_handle.as_str())
         } else {

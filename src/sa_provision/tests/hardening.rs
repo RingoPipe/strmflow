@@ -764,3 +764,206 @@ async fn test_provision_phase_b_cancel_skips_phase_c_and_direct_sa_partial_error
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_propagated_upstream_errors_are_sanitized_across_provision_and_group_listings() {
+    let secret_error_body = || async {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": {
+                    "code": 403,
+                    "message": "Authorization: Bearer ya29.propagated-bearer nested={\"access_token\":\"ya29.escaped-tok\",\"privateKeyData\":\"YmFzZTY0c2VjcmV0\"}"
+                }
+            })),
+        )
+    };
+
+    let router = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": "mock-token",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    })),
+                )
+            }),
+        )
+        .fallback(secret_error_body);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let (tmp_dir, _db, bdb, _gdrive, svc, _runtime) =
+        new_mock_http_service("strmflow_sa_prop_redact", &base_url);
+
+    bdb.upsert_account(&make_oauth_admin("admin_1", "admin@example.com"))
+        .unwrap();
+    bdb.upsert_account(&make_test_account(
+        "sa_1",
+        "sa1@demo.iam.gserviceaccount.com",
+        true,
+        "demo",
+    ))
+    .unwrap();
+
+    let assert_sanitized = |label: &str, err: anyhow::Error| {
+        let msg = err.to_string();
+        for leaked in [
+            "ya29.propagated-bearer",
+            "ya29.escaped-tok",
+            "YmFzZTY0c2VjcmV0",
+        ] {
+            assert!(
+                !msg.contains(leaked),
+                "{} leaked secret '{}': {}",
+                label,
+                leaked,
+                msg
+            );
+        }
+        assert!(
+            msg.contains("[REDACTED]"),
+            "{} expected [REDACTED] marker: {}",
+            label,
+            msg
+        );
+    };
+
+    // create_gcp_project failure path
+    let mut gcp_req = blank_provision_req("direct_sa");
+    gcp_req.generate_sas = true;
+    gcp_req.create_new_project = true;
+    gcp_req.project_id = "demo-proj-123".into();
+    gcp_req.gcp_account_id = "admin_1".into();
+    gcp_req.sa_count = 1;
+    let err = svc.run_sa_provision(&gcp_req).await.unwrap_err();
+    assert_sanitized("create_gcp_project", err);
+
+    // org_ensure_group failure path
+    let mut org_req = blank_provision_req("org_group");
+    org_req.account_ids = vec!["sa_1".into()];
+    org_req.org_group_account_id = "admin_1".into();
+    org_req.group_email = "sa-pool@example.com".into();
+    org_req.create_group_if_missing = false;
+    let err = svc.run_sa_provision(&org_req).await.unwrap_err();
+    assert_sanitized("org_ensure_group", err);
+
+    // list_gcp_projects_with_stats failure path
+    let err = svc
+        .list_gcp_projects_with_stats("admin_1", None)
+        .await
+        .unwrap_err();
+    assert_sanitized("list_gcp_projects_with_stats", err);
+
+    // list_org_groups_for_account failure path
+    let err = svc
+        .list_org_groups_for_account("admin_1")
+        .await
+        .unwrap_err();
+    assert_sanitized("list_org_groups_for_account", err);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_cleanup_cancel_during_stage2_skips_stage4_when_stage3_disabled() {
+    let runtime_slot: Arc<parking_lot::Mutex<Option<Arc<MockProvisionRuntime>>>> =
+        Arc::new(parking_lot::Mutex::new(None));
+    let runtime_slot_c = Arc::clone(&runtime_slot);
+
+    let router = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": "mock-token",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/admin/directory/v1/groups/:group_email",
+            delete(move || {
+                let slot = Arc::clone(&runtime_slot_c);
+                async move {
+                    if let Some(rt) = slot.lock().as_ref() {
+                        if let Some(ctrl) = rt.last_control.lock().as_ref() {
+                            ctrl.cancel();
+                        }
+                    }
+                    (StatusCode::NO_CONTENT, "")
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let (tmp_dir, _db, bdb, _gdrive, svc, runtime) =
+        new_mock_http_service("strmflow_sa_stage2_cancel_s4", &base_url);
+    *runtime_slot.lock() = Some(Arc::clone(&runtime));
+
+    bdb.upsert_account(&make_oauth_admin("admin_1", "admin@example.com"))
+        .unwrap();
+    bdb.upsert_account(&make_test_account(
+        "sa_1",
+        "sa1@demo.iam.gserviceaccount.com",
+        true,
+        "demo",
+    ))
+    .unwrap();
+    bdb.upsert_pool(&AccountPool {
+        id: "pool_1".into(),
+        name: "Pool 1".into(),
+        description: String::new(),
+        account_ids: vec!["sa_1".into()],
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 0,
+        cooldown_base_secs: 15,
+        created_at: Utc::now(),
+    })
+    .unwrap();
+
+    let mut req = blank_cleanup_req();
+    req.dry_run = false;
+    req.pool_id = "pool_1".into();
+    req.group_email = "sa-pool@example.com".into();
+    req.org_group_account_id = "admin_1".into();
+    req.delete_org_group = true;
+    req.delete_gcp_sas = false;
+    req.delete_local_sas = true;
+    req.delete_pool = true;
+
+    let report = svc.run_sa_cleanup(&req).await.unwrap();
+    assert!(report.cancelled);
+    assert!(report.org_group_deleted);
+    assert_eq!(report.local_sas_deleted, 0);
+    assert!(!report.pool_deleted);
+    assert!(
+        bdb.get_account("sa_1").unwrap().is_some(),
+        "local SA record must not be deleted when cancelled during Stage 2"
+    );
+    assert!(
+        bdb.get_pool("pool_1").unwrap().is_some(),
+        "local pool must not be deleted when cancelled during Stage 2"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

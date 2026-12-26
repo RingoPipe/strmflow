@@ -2,7 +2,7 @@ use super::ProvisionJobCtx;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionRunReq, SaProvisionStepLog};
 use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use uuid::Uuid;
 
 impl SaProvisionService {
@@ -49,7 +49,8 @@ impl SaProvisionService {
         self.gdrive
             .admin()
             .create_gcp_project(gcp_acc, &pid, &raw_name)
-            .await?;
+            .await
+            .map_err(|e| anyhow!("{}", sanitize_error_for_log(&format!("{:#}", e))))?;
         report.steps.push(SaProvisionStepLog {
             stage: "gcp_project".into(),
             ok: true,

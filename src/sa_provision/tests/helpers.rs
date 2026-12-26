@@ -161,3 +161,30 @@ fn test_sanitize_error_for_log_redacts_secrets_and_preserves_context() {
     let plain = "Google Cloud API HTTP 403: PERMISSION_DENIED on proj-demo";
     assert_eq!(sanitize_error_for_log(plain), plain);
 }
+
+#[test]
+fn test_sanitize_error_for_log_redacts_escaped_json_secrets() {
+    let raw = r#"HTTP 500 upstream message: "{\"access_token\":\"ya29.escaped-secret\",\"privateKeyData\":\"YmFzZTY0ZXNj\",\"refresh_token\":\"rt_esc_secret\",\"client_secret\":\"cs_esc_secret\",\"id_token\":\"id_esc_secret\",\"private_key\":\"raw_pk\\nline2\",\"status\":\"PERMISSION_DENIED\"}""#;
+
+    let sanitized = sanitize_error_for_log(raw);
+    for leaked in [
+        "ya29.escaped-secret",
+        "YmFzZTY0ZXNj",
+        "rt_esc_secret",
+        "cs_esc_secret",
+        "id_esc_secret",
+        "raw_pk",
+        "line2",
+    ] {
+        assert!(
+            !sanitized.contains(leaked),
+            "expected escaped JSON secret '{}' to be redacted in: {}",
+            leaked,
+            sanitized
+        );
+    }
+    assert!(sanitized.contains("HTTP 500"));
+    assert!(sanitized.contains(r#"\"status\":\"PERMISSION_DENIED\""#));
+    assert!(sanitized.contains(r#"\"access_token\":\"[REDACTED]\""#));
+    assert!(sanitized.contains(r#"\"privateKeyData\":\"[REDACTED]\""#));
+}
