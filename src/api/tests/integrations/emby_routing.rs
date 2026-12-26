@@ -553,7 +553,7 @@ async fn test_jellyfin_inbound_webhook_boundaries_and_normalization() {
         enabled: true,
         host: "http://127.0.0.1:1".into(),
         public_host: "https://jf.example.test".into(),
-        api_key: "jf-key".into(),
+        api_key: String::new(),
         time_delay: 1,
         refresh_on_strm: true,
         refresh_on_metadata: true,
@@ -648,6 +648,21 @@ async fn test_jellyfin_inbound_webhook_boundaries_and_normalization() {
     assert!(
         !received.is_empty(),
         "expected Jellyfin ItemAdded webhook to dispatch custom notify"
+    );
+    let dispatched_text = format!(
+        "{}\n{}",
+        received[0]["title"].as_str().unwrap_or_default(),
+        received[0]["content"].as_str().unwrap_or_default()
+    );
+    assert!(
+        dispatched_text.contains("Jellyfin Arrival"),
+        "expected normalized Jellyfin title in dispatched payload, got: {}",
+        received[0]
+    );
+    assert!(
+        dispatched_text.contains("2026"),
+        "expected normalized Jellyfin year in dispatched payload, got: {}",
+        received[0]
     );
 
     notify_handle.abort();

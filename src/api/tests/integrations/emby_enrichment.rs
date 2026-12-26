@@ -1216,7 +1216,7 @@ async fn test_jellyfin_strm_audit_contract_and_force_refresh_boundaries() {
             "POST",
             "/api/emby/jf-audit-srv/audit",
             Some(&token),
-            r#"{"task_id":"task-jf-audit"}"#,
+            r#"{"task_id":"task-jf-audit","check_302":false}"#,
         ),
     )
     .await;
@@ -1244,7 +1244,12 @@ async fn test_jellyfin_strm_audit_contract_and_force_refresh_boundaries() {
     // Upstream 500 error from Jellyfin must map to 400 Bad Request without leaking API key.
     let (upstream_err_status, _, upstream_err_body) = call_router(
         state.clone(),
-        build_json_request("POST", "/api/emby/jf-err-srv/audit", Some(&token), "{}"),
+        build_json_request(
+            "POST",
+            "/api/emby/jf-err-srv/audit",
+            Some(&token),
+            r#"{"check_302":false}"#,
+        ),
     )
     .await;
     assert_eq!(upstream_err_status, StatusCode::BAD_REQUEST);
