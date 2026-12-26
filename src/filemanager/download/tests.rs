@@ -954,3 +954,660 @@ fn test_download_helper_path_range_and_archive_size_boundaries() {
         None
     );
 }
+
+#[test]
+fn test_archive_format_aliases_codes_and_content_types() {
+    assert_eq!(FmArchiveFormat::parse("").unwrap(), FmArchiveFormat::Zip);
+    assert_eq!(
+        FmArchiveFormat::parse("  ZIP_DEFLATE  ").unwrap(),
+        FmArchiveFormat::Zip
+    );
+    assert_eq!(
+        FmArchiveFormat::parse("zip-deflate").unwrap(),
+        FmArchiveFormat::Zip
+    );
+    assert_eq!(
+        FmArchiveFormat::parse("Zip-Store").unwrap(),
+        FmArchiveFormat::ZipStore
+    );
+    assert_eq!(
+        FmArchiveFormat::parse("STORE").unwrap(),
+        FmArchiveFormat::ZipStore
+    );
+    assert_eq!(
+        FmArchiveFormat::parse("TGZ").unwrap(),
+        FmArchiveFormat::TarGz
+    );
+    assert_eq!(
+        FmArchiveFormat::parse("gzip").unwrap(),
+        FmArchiveFormat::TarGz
+    );
+    assert_eq!(
+        FmArchiveFormat::parse(" TAR ").unwrap(),
+        FmArchiveFormat::Tar
+    );
+
+    assert_eq!(FmArchiveFormat::Zip.code(), "zip");
+    assert_eq!(FmArchiveFormat::ZipStore.code(), "zip_store");
+    assert_eq!(FmArchiveFormat::TarGz.code(), "tar_gz");
+    assert_eq!(FmArchiveFormat::Tar.code(), "tar");
+
+    assert_eq!(FmArchiveFormat::Zip.content_type(), "application/zip");
+    assert_eq!(FmArchiveFormat::ZipStore.content_type(), "application/zip");
+    assert_eq!(FmArchiveFormat::TarGz.content_type(), "application/gzip");
+    assert_eq!(FmArchiveFormat::Tar.content_type(), "application/x-tar");
+}
+
+#[test]
+fn test_range_parsing_and_passthrough_edge_cases() {
+    // Whitespace, single-byte files, exact last byte, and malformed headers.
+    assert_eq!(
+        parse_single_byte_range("  bytes= 10 - 20  ", 100),
+        Some((10, 20))
+    );
+    assert_eq!(parse_single_byte_range("bytes= - 5 ", 100), Some((95, 99)));
+    assert_eq!(parse_single_byte_range("bytes= 10 - ", 100), Some((10, 99)));
+    assert_eq!(parse_single_byte_range("bytes=99-99", 100), Some((99, 99)));
+    assert_eq!(parse_single_byte_range("bytes=99-", 100), Some((99, 99)));
+    assert_eq!(parse_single_byte_range("bytes=0-0", 1), Some((0, 0)));
+    assert_eq!(parse_single_byte_range("bytes=0-", 1), Some((0, 0)));
+    assert_eq!(parse_single_byte_range("bytes=-1", 1), Some((0, 0)));
+    assert_eq!(parse_single_byte_range("bytes=1-1", 1), None);
+    assert_eq!(
+        parse_single_byte_range("bytes=-18446744073709551615", 100),
+        Some((0, 99))
+    );
+    for invalid in [
+        "bytes=",
+        "bytes=-",
+        "bytes=abc-10",
+        "bytes=0-xyz",
+        "bytes=1-2-3",
+        "BYTES=0-10",
+        "bytes=99999999999999999999999999-",
+    ] {
+        assert_eq!(
+            parse_single_byte_range(invalid, 100),
+            None,
+            "expected None for '{}'",
+            invalid
+        );
+    }
+
+    // Passthrough range trimming, open-ended/single-byte, and exact 48-byte spec cap.
+    assert_eq!(
+        sanitize_passthrough_range("  bytes=0-100  "),
+        Some("bytes=0-100")
+    );
+    assert_eq!(sanitize_passthrough_range("bytes=0-"), Some("bytes=0-"));
+    assert_eq!(
+        sanitize_passthrough_range("bytes=50-50"),
+        Some("bytes=50-50")
+    );
+    assert_eq!(sanitize_passthrough_range("bytes="), None);
+    assert_eq!(sanitize_passthrough_range("bytes=-"), None);
+    assert_eq!(sanitize_passthrough_range("bytes=abc-"), None);
+    assert_eq!(sanitize_passthrough_range("bytes=0-abc"), None);
+    assert_eq!(sanitize_passthrough_range("bytes= 0-10"), None);
+    assert_eq!(sanitize_passthrough_range("items=0-10"), None);
+
+    // 48-byte spec (e.g. "0-" + 19 digits + leading zeros) vs 49-byte spec.
+    let spec_48 = format!("bytes={}-{}", "0".repeat(23), "0".repeat(24));
+    assert_eq!(spec_48.strip_prefix("bytes=").unwrap().len(), 48);
+    assert_eq!(sanitize_passthrough_range(&spec_48), Some(spec_48.as_str()));
+    let spec_49 = format!("bytes={}-{}", "0".repeat(24), "0".repeat(24));
+    assert_eq!(spec_49.strip_prefix("bytes=").unwrap().len(), 49);
+    assert_eq!(sanitize_passthrough_range(&spec_49), None);
+}
+
+#[test]
+fn test_archive_size_precompressed_ext_zip64_and_path_boundaries() {
+    // Precompressed extension matching is ASCII case-insensitive and ignores extensionless/dotfiles.
+    for pre in [
+        "VIDEO.MKV",
+        "Photo.JpEg",
+        "track.FLAC",
+        "clip.WEBM",
+        "bundle.7Z",
+        "archive.ZST",
+    ] {
+        assert!(
+            is_precompressed_media_ext(pre),
+            "expected precompressed: {}",
+            pre
+        );
+    }
+    for non_pre in [
+        "README",
+        ".mkv",
+        "file.",
+        "sub.srt",
+        "movie.nfo",
+        "pack.tar",
+    ] {
+        assert!(
+            !is_precompressed_media_ext(non_pre),
+            "expected non-precompressed: {}",
+            non_pre
+        );
+    }
+
+    // should_use_zip64 boundaries: empty, cumulative threshold, and u16::MAX entry count.
+    assert!(!should_use_zip64(&[]));
+    let half_threshold = ZIP64_THRESHOLD_BYTES / 2;
+    let two_entries = vec![
+        ArchiveSourceEntry::Cloud {
+            archive_path: "a.bin".into(),
+            node_id: "1".into(),
+            size: half_threshold,
+        },
+        ArchiveSourceEntry::Cloud {
+            archive_path: "b.bin".into(),
+            node_id: "2".into(),
+            size: half_threshold,
+        },
+    ];
+    assert!(should_use_zip64(&two_entries));
+    let max_u16_entries: Vec<ArchiveSourceEntry> = (0..u16::MAX as usize)
+        .map(|i| ArchiveSourceEntry::Cloud {
+            archive_path: format!("f{i}"),
+            node_id: format!("n{i}"),
+            size: 0,
+        })
+        .collect();
+    assert!(should_use_zip64(&max_u16_entries));
+    assert!(!should_use_zip64(&max_u16_entries[..u16::MAX as usize - 1]));
+
+    // Empty archive exact sizes and TAR 100/101 and 511/512 name length boundaries.
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::ZipStore, &[], false),
+        Some(22)
+    );
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::ZipStore, &[], true),
+        Some(98)
+    );
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::Tar, &[], false),
+        Some(1024)
+    );
+
+    let make_tar_entry = |name_len: usize, size: u64| {
+        vec![ArchiveSourceEntry::Cloud {
+            archive_path: "a".repeat(name_len),
+            node_id: "n".into(),
+            size,
+        }]
+    };
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::Tar, &make_tar_entry(100, 0), false),
+        Some(1024 + 512)
+    );
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::Tar, &make_tar_entry(101, 0), false),
+        Some(1024 + 512 + 512 + 512)
+    );
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::Tar, &make_tar_entry(511, 512), false),
+        Some(1024 + 512 + 512 + 512 + 512)
+    );
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::Tar, &make_tar_entry(512, 512), false),
+        Some(1024 + 512 + 1024 + 512 + 512)
+    );
+
+    // Path sanitization: repeated separators, empty/control-only, exact 1024 vs 1025, 4-byte UTF-8 leaf.
+    assert_eq!(sanitize_entry_rel_path("///a\\\\b///"), "a/b");
+    assert_eq!(sanitize_entry_rel_path(""), "file");
+    assert_eq!(sanitize_entry_rel_path("./../."), "file");
+    assert_eq!(sanitize_entry_rel_path("\x00\x01\x1f"), "file");
+    assert_eq!(sanitize_entry_rel_path("C:\\..\\."), "file");
+    assert_eq!(
+        sanitize_entry_rel_path("C:D:folder/he\x00llo.txt"),
+        "folder/hello.txt"
+    );
+
+    let exact_1024 = format!("{}/{}", "d".repeat(511), "f".repeat(512));
+    assert_eq!(exact_1024.len(), 1024);
+    assert_eq!(sanitize_entry_rel_path(&exact_1024), exact_1024);
+
+    let emoji_leaf = "🎬".repeat(70);
+    let over_1024 = format!("{}/{}", "d".repeat(900), emoji_leaf);
+    let sanitized_over = sanitize_entry_rel_path(&over_1024);
+    assert_eq!(sanitized_over.len(), 240);
+    assert_eq!(sanitized_over.chars().count(), 60);
+
+    // Deduplication skips already-occupied numbered slots.
+    let mut used = HashSet::from(["a.txt".to_string(), "a (2).txt".to_string()]);
+    assert_eq!(
+        deduplicate_entry_path("a.txt".into(), &mut used),
+        "a (3).txt"
+    );
+}
+
+#[test]
+fn test_tar_header_checksums_size_boundaries_padding_and_layout_contiguity() {
+    fn verify_ustar_checksum(block: &[u8]) {
+        assert_eq!(block.len(), 512);
+        assert_eq!(&block[257..263], b"ustar\0");
+        assert_eq!(&block[263..265], b"00");
+        let stored_str = std::str::from_utf8(&block[148..154]).unwrap();
+        let stored = u32::from_str_radix(stored_str, 8).unwrap();
+        let computed: u32 = block
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| {
+                if (148..156).contains(&i) {
+                    b' ' as u32
+                } else {
+                    b as u32
+                }
+            })
+            .sum();
+        assert_eq!(stored, computed);
+    }
+
+    // write_tar_size boundaries: 0, max octal (8 GiB - 1), exact 8 GiB, u64::MAX.
+    let mut buf = [0u8; 12];
+    write_tar_size(&mut buf, 0);
+    assert_eq!(&buf, b"00000000000\0");
+
+    let max_octal = 0o77_777_777_777u64;
+    write_tar_size(&mut buf, max_octal);
+    assert_eq!(&buf, b"77777777777\0");
+
+    write_tar_size(&mut buf, max_octal + 1);
+    assert_eq!(buf[0], 0x80);
+    assert_eq!(
+        u64::from_be_bytes(buf[4..12].try_into().unwrap()),
+        max_octal + 1
+    );
+
+    write_tar_size(&mut buf, u64::MAX);
+    assert_eq!(buf[0], 0x80);
+    assert_eq!(u64::from_be_bytes(buf[4..12].try_into().unwrap()), u64::MAX);
+
+    // 100-byte name -> 1 block; 101-byte name -> 3 blocks; 512-byte name -> 4 blocks.
+    let mut hdr100 = Vec::new();
+    write_tar_entry_header(&mut hdr100, &"a".repeat(100), 12, 1_700_000_000).unwrap();
+    assert_eq!(hdr100.len(), 512);
+    verify_ustar_checksum(&hdr100[..512]);
+    assert_eq!(hdr100[156], b'0');
+
+    let mut hdr101 = Vec::new();
+    let name101 = "b".repeat(101);
+    write_tar_entry_header(&mut hdr101, &name101, 12, 1_700_000_000).unwrap();
+    assert_eq!(hdr101.len(), 1536);
+    verify_ustar_checksum(&hdr101[0..512]);
+    assert_eq!(hdr101[156], b'L');
+    assert_eq!(&hdr101[512..512 + 101], name101.as_bytes());
+    assert_eq!(hdr101[512 + 101], 0);
+    verify_ustar_checksum(&hdr101[1024..1536]);
+    assert_eq!(hdr101[1024 + 156], b'0');
+
+    let mut hdr512 = Vec::new();
+    write_tar_entry_header(&mut hdr512, &"c".repeat(512), 0, 1_700_000_000).unwrap();
+    assert_eq!(hdr512.len(), 2048);
+    verify_ustar_checksum(&hdr512[0..512]);
+    verify_ustar_checksum(&hdr512[1536..2048]);
+
+    // write_tar_padding boundary values.
+    for (size, expected_pad) in [(0, 0), (1, 511), (511, 1), (512, 0), (513, 511)] {
+        let mut pad_buf = Vec::new();
+        write_tar_padding(&mut pad_buf, size).unwrap();
+        assert_eq!(pad_buf.len(), expected_pad);
+        assert!(pad_buf.iter().all(|&b| b == 0));
+    }
+
+    // build_tar_virtual_layout contiguity for empty, 0-byte, and exact 512-byte entries.
+    let empty_layout = build_tar_virtual_layout(&[], 0);
+    assert_eq!(empty_layout.total_size, 1024);
+    assert_eq!(empty_layout.segments.len(), 1);
+
+    let mixed_entries = vec![
+        ArchiveSourceEntry::Cloud {
+            archive_path: "zero.bin".into(),
+            node_id: "z".into(),
+            size: 0,
+        },
+        ArchiveSourceEntry::Cloud {
+            archive_path: "exact.bin".into(),
+            node_id: "e".into(),
+            size: 512,
+        },
+    ];
+    let mixed_layout = build_tar_virtual_layout(&mixed_entries, 1_700_000_000);
+    assert_eq!(mixed_layout.total_size, 512 + 512 + 512 + 1024);
+    let mut cursor = 0u64;
+    for seg in &mixed_layout.segments {
+        match seg {
+            TarVirtualSegment::Bytes { offset, data } => {
+                assert_eq!(*offset, cursor);
+                cursor += data.len() as u64;
+            }
+            TarVirtualSegment::Entry { offset, size, .. } => {
+                assert_eq!(*offset, cursor);
+                cursor += *size;
+            }
+        }
+    }
+    assert_eq!(cursor, mixed_layout.total_size);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_zip_encoder_protocol_errors_and_empty_or_zero_byte_archives() {
+    // Nested StartEntry -> InvalidInput.
+    let (raw_tx, raw_rx) = mpsc::channel(4);
+    let (tx, _rx) = mpsc::channel(4);
+    let worker = tokio::task::spawn_blocking(move || {
+        run_zip_encoder_blocking(raw_rx, tx, false, 1, None, None)
+    });
+    raw_tx
+        .send(ZipEncoderMsg::StartEntry {
+            name: b"a.txt".to_vec(),
+            use_deflate: false,
+        })
+        .await
+        .unwrap();
+    raw_tx
+        .send(ZipEncoderMsg::StartEntry {
+            name: b"b.txt".to_vec(),
+            use_deflate: false,
+        })
+        .await
+        .unwrap();
+    let err = worker.await.unwrap().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+    // Data without StartEntry -> InvalidInput.
+    let (raw_tx, raw_rx) = mpsc::channel(4);
+    let (tx, _rx) = mpsc::channel(4);
+    let worker = tokio::task::spawn_blocking(move || {
+        run_zip_encoder_blocking(raw_rx, tx, false, 1, None, None)
+    });
+    raw_tx
+        .send(ZipEncoderMsg::Data(Bytes::from_static(b"orphan")))
+        .await
+        .unwrap();
+    let err = worker.await.unwrap().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+    // EndEntry without StartEntry -> InvalidInput.
+    let (raw_tx, raw_rx) = mpsc::channel(4);
+    let (tx, _rx) = mpsc::channel(4);
+    let worker = tokio::task::spawn_blocking(move || {
+        run_zip_encoder_blocking(raw_rx, tx, false, 1, None, None)
+    });
+    raw_tx.send(ZipEncoderMsg::EndEntry).await.unwrap();
+    let err = worker.await.unwrap().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+    // Finish while entry is still open -> InvalidInput.
+    let (raw_tx, raw_rx) = mpsc::channel(4);
+    let (tx, _rx) = mpsc::channel(4);
+    let worker = tokio::task::spawn_blocking(move || {
+        run_zip_encoder_blocking(raw_rx, tx, false, 1, None, None)
+    });
+    raw_tx
+        .send(ZipEncoderMsg::StartEntry {
+            name: b"open.txt".to_vec(),
+            use_deflate: true,
+        })
+        .await
+        .unwrap();
+    raw_tx.send(ZipEncoderMsg::Finish).await.unwrap();
+    let err = worker.await.unwrap().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+    // Empty ZIP32 (22 bytes) and ZIP64 (98 bytes), plus zero-byte entry in Store and Deflate modes.
+    for (use_zip64, expected_empty_len) in [(false, 22usize), (true, 98usize)] {
+        let (raw_tx, raw_rx) = mpsc::channel(4);
+        let (tx, mut rx) = mpsc::channel(4);
+        let worker = tokio::task::spawn_blocking(move || {
+            run_zip_encoder_blocking(raw_rx, tx, use_zip64, 0, None, None)
+        });
+        raw_tx.send(ZipEncoderMsg::Finish).await.unwrap();
+        drop(raw_tx);
+        let mut out = Vec::new();
+        while let Some(chunk) = rx.recv().await {
+            out.extend_from_slice(&chunk.unwrap());
+        }
+        worker.await.unwrap().unwrap();
+        assert_eq!(out.len(), expected_empty_len);
+    }
+
+    for use_deflate in [false, true] {
+        let (raw_tx, raw_rx) = mpsc::channel(4);
+        let (tx, mut rx) = mpsc::channel(4);
+        let worker = tokio::task::spawn_blocking(move || {
+            run_zip_encoder_blocking(raw_rx, tx, false, 1, None, None)
+        });
+        raw_tx
+            .send(ZipEncoderMsg::StartEntry {
+                name: b"empty.txt".to_vec(),
+                use_deflate,
+            })
+            .await
+            .unwrap();
+        raw_tx.send(ZipEncoderMsg::EndEntry).await.unwrap();
+        raw_tx.send(ZipEncoderMsg::Finish).await.unwrap();
+        drop(raw_tx);
+        let mut out = Vec::new();
+        while let Some(chunk) = rx.recv().await {
+            out.extend_from_slice(&chunk.unwrap());
+        }
+        worker.await.unwrap().unwrap();
+        assert_eq!(&out[0..4], &0x0403_4b50u32.to_le_bytes());
+        assert!(out.windows(4).any(|w| w == 0x0605_4b50u32.to_le_bytes()));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_tar_range_trailer_only_missing_cloud_ctx_and_cancellation() {
+    // Trailer-only range must succeed without opening the missing local file.
+    let missing_path = PathBuf::from("/nonexistent/should_not_be_opened.bin");
+    let entries = vec![ArchiveSourceEntry::Local {
+        archive_path: "never_opened.bin".into(),
+        disk_path: missing_path,
+        size: 100,
+    }];
+    let layout = build_tar_virtual_layout(&entries, 1_700_000_000);
+    let trailer_start = layout.total_size - 1024;
+    let (tx, mut rx) = mpsc::channel(4);
+    let ctx = ArchiveSourceCtx {
+        coord: None,
+        cloud_ctx: &None,
+        cancel: None,
+        byte_tracker: None,
+    };
+    produce_tar_range_entries(
+        &ctx,
+        &entries,
+        &layout,
+        (trailer_start, layout.total_size - 1),
+        tx,
+    )
+    .await
+    .expect("trailer-only range should not touch disk");
+    let mut trailer = Vec::new();
+    while let Some(chunk) = rx.recv().await {
+        trailer.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(trailer.len(), 1024);
+    assert!(trailer.iter().all(|&b| b == 0));
+
+    // Pre-cancelled JobControl aborts produce_tar_range_entries immediately.
+    let ctrl = JobControl::new();
+    ctrl.cancel();
+    let (tx, _rx) = mpsc::channel(4);
+    let cancel_ctx = ArchiveSourceCtx {
+        coord: None,
+        cloud_ctx: &None,
+        cancel: Some(&ctrl),
+        byte_tracker: None,
+    };
+    let err = produce_tar_range_entries(&cancel_ctx, &entries, &layout, (0, 0), tx)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("归档流已取消"));
+
+    // Cloud entry without coord returns descriptive context error.
+    let cloud_entries = vec![ArchiveSourceEntry::Cloud {
+        archive_path: "cloud.bin".into(),
+        node_id: "node1".into(),
+        size: 64,
+    }];
+    let cloud_layout = build_tar_virtual_layout(&cloud_entries, 1_700_000_000);
+    let (tx, _rx) = mpsc::channel(4);
+    let err = produce_tar_range_entries(&ctx, &cloud_entries, &cloud_layout, (512, 520), tx)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("缺少云端调度上下文"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_stream_prepared_archive_head_and_shutdown_and_plan_validation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let empty_dir = tmp.path().join("empty_media");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&empty_dir).unwrap();
+
+    let db = crate::db::Database::open(&data_dir.join("stream_head.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.logging.log_save_enabled = false;
+    cfg.file_manager_roots.push(crate::models::FileManagerRoot {
+        id: "root-empty".into(),
+        name: "Empty".into(),
+        path: empty_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+    let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher)
+        .with_disk_logging_disabled()
+        .with_allowed_local_roots(vec![empty_dir.clone()])
+        .with_shutdown_rx(shutdown_rx);
+
+    // prepare_archive_plan validation errors: empty items, bad format, empty directory.
+    let empty_req = FmDownloadArchiveReq {
+        medium: "local".into(),
+        drive_id: String::new(),
+        item_ids: vec![],
+        format: "zip".into(),
+        archive_name: None,
+    };
+    assert!(prepare_archive_plan(&coord, &empty_req).await.is_err());
+
+    let bad_fmt_req = FmDownloadArchiveReq {
+        medium: "local".into(),
+        drive_id: String::new(),
+        item_ids: vec![empty_dir.to_string_lossy().to_string()],
+        format: "7z".into(),
+        archive_name: None,
+    };
+    assert!(prepare_archive_plan(&coord, &bad_fmt_req).await.is_err());
+
+    let empty_dir_req = FmDownloadArchiveReq {
+        medium: "local".into(),
+        drive_id: String::new(),
+        item_ids: vec![empty_dir.to_string_lossy().to_string()],
+        format: "tar".into(),
+        archive_name: None,
+    };
+    let empty_dir_err = prepare_archive_plan(&coord, &empty_dir_req)
+        .await
+        .unwrap_err();
+    assert!(empty_dir_err.to_string().contains("空目录无法打包"));
+
+    // stream_prepared_archive HEAD responses for Tar (200/206/416) and Zip/ZipStore/TarGz.
+    let entries = vec![ArchiveSourceEntry::Cloud {
+        archive_path: "demo.txt".into(),
+        node_id: "n1".into(),
+        size: 100,
+    }];
+    let tar_layout = Arc::new(build_tar_virtual_layout(&entries, 1_700_000_000));
+    let total_tar = tar_layout.total_size;
+    let tar_plan = Arc::new(PreparedArchivePlan {
+        filename: "demo.tar".into(),
+        format: FmArchiveFormat::Tar,
+        file_count: 1,
+        total_bytes: 100,
+        use_zip64: false,
+        created_mtime: 1_700_000_000,
+        cloud_ctx: None,
+        entries: entries.clone(),
+        tar_layout: Some(tar_layout),
+    });
+
+    let head_ok = stream_prepared_archive(coord.clone(), Arc::clone(&tar_plan), None, true, None)
+        .expect("HEAD tar should succeed");
+    assert_eq!(head_ok.status, StatusCode::OK);
+    assert_eq!(head_ok.content_length, Some(total_tar));
+    assert!(head_ok.accept_ranges);
+    assert!(head_ok.content_range.is_none());
+
+    let head_partial = stream_prepared_archive(
+        coord.clone(),
+        Arc::clone(&tar_plan),
+        Some("bytes=0-99"),
+        true,
+        None,
+    )
+    .expect("HEAD tar range should succeed");
+    assert_eq!(head_partial.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(head_partial.content_length, Some(100));
+    assert_eq!(
+        head_partial.content_range.as_deref(),
+        Some(format!("bytes 0-99/{}", total_tar).as_str())
+    );
+
+    let head_416 = stream_prepared_archive(
+        coord.clone(),
+        Arc::clone(&tar_plan),
+        Some("bytes=999999-"),
+        true,
+        None,
+    )
+    .expect("HEAD invalid range should return 416");
+    assert_eq!(head_416.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(head_416.content_length, Some(0));
+    assert_eq!(
+        head_416.content_range.as_deref(),
+        Some(format!("bytes */{}", total_tar).as_str())
+    );
+
+    for (format, expect_len) in [
+        (FmArchiveFormat::Zip, None),
+        (
+            FmArchiveFormat::ZipStore,
+            compute_exact_archive_size(FmArchiveFormat::ZipStore, &entries, false),
+        ),
+        (FmArchiveFormat::TarGz, None),
+    ] {
+        let plan = Arc::new(PreparedArchivePlan {
+            filename: format!("demo.{}", format.ext()),
+            format,
+            file_count: 1,
+            total_bytes: 100,
+            use_zip64: false,
+            created_mtime: 1_700_000_000,
+            cloud_ctx: None,
+            entries: entries.clone(),
+            tar_layout: None,
+        });
+        let head = stream_prepared_archive(coord.clone(), plan, Some("bytes=0-10"), true, None)
+            .expect("HEAD non-tar should succeed");
+        assert_eq!(head.status, StatusCode::OK);
+        assert_eq!(head.content_length, expect_len);
+        assert!(!head.accept_ranges);
+    }
+
+    // Once coordinator begins shutdown, non-HEAD streaming must return None.
+    let _ = shutdown_tx.send(true);
+    assert!(
+        stream_prepared_archive(coord, tar_plan, None, false, None).is_none(),
+        "stream_prepared_archive must reject new streams during shutdown"
+    );
+}

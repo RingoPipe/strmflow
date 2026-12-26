@@ -22,9 +22,8 @@ pub(in crate::filemanager::download) fn sanitize_archive_base_name(raw: &str) ->
 
 pub(in crate::filemanager::download) fn sanitize_entry_rel_path(raw: &str) -> String {
     const MAX_ARCHIVE_PATH_BYTES: usize = 1024;
-    let norm = raw.replace('\\', "/");
     let mut parts: Vec<String> = Vec::new();
-    for seg in norm.split('/') {
+    for seg in raw.split(['/', '\\']) {
         let clean: String = seg.chars().filter(|c| !c.is_control()).collect();
         let mut s = clean.trim();
         while s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
@@ -69,11 +68,14 @@ pub(in crate::filemanager::download) fn deduplicate_entry_path(
         None => (None, candidate.as_str()),
     };
     let (stem, ext) = match file_part.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s, format!(".{}", e)),
-        _ => (file_part, String::new()),
+        Some((s, e)) if !s.is_empty() => (s, Some(e)),
+        _ => (file_part, None),
     };
     for idx in 2..=9999 {
-        let next_name = format!("{} ({}){}", stem, idx, ext);
+        let next_name = match ext {
+            Some(e) => format!("{} ({}).{}", stem, idx, e),
+            None => format!("{} ({})", stem, idx),
+        };
         let full = match prefix {
             Some(p) => format!("{}/{}", p, next_name),
             None => next_name,

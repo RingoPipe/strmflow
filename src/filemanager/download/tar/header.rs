@@ -41,17 +41,18 @@ fn build_tar_header_block(name_bytes: &[u8], size: u64, typeflag: u8, mtime: u64
     hdr
 }
 
+static ZERO_TAR_BLOCK: [u8; 512] = [0u8; 512];
+
 pub(super) fn build_tar_entry_header_bytes(path: &str, size: u64, mtime: u64) -> Vec<u8> {
     let path_bytes = path.as_bytes();
     let mut out = Vec::with_capacity(if path_bytes.len() > 100 { 1536 } else { 512 });
     if path_bytes.len() > 100 {
-        let mut long_name = path_bytes.to_vec();
-        long_name.push(0);
-        let long_hdr =
-            build_tar_header_block(b"././@LongLink", long_name.len() as u64, b'L', mtime);
+        let long_name_len = path_bytes.len() + 1;
+        let long_hdr = build_tar_header_block(b"././@LongLink", long_name_len as u64, b'L', mtime);
         out.extend_from_slice(&long_hdr);
-        out.extend_from_slice(&long_name);
-        let pad = (512 - (long_name.len() % 512)) % 512;
+        out.extend_from_slice(path_bytes);
+        out.push(0);
+        let pad = (512 - (long_name_len % 512)) % 512;
         if pad > 0 {
             out.resize(out.len() + pad, 0);
         }
@@ -77,7 +78,7 @@ pub(in crate::filemanager::download) fn write_tar_padding<W: Write>(
 ) -> std::io::Result<()> {
     let rem = (size % 512) as usize;
     if rem > 0 {
-        w.write_all(&vec![0u8; 512 - rem])?;
+        w.write_all(&ZERO_TAR_BLOCK[..512 - rem])?;
     }
     Ok(())
 }

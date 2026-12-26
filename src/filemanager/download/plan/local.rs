@@ -104,14 +104,16 @@ pub(super) async fn collect_local_archive_entries(
 fn build_local_walk_rel_path(base_name: &str, target: &Path, entry_path: &Path) -> String {
     let rel_sub = entry_path.strip_prefix(target).unwrap_or(entry_path);
     let rel_joined = Path::new(base_name).join(rel_sub);
-    rel_joined
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().to_string()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+    let mut out = String::new();
+    for comp in rel_joined.components() {
+        if let Component::Normal(s) = comp {
+            if !out.is_empty() {
+                out.push('/');
+            }
+            out.push_str(&s.to_string_lossy());
+        }
+    }
+    out
 }
 
 #[cfg(test)]

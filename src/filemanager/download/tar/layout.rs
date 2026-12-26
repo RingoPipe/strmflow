@@ -42,14 +42,8 @@ pub(in crate::filemanager::download) fn build_tar_virtual_layout(
     let mut segments = Vec::with_capacity(entries.len() * 3 + 1);
     let mut cursor: u64 = 0;
     for (entry_idx, entry) in entries.iter().enumerate() {
-        let (archive_path, size) = match entry {
-            ArchiveSourceEntry::Local {
-                archive_path, size, ..
-            }
-            | ArchiveSourceEntry::Cloud {
-                archive_path, size, ..
-            } => (archive_path.as_str(), *size),
-        };
+        let archive_path = entry.archive_path();
+        let size = entry.size();
         let hdr = build_tar_entry_header_bytes(archive_path, size, mtime);
         let hdr_len = hdr.len() as u64;
         segments.push(TarVirtualSegment::Bytes {
