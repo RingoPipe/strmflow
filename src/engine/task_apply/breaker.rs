@@ -179,3 +179,286 @@ pub(super) async fn evaluate_planned_deletes_circuit_breaker(
 
     Ok((None, None))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::task_apply::state::{
+        PendingFolderDelete, PendingMetaDelete, PendingStrmDelete,
+    };
+    use crate::engine::task_apply::test_harness::{make_test_coord, make_test_task};
+    use tempfile::TempDir;
+
+    #[test]
+    fn dedupe_and_prune_strm_roots_collapses_nested_and_keeps_disjoint_siblings() {
+        let tmp = TempDir::new().unwrap();
+        let parent = tmp.path().join("media");
+        let nested = parent.join("movies");
+        let sibling = tmp.path().join("media2");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+
+        let pruned = dedupe_and_prune_strm_roots(vec![
+            nested.clone(),
+            parent.clone(),
+            parent.clone(),
+            sibling.clone(),
+            PathBuf::new(),
+        ]);
+
+        assert_eq!(pruned.len(), 2);
+        assert!(pruned.contains(&parent));
+        assert!(pruned.contains(&sibling));
+        assert!(!pruned.contains(&nested));
+    }
+
+    #[tokio::test]
+    async fn count_existing_strms_for_breaker_handles_not_needed_bounded_and_unbounded() {
+        let tmp = TempDir::new().unwrap();
+        let root_a = tmp.path().join("a");
+        let nested_a = root_a.join("sub");
+        let root_b = tmp.path().join("b");
+        std::fs::create_dir_all(&nested_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+
+        for i in 0..3 {
+            std::fs::write(root_a.join(format!("a{i}.strm")), "x").unwrap();
+        }
+        std::fs::write(nested_a.join("n0.strm"), "x").unwrap();
+        for i in 0..4 {
+            std::fs::write(root_b.join(format!("b{i}.strm")), "x").unwrap();
+        }
+
+        let roots = vec![nested_a, root_a, root_b];
+
+        assert_eq!(
+            count_existing_strms_for_breaker(
+                CircuitBreakerScanRequirement::NotNeeded,
+                0,
+                roots.clone()
+            )
+            .await
+            .unwrap(),
+            0
+        );
+        // When recent_net_deletes already meets or exceeds the bounded limit, disk_limit == 0.
+        assert_eq!(
+            count_existing_strms_for_breaker(
+                CircuitBreakerScanRequirement::Bounded(5),
+                5,
+                roots.clone()
+            )
+            .await
+            .unwrap(),
+            0
+        );
+        // Bounded scan stops once disk_limit (limit - recent_net_deletes) is reached.
+        assert_eq!(
+            count_existing_strms_for_breaker(
+                CircuitBreakerScanRequirement::Bounded(6),
+                2,
+                roots.clone()
+            )
+            .await
+            .unwrap(),
+            4
+        );
+        // Unbounded scan deduplicates overlapping roots so nested_a is not double-counted.
+        assert_eq!(
+            count_existing_strms_for_breaker(CircuitBreakerScanRequirement::Unbounded, 0, roots)
+                .await
+                .unwrap(),
+            8
+        );
+    }
+
+    #[tokio::test]
+    async fn evaluate_planned_deletes_respects_dry_run_net_zero_and_exact_count_boundary() {
+        let tmp = TempDir::new().unwrap();
+        let (_db, coord) = make_test_coord(&tmp.path().join("cb_bounds.db"));
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        for i in 0..10 {
+            std::fs::write(strm_root.join(format!("keep{i}.strm")), "x").unwrap();
+        }
+
+        let mut task = make_test_task("t_cb", "CBTask", "drv_1", &strm_root);
+        task.circuit_breaker_enabled = true;
+        task.max_delete_count = 2;
+        task.max_delete_ratio = 0.99;
+
+        let mk_plan = |count: usize| {
+            let mut plan = TaskApplyPlan::default();
+            plan.strm_roots.push(strm_root.clone());
+            for i in 0..count {
+                plan.pending_strm_deletes.push(PendingStrmDelete {
+                    local_path: strm_root.join(format!("d{i}.strm")),
+                    rel_label: format!("d{i}.strm"),
+                    mapping_strm_root: strm_root.clone(),
+                    cloud_full_path: format!("/Movies/d{i}.mkv"),
+                });
+            }
+            plan
+        };
+
+        // Dry run never trips even above threshold.
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = mk_plan(5);
+        let (batch, log) =
+            evaluate_planned_deletes_circuit_breaker(&coord, &task, true, 0, &mut stats, &mut plan)
+                .await
+                .unwrap();
+        assert!(batch.is_none() && log.is_none());
+        assert!(!stats.circuit_breaker_triggered);
+
+        // Net-zero deletes (creates offset deletes) never trip.
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = mk_plan(4);
+        let (batch, log) = evaluate_planned_deletes_circuit_breaker(
+            &coord, &task, false, 4, &mut stats, &mut plan,
+        )
+        .await
+        .unwrap();
+        assert!(batch.is_none() && log.is_none());
+
+        // Exact boundary (net_deletes == max_delete_count) does not trip.
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = mk_plan(2);
+        let (batch, log) = evaluate_planned_deletes_circuit_breaker(
+            &coord, &task, false, 0, &mut stats, &mut plan,
+        )
+        .await
+        .unwrap();
+        assert!(batch.is_none() && log.is_none());
+
+        // One above boundary (net_deletes == max_delete_count + 1) trips and clears pending deletes.
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = mk_plan(3);
+        let dup_meta = strm_root.join("dup.nfo");
+        for _ in 0..2 {
+            plan.pending_meta_deletes.push(PendingMetaDelete {
+                local_path: dup_meta.clone(),
+                rel_label: "dup.nfo".into(),
+                error_prefix: "err",
+                sample_action: None,
+                downstream_event: None,
+            });
+        }
+        let (batch, log) = evaluate_planned_deletes_circuit_breaker(
+            &coord, &task, false, 0, &mut stats, &mut plan,
+        )
+        .await
+        .unwrap();
+        let batch = batch.expect("expected circuit breaker batch");
+        assert!(log.is_some());
+        assert!(stats.circuit_breaker_triggered);
+        assert_eq!(
+            stats.pending_approval_id.as_deref(),
+            Some(batch.id.as_str())
+        );
+        assert_eq!(batch.delete_strm_paths.len(), 3);
+        assert_eq!(batch.delete_meta_paths.len(), 1);
+        assert!(plan.pending_strm_deletes.is_empty());
+        assert!(plan.pending_meta_deletes.is_empty());
+        assert_eq!(plan.extra_broadcasts.len(), 1);
+        assert_eq!(plan.extra_broadcasts[0].event_kind, "circuit_breaker");
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn evaluate_planned_deletes_trips_on_windowed_history_and_folder_estimates() {
+        let tmp = TempDir::new().unwrap();
+        let (_db, coord) = make_test_coord(&tmp.path().join("cb_window.db"));
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        for i in 0..10 {
+            std::fs::write(strm_root.join(format!("keep{i}.strm")), "x").unwrap();
+        }
+
+        let mut task = make_test_task("t_win", "WinTask", "drv_1", &strm_root);
+        task.circuit_breaker_enabled = true;
+        task.max_delete_count = 3;
+        task.max_delete_ratio = 0.99;
+
+        // Record 2 recent deletes in the rolling window so a folder with 2 estimated STRMs trips (> 3).
+        coord.record_task_deletes(&task.id, 2).await.unwrap();
+
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = TaskApplyPlan::default();
+        plan.strm_roots.push(strm_root.clone());
+        plan.pending_folder_deletes.push(PendingFolderDelete {
+            local_path: strm_root.join("Show"),
+            rel_label: "Show".into(),
+            est_strm_count: 2,
+            mapping_strm_root: strm_root.clone(),
+            cloud_full_path: "/Movies/Show".into(),
+        });
+
+        let (batch, log) = evaluate_planned_deletes_circuit_breaker(
+            &coord, &task, false, 0, &mut stats, &mut plan,
+        )
+        .await
+        .unwrap();
+        let batch = batch.expect("windowed history + folder estimate should trip breaker");
+        assert!(log.is_some());
+        assert_eq!(batch.delete_folder_paths.len(), 1);
+        assert!(plan.pending_folder_deletes.is_empty());
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn evaluate_planned_deletes_trips_on_ratio_limit_and_skips_when_disabled() {
+        let tmp = TempDir::new().unwrap();
+        let (_db, coord) = make_test_coord(&tmp.path().join("cb_ratio.db"));
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        for i in 0..100 {
+            std::fs::write(strm_root.join(format!("item{i}.strm")), "x").unwrap();
+        }
+
+        let mut task = make_test_task("t_ratio", "RatioTask", "drv_1", &strm_root);
+        task.circuit_breaker_enabled = true;
+        task.max_delete_count = 100;
+        task.max_delete_ratio = 0.25;
+
+        let mk_plan = || {
+            let mut plan = TaskApplyPlan::default();
+            plan.strm_roots.push(strm_root.clone());
+            for i in 0..51 {
+                plan.pending_strm_deletes.push(PendingStrmDelete {
+                    local_path: strm_root.join(format!("item{i}.strm")),
+                    rel_label: format!("item{i}.strm"),
+                    mapping_strm_root: strm_root.clone(),
+                    cloud_full_path: format!("/Movies/item{i}.mkv"),
+                });
+            }
+            plan
+        };
+
+        // 51 of 100 surviving STRMs (51%) exceeds max_delete_ratio (25%) while below count limit.
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = mk_plan();
+        let (batch, log) = evaluate_planned_deletes_circuit_breaker(
+            &coord, &task, false, 0, &mut stats, &mut plan,
+        )
+        .await
+        .unwrap();
+        assert!(batch.is_some());
+        assert_eq!(log.map(|(r, _)| r), Some(CircuitBreakerReason::Ratio));
+
+        // Disabled breaker never trips even at 51%.
+        task.circuit_breaker_enabled = false;
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = mk_plan();
+        let (batch, log) = evaluate_planned_deletes_circuit_breaker(
+            &coord, &task, false, 0, &mut stats, &mut plan,
+        )
+        .await
+        .unwrap();
+        assert!(batch.is_none() && log.is_none());
+
+        coord.shutdown_log_writer().await;
+    }
+}

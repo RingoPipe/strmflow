@@ -110,3 +110,171 @@ pub(in super::super) async fn enqueue_folder_delete_if_exists(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::overlay::IncrementalApplySnapshot;
+    use crate::engine::task_apply::state::TaskApplyRules;
+    use crate::engine::task_apply::test_harness::make_test_task;
+    use tempfile::TempDir;
+
+    fn mk_moved_change(old_name: &str) -> ResolvedCloudChange {
+        ResolvedCloudChange {
+            file_id: "f1".into(),
+            is_dir: false,
+            old_path: Some(format!("/Movies/{old_name}")),
+            new_path: Some(format!("/Movies/New_{old_name}")),
+            old_parent_id: "drv1".into(),
+            old_name: old_name.into(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_moved_file_old_location_enqueues_present_and_errors_on_unsafe() {
+        let tmp = TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        std::fs::write(strm_root.join("Old.strm"), "x").unwrap();
+        std::fs::write(strm_root.join("Old.nfo"), "<nfo/>").unwrap();
+
+        let task = make_test_task("t1", "T1", "drv1", &strm_root);
+        let rules = TaskApplyRules::from_task(&task);
+        let snap = IncrementalApplySnapshot::default();
+        let ctx = TaskClassifyCtx {
+            monitor_prefix: "/Movies",
+            m_strm_root: &strm_root,
+            scoped_task: &task,
+            apply_snapshot: &snap,
+            rules: &rules,
+            dry_run: false,
+        };
+
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = TaskApplyPlan::default();
+
+        handle_moved_file_old_location(
+            &mk_moved_change("Old.mkv"),
+            "Old.mkv".into(),
+            "/Movies/Old.mkv".into(),
+            &ctx,
+            &mut stats,
+            &mut plan,
+        )
+        .await
+        .unwrap();
+        handle_moved_file_old_location(
+            &mk_moved_change("Missing.mkv"),
+            "Missing.mkv".into(),
+            "/Movies/Missing.mkv".into(),
+            &ctx,
+            &mut stats,
+            &mut plan,
+        )
+        .await
+        .unwrap();
+        handle_moved_file_old_location(
+            &mk_moved_change("Old.nfo"),
+            "Old.nfo".into(),
+            "/Movies/Old.nfo".into(),
+            &ctx,
+            &mut stats,
+            &mut plan,
+        )
+        .await
+        .unwrap();
+        handle_moved_file_old_location(
+            &mk_moved_change("Other.txt"),
+            "Other.txt".into(),
+            "/Movies/Other.txt".into(),
+            &ctx,
+            &mut stats,
+            &mut plan,
+        )
+        .await
+        .unwrap();
+        handle_moved_file_old_location(
+            &mk_moved_change("Escape.mkv"),
+            "../Escape.mkv".into(),
+            "/Movies/../Escape.mkv".into(),
+            &ctx,
+            &mut stats,
+            &mut plan,
+        )
+        .await
+        .unwrap();
+        handle_moved_file_old_location(
+            &mk_moved_change("Escape.nfo"),
+            "../Escape.nfo".into(),
+            "/Movies/../Escape.nfo".into(),
+            &ctx,
+            &mut stats,
+            &mut plan,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(plan.pending_strm_deletes.len(), 1);
+        assert_eq!(plan.pending_meta_deletes.len(), 1);
+        assert_eq!(
+            plan.pending_meta_deletes[0].error_prefix,
+            "清理迁移旧元数据失败"
+        );
+        assert_eq!(stats.errors.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn enqueue_folder_delete_if_exists_counts_strms_skips_missing_and_guards_unsafe() {
+        let tmp = TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm");
+        let show_dir = strm_root.join("Show");
+        std::fs::create_dir_all(&show_dir).unwrap();
+        std::fs::write(show_dir.join("ep1.strm"), "x").unwrap();
+        std::fs::write(show_dir.join("ep2.strm"), "x").unwrap();
+
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = TaskApplyPlan::default();
+
+        enqueue_folder_delete_if_exists(
+            &strm_root,
+            "Show".into(),
+            "/Movies/Show".into(),
+            "unsafe",
+            "err",
+            &mut stats,
+            &mut plan,
+        )
+        .await
+        .unwrap();
+        enqueue_folder_delete_if_exists(
+            &strm_root,
+            "Missing".into(),
+            "/Movies/Missing".into(),
+            "unsafe",
+            "err",
+            &mut stats,
+            &mut plan,
+        )
+        .await
+        .unwrap();
+        enqueue_folder_delete_if_exists(
+            &strm_root,
+            "../Escape".into(),
+            "/Movies/../Escape".into(),
+            "unsafe",
+            "err",
+            &mut stats,
+            &mut plan,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(plan.pending_folder_deletes.len(), 1);
+        assert_eq!(plan.pending_folder_deletes[0].est_strm_count, 2);
+        assert_eq!(stats.errors.len(), 1);
+    }
+}

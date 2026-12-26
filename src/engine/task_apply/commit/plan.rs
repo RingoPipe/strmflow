@@ -3,9 +3,7 @@ use super::super::super::SyncCoordinator;
 use super::super::breaker::evaluate_planned_deletes_circuit_breaker;
 use super::super::classify::classify_mapping_changes;
 use super::super::deletes::probe_pending_file_deletes;
-use super::super::state::{
-    PrevalidatedStrmCreates, TaskApplyEnv, TaskApplyPlan, TaskApplyRules, TaskLocalApplyOutput,
-};
+use super::super::state::{TaskApplyEnv, TaskApplyPlan, TaskApplyRules, TaskLocalApplyOutput};
 use super::super::strm_stage::{
     execute_strm_create_candidates, prevalidate_strm_create_candidates,
     resolve_strm_candidate_slots, stage_create_candidates,
@@ -94,14 +92,7 @@ pub(in super::super) async fn plan_task_local_changes_snapshot(
             dry_run,
             &mut stats,
             &mut plan,
-            std::mem::replace(
-                &mut prevalidated_strms,
-                PrevalidatedStrmCreates {
-                    verified_planned_creates: 0,
-                    strm_slot_by_cand: Vec::new(),
-                    validated_strm_paths: Vec::new(),
-                },
-            ),
+            std::mem::take(&mut prevalidated_strms),
         )
         .await?;
         resolve_strm_candidate_slots(&mut candidate_events, strm_events);

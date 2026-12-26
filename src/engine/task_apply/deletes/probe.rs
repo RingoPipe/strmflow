@@ -122,4 +122,95 @@ mod tests {
         let err = probe_deletable_file(&dir).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
     }
+
+    #[tokio::test]
+    async fn probe_pending_file_deletes_handles_empty_covered_missing_and_obstructed() {
+        use super::super::super::state::{
+            PendingFolderDelete, PendingMetaDelete, PendingStrmDelete,
+        };
+
+        let mut empty_plan = TaskApplyPlan::default();
+        let mut empty_stats = SyncExecutionStats::default();
+        probe_pending_file_deletes(&mut empty_plan, &mut empty_stats)
+            .await
+            .unwrap();
+        assert!(empty_stats.errors.is_empty());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let covered_dir = tmp.path().join("Covered");
+        std::fs::create_dir_all(&covered_dir).unwrap();
+
+        let present_strm = tmp.path().join("present.strm");
+        std::fs::write(&present_strm, "x").unwrap();
+        let missing_strm = tmp.path().join("missing.strm");
+        let dir_strm = tmp.path().join("blocked.strm");
+        std::fs::create_dir(&dir_strm).unwrap();
+        let covered_strm = covered_dir.join("child.strm");
+
+        let present_meta = tmp.path().join("present.nfo");
+        std::fs::write(&present_meta, "<nfo/>").unwrap();
+        let missing_meta = tmp.path().join("missing.nfo");
+        let dir_meta = tmp.path().join("blocked.nfo");
+        std::fs::create_dir(&dir_meta).unwrap();
+        let covered_meta = covered_dir.join("child.nfo");
+
+        let mut plan = TaskApplyPlan::default();
+        plan.pending_folder_deletes.push(PendingFolderDelete {
+            local_path: covered_dir.clone(),
+            rel_label: "Covered".into(),
+            est_strm_count: 1,
+            mapping_strm_root: tmp.path().to_path_buf(),
+            cloud_full_path: "/Movies/Covered".into(),
+        });
+        for (p, label) in [
+            (present_strm.clone(), "present.strm"),
+            (missing_strm, "missing.strm"),
+            (dir_strm, "blocked.strm"),
+            (covered_strm.clone(), "Covered/child.strm"),
+        ] {
+            plan.pending_strm_deletes.push(PendingStrmDelete {
+                local_path: p,
+                rel_label: label.into(),
+                mapping_strm_root: tmp.path().to_path_buf(),
+                cloud_full_path: format!("/Movies/{label}"),
+            });
+        }
+        for (p, label) in [
+            (present_meta.clone(), "present.nfo"),
+            (missing_meta, "missing.nfo"),
+            (dir_meta, "blocked.nfo"),
+            (covered_meta.clone(), "Covered/child.nfo"),
+        ] {
+            plan.pending_meta_deletes.push(PendingMetaDelete {
+                local_path: p,
+                rel_label: label.into(),
+                error_prefix: "删除本地元数据失败",
+                sample_action: None,
+                downstream_event: None,
+            });
+        }
+
+        let mut stats = SyncExecutionStats::default();
+        probe_pending_file_deletes(&mut plan, &mut stats)
+            .await
+            .unwrap();
+
+        let kept_strms: Vec<PathBuf> = plan
+            .pending_strm_deletes
+            .iter()
+            .map(|d| d.local_path.clone())
+            .collect();
+        assert_eq!(kept_strms, vec![present_strm, covered_strm]);
+
+        let kept_metas: Vec<PathBuf> = plan
+            .pending_meta_deletes
+            .iter()
+            .map(|d| d.local_path.clone())
+            .collect();
+        assert_eq!(kept_metas, vec![present_meta, covered_meta]);
+
+        assert_eq!(stats.errors.len(), 2);
+        assert!(stats.errors.iter().any(|e| e.contains("blocked.strm")));
+        assert!(stats.errors.iter().any(|e| e.contains("blocked.nfo")));
+    }
 }

@@ -73,3 +73,101 @@ pub(super) fn build_approval_telemetry(
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::task_apply::state::{
+        PrevalidatedStrmCreates, TaskApplyPlan, TaskApplyRules,
+    };
+    use crate::engine::task_apply::test_harness::{make_test_coord, make_test_task};
+    use crate::engine::CircuitBreakerReason;
+    use crate::models::SyncExecutionStats;
+    use std::time::Instant;
+    use tempfile::TempDir;
+
+    fn make_local_out(task: &SyncTask) -> TaskLocalApplyOutput {
+        TaskLocalApplyOutput {
+            stats: SyncExecutionStats::default(),
+            plan: TaskApplyPlan::default(),
+            rules: TaskApplyRules::from_task(task),
+            prevalidated_strms: PrevalidatedStrmCreates::default(),
+            candidate_events: Vec::new(),
+            pending_meta_dls: Vec::new(),
+            pending_meta_ups: Vec::new(),
+            pending_oversized_meta: Vec::new(),
+            staged_meta_downloads: None,
+            deferred_pending_approval: None,
+            triggered_cb_log: None,
+            oversized_meta_log: None,
+            strms_applied_pre_commit: false,
+            t0: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn build_approval_telemetry_respects_dry_run_skip_and_silent_ignored_rules() {
+        let tmp = TempDir::new().unwrap();
+        let mut task = make_test_task("t1", "T1", "drv1", tmp.path());
+        task.oversized_meta_approval_enabled = false;
+        task.max_meta_size_mb = 25;
+
+        // Nothing to report -> None.
+        let mut out = make_local_out(&task);
+        assert!(build_approval_telemetry(&task, false, false, &mut out).is_none());
+
+        // dry_run suppresses telemetry even when logs exist, while consuming them.
+        let mut out = make_local_out(&task);
+        out.triggered_cb_log = Some((CircuitBreakerReason::Count, "cb msg".into()));
+        assert!(build_approval_telemetry(&task, true, false, &mut out).is_none());
+        assert!(out.triggered_cb_log.is_none());
+
+        // skip_local_deletes also suppresses telemetry.
+        let mut out = make_local_out(&task);
+        out.oversized_meta_log = Some(("batch1".into(), 2, "oversized".into()));
+        assert!(build_approval_telemetry(&task, false, true, &mut out).is_none());
+        assert!(out.oversized_meta_log.is_none());
+
+        // Silent ignored oversized metadata when approval is disabled.
+        let mut out = make_local_out(&task);
+        out.stats.meta_oversize_skipped = 3;
+        let tel = build_approval_telemetry(&task, false, false, &mut out)
+            .expect("expected silent ignored telemetry");
+        assert_eq!(tel.silent_ignored_oversized, 3);
+        assert_eq!(tel.max_meta_size_mb, 25);
+        assert!(tel.triggered_cb_log.is_none());
+        assert!(tel.oversized_meta_log.is_none());
+
+        // When approval is enabled, silent_ignored_oversized stays 0.
+        task.oversized_meta_approval_enabled = true;
+        let mut out = make_local_out(&task);
+        out.stats.meta_oversize_skipped = 3;
+        assert!(build_approval_telemetry(&task, false, false, &mut out).is_none());
+    }
+
+    #[tokio::test]
+    async fn emit_deferred_approval_telemetry_dispatches_all_variants() {
+        let tmp = TempDir::new().unwrap();
+        let (_db, coord) = make_test_coord(&tmp.path().join("telemetry.db"));
+        let items = vec![
+            DeferredApprovalTelemetry {
+                task_id: "t1".into(),
+                task_name: "Task1".into(),
+                max_meta_size_mb: 50,
+                triggered_cb_log: Some((CircuitBreakerReason::Ratio, "ratio trip".into())),
+                oversized_meta_log: Some(("b1".into(), 2, "oversized batch".into())),
+                silent_ignored_oversized: 0,
+            },
+            DeferredApprovalTelemetry {
+                task_id: "t2".into(),
+                task_name: "Task2".into(),
+                max_meta_size_mb: 50,
+                triggered_cb_log: None,
+                oversized_meta_log: None,
+                silent_ignored_oversized: 4,
+            },
+        ];
+        coord.emit_deferred_approval_telemetry(&items);
+        coord.shutdown_log_writer().await;
+    }
+}
