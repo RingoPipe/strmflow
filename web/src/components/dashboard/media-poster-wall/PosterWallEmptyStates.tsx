@@ -25,7 +25,10 @@ export function PosterWallDisconnectedState({
   onNavigate: (tab: ModuleTabKey) => void;
 }) {
   return (
-    <div className="min-h-[214px] flex flex-col items-center justify-center text-center space-y-2.5">
+    <div
+      aria-live="polite"
+      className="min-h-[214px] flex flex-col items-center justify-center text-center space-y-2.5"
+    >
       <div className="text-sm text-ink-muted">暂未连接到 Emby 媒体服务器</div>
       <button type="button" onClick={() => onNavigate('emby')} className={btnSecondaryCls}>
         前往配置 Emby
@@ -36,7 +39,10 @@ export function PosterWallDisconnectedState({
 
 export function PosterWallEmptyLibraryState() {
   return (
-    <div className="min-h-[214px] flex items-center justify-center text-center text-sm text-ink-muted">
+    <div
+      aria-live="polite"
+      className="min-h-[214px] flex items-center justify-center text-center text-sm text-ink-muted"
+    >
       该媒体库暂无入库项目
     </div>
   );

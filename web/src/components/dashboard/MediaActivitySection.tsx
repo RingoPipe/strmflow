@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useCallback } from 'react';
 import type { ModuleTabKey } from '../../types/common';
 import type { DashboardMediaResp } from '../../types/dashboard';
 import { MediaActivityFeedPanel } from './MediaActivityFeedPanel';
@@ -15,7 +15,7 @@ export const MediaActivitySection = memo(function MediaActivitySection({
   onNavigate,
 }: MediaActivitySectionProps) {
   const isInitialLoading = loadingMedia && !mediaData;
-  const navigateRecords = () => onNavigate('records');
+  const navigateRecords = useCallback(() => onNavigate('records'), [onNavigate]);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">

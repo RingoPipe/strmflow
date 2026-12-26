@@ -13,9 +13,10 @@ export function useMediaPosterWallState({
 }: UseMediaPosterWallStateParams) {
   const [selectedLib, setSelectedLib] = useState<string>('ALL');
   const [wallExpanded, setWallExpanded] = useState(false);
-  const [posterErrIds, setPosterErrIds] = useState<Record<string, boolean>>({});
+  const [posterErrUrls, setPosterErrUrls] = useState<Record<string, string>>({});
   const stripRef = useRef<HTMLDivElement>(null);
 
+  const embyConnected = Boolean(mediaData?.emby_connected);
   const activeLib =
     selectedLib === 'ALL' || allLibraries.includes(selectedLib) ? selectedLib : 'ALL';
 
@@ -23,7 +24,7 @@ export function useMediaPosterWallState({
     () => filterVisibleWall(mediaData, activeLib),
     [mediaData, activeLib]
   );
-  const canExpand = visibleWall.length > 8;
+  const canExpand = embyConnected && visibleWall.length > 8;
   const isExpanded = wallExpanded && canExpand;
 
   useEffect(() => {
@@ -34,7 +35,7 @@ export function useMediaPosterWallState({
 
   useEffect(() => {
     const el = stripRef.current;
-    if (!el || isExpanded) return;
+    if (!el || isExpanded || !embyConnected) return;
     const handleWheel = (event: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth) return;
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
@@ -43,14 +44,17 @@ export function useMediaPosterWallState({
     };
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, [isExpanded, visibleWall.length]);
+  }, [embyConnected, isExpanded, visibleWall.length]);
 
   const toggleExpanded = useCallback(() => {
     setWallExpanded((prev) => !prev);
   }, []);
 
-  const handlePosterError = useCallback((itemId: string) => {
-    setPosterErrIds((prev) => ({ ...prev, [itemId]: true }));
+  const handlePosterError = useCallback((itemKey: string, failedUrl: string) => {
+    setPosterErrUrls((prev) => {
+      if (prev[itemKey] === failedUrl) return prev;
+      return { ...prev, [itemKey]: failedUrl };
+    });
   }, []);
 
   return {
@@ -60,7 +64,7 @@ export function useMediaPosterWallState({
     canExpand,
     isExpanded,
     toggleExpanded,
-    posterErrIds,
+    posterErrUrls,
     handlePosterError,
     stripRef,
   };

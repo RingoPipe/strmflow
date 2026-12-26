@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useId } from 'react';
 import type { ModuleTabKey } from '../../types/common';
 import type { DashboardMediaResp } from '../../types/dashboard';
 import { PosterWallCard } from './media-poster-wall/PosterWallCard';
@@ -23,6 +23,8 @@ export const MediaPosterWall = memo(function MediaPosterWall({
   allLibraries,
   onNavigate,
 }: MediaPosterWallProps) {
+  const headingId = useId();
+  const wallListId = useId();
   const {
     activeLib,
     setSelectedLib,
@@ -30,14 +32,16 @@ export const MediaPosterWall = memo(function MediaPosterWall({
     canExpand,
     isExpanded,
     toggleExpanded,
-    posterErrIds,
+    posterErrUrls,
     handlePosterError,
     stripRef,
   } = useMediaPosterWallState({ mediaData, allLibraries });
 
   return (
-    <section className="space-y-3">
+    <section aria-labelledby={headingId} className="space-y-3">
       <PosterWallHeader
+        headingId={headingId}
+        wallListId={wallListId}
         embyConnected={Boolean(mediaData?.emby_connected)}
         publicHost={mediaData?.emby_summaries?.[0]?.public_host}
         allLibraries={allLibraries}
@@ -58,22 +62,36 @@ export const MediaPosterWall = memo(function MediaPosterWall({
           <PosterWallEmptyLibraryState />
         ) : (
           <div
+            id={wallListId}
             ref={stripRef}
+            role="list"
+            aria-label="媒体库海报列表"
+            tabIndex={isExpanded ? undefined : 0}
             className={
               isExpanded
                 ? 'grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-3 sm:gap-3.5'
-                : 'flex gap-3 sm:gap-3.5 overflow-x-auto sf-no-scrollbar pb-0.5'
+                : 'flex gap-3 sm:gap-3.5 overflow-x-auto sf-no-scrollbar pb-0.5 focus-visible:outline-offset-2 rounded-lg'
             }
           >
-            {visibleWall.map((item) => (
-              <PosterWallCard
-                key={`${item.server_id}-${item.item_id}`}
-                item={item}
-                isExpanded={isExpanded}
-                imgBroken={Boolean(posterErrIds[item.item_id])}
-                onImageError={handlePosterError}
-              />
-            ))}
+            {visibleWall.map((item) => {
+              const itemKey = `${item.server_id}-${item.item_id}`;
+              const trimmedUrl = item.poster_url?.trim() || undefined;
+              const imgBroken = Boolean(trimmedUrl && posterErrUrls[itemKey] === trimmedUrl);
+              return (
+                <div
+                  key={itemKey}
+                  role="listitem"
+                  className={isExpanded ? 'min-w-0' : 'w-[116px] shrink-0'}
+                >
+                  <PosterWallCard
+                    item={item}
+                    itemKey={itemKey}
+                    imgBroken={imgBroken}
+                    onImageError={handlePosterError}
+                  />
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

@@ -43,7 +43,11 @@ export function DashboardHeroCard({
   return (
     <div className="surface-hero xl:col-span-8 rounded-2xl border border-border-default p-5 sm:p-6 flex flex-col justify-between min-h-[200px]">
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
-        <span className="inline-flex flex-wrap items-center gap-2 text-ink-secondary">
+        <span
+          aria-live="polite"
+          aria-atomic="true"
+          className="inline-flex flex-wrap items-center gap-2 text-ink-secondary"
+        >
           <span
             aria-hidden="true"
             className={`h-1.5 w-1.5 rounded-full shrink-0 ${statusMeta.dotClassName}`}
@@ -69,7 +73,7 @@ export function DashboardHeroCard({
         <button
           type="button"
           onClick={() => onNavigate('emby')}
-          className="group min-w-0 text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors duration-150"
+          className="group min-w-0 text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] focus-visible:outline-offset-2 transition-colors duration-150"
         >
           {showMediaSkeleton ? (
             <KpiMetricSkeleton label="加载 Emby 媒体库规模..." />
@@ -96,7 +100,7 @@ export function DashboardHeroCard({
         <button
           type="button"
           onClick={() => onNavigate('records')}
-          className="group min-w-0 text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors duration-150"
+          className="group min-w-0 text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] focus-visible:outline-offset-2 transition-colors duration-150"
         >
           {showMediaSkeleton ? (
             <KpiMetricSkeleton label="加载今日媒体变更..." />
@@ -127,7 +131,7 @@ export function DashboardHeroCard({
         <button
           type="button"
           onClick={() => onNavigate('tasks')}
-          className="group min-w-0 text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors duration-150"
+          className="group min-w-0 text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] focus-visible:outline-offset-2 transition-colors duration-150"
         >
           {showOverviewSkeleton ? (
             <KpiMetricSkeleton label="加载实时推送与任务..." />

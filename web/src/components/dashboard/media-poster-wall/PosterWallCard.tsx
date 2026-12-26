@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Film, Star } from 'lucide-react';
 import type { DashboardMediaResp } from '../../../types/dashboard';
 
@@ -5,28 +6,31 @@ export type PosterWallItem = DashboardMediaResp['latest_items'][number];
 
 interface PosterWallCardProps {
   item: PosterWallItem;
-  isExpanded: boolean;
+  itemKey: string;
   imgBroken: boolean;
-  onImageError: (itemId: string) => void;
+  onImageError: (itemKey: string, failedUrl: string) => void;
 }
 
-export function PosterWallCard({ item, isExpanded, imgBroken, onImageError }: PosterWallCardProps) {
-  const posterSrc = item.poster_url || undefined;
+export const PosterWallCard = memo(function PosterWallCard({
+  item,
+  itemKey,
+  imgBroken,
+  onImageError,
+}: PosterWallCardProps) {
+  const posterSrc = item.poster_url?.trim() || undefined;
   const hasRealPoster = Boolean(posterSrc && !imgBroken);
-  const cardClassName = `group block space-y-1.5 rounded-lg ${
-    isExpanded ? 'min-w-0' : 'w-[116px] shrink-0'
-  }`;
+  const cardClassName = 'group block w-full space-y-1.5 rounded-lg focus-visible:outline-offset-2';
 
   const content = (
     <>
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-[9px] border border-border-subtle bg-surface-subtle transition-transform duration-200 ease-[var(--ease-out-expo)] group-hover:-translate-y-0.5">
-        {hasRealPoster ? (
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-[9px] border border-border-subtle bg-surface-subtle transition-transform duration-200 ease-[var(--ease-out-expo)] group-hover:-translate-y-0.5 group-focus-visible:-translate-y-0.5">
+        {hasRealPoster && posterSrc ? (
           <img
             src={posterSrc}
             alt={item.name}
             loading="lazy"
             decoding="async"
-            onError={() => onImageError(item.item_id)}
+            onError={() => onImageError(itemKey, posterSrc)}
             className="h-full w-full object-cover transition-transform duration-300 ease-[var(--ease-out-expo)] group-hover:scale-[1.035]"
           />
         ) : (
@@ -49,6 +53,7 @@ export function PosterWallCard({ item, isExpanded, imgBroken, onImageError }: Po
             }`}
           >
             <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" aria-hidden="true" />
+            <span className="sr-only">评分 </span>
             {item.rating.toFixed(1)}
           </span>
         ) : null}
@@ -75,14 +80,14 @@ export function PosterWallCard({ item, isExpanded, imgBroken, onImageError }: Po
       <div className="space-y-0.5 px-0.5">
         <div
           className={`text-xs font-medium leading-snug text-ink-primary truncate${
-            item.emby_web_url ? ' group-hover:underline' : ''
+            item.emby_web_url ? ' group-hover:underline group-focus-visible:underline' : ''
           }`}
           title={item.name}
         >
           {item.name}
         </div>
         <div className="text-[11px] text-ink-muted tabular-nums flex items-center justify-between">
-          <span>{item.year || '-'}</span>
+          <span aria-label={item.year ? `${item.year} 年` : '年份未知'}>{item.year || '-'}</span>
           <span>{item.item_type === 'Movie' ? '电影' : '剧集'}</span>
         </div>
       </div>
@@ -91,11 +96,16 @@ export function PosterWallCard({ item, isExpanded, imgBroken, onImageError }: Po
 
   if (item.emby_web_url) {
     return (
-      <a href={item.emby_web_url} target="_blank" rel="noreferrer" className={cardClassName}>
+      <a
+        href={item.emby_web_url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className={cardClassName}
+      >
         {content}
       </a>
     );
   }
 
   return <div className={cardClassName}>{content}</div>;
-}
+});
