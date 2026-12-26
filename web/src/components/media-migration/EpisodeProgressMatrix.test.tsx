@@ -275,4 +275,101 @@ describe('EpisodeProgressMatrix', () => {
     expect(btn).toHaveClass('whitespace-nowrap');
     expect(screen.getByText('28')).toBeInTheDocument();
   });
+
+  it('handles non-complementary read-only clusters, default suggested merge, and pending merge state', async () => {
+    let resolveMerge: () => void = () => {};
+    const onMerge = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveMerge = resolve;
+        })
+    );
+    const season: SeasonCatalogDetail = {
+      season_number: 1,
+      season_name: 'Season 1',
+      folder_id: 'sf1',
+      folder_name: 'Season 1',
+      expected_episodes: 2,
+      aired_episodes: 2,
+      season_ended: true,
+      latest_air_date: '',
+      versions: [
+        {
+          version_key: 'A&B · 1080p',
+          release_group: 'A&B',
+          quality: '1080p',
+          language: '',
+          present_count: 2,
+          expected_count: 2,
+          aired_count: 2,
+          complete: true,
+          latest_modified_at: 1700000000,
+          file_ids: ['f1', 'f2'],
+          cells: [
+            {
+              episode: 1,
+              state: 'present',
+              file_id: 'f1',
+              file_name: 'E01.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+            {
+              episode: 2,
+              state: 'present',
+              file_id: 'f2',
+              file_name: 'E02.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+          ],
+        },
+      ],
+      mergeable_clusters: [
+        {
+          cluster_id: 'c-non-comp',
+          season_number: 1,
+          quality: '1080p',
+          member_version_keys: ['A&B · 1080p', 'A+B · 1080p'],
+          member_release_groups: ['A&B', 'A+B'],
+          member_file_ids: ['f1', 'f2'],
+          is_complementary: false,
+          combined_episode_count: 2,
+          suggested_release_group: 'A&B',
+        },
+      ],
+    };
+
+    const { rerender } = render(<EpisodeProgressMatrix season={season} />);
+    expect(screen.getByText('合并后 2 集')).toBeInTheDocument();
+    expect(screen.queryByText(/集数互补/)).not.toBeInTheDocument();
+    expect(screen.queryByText('就地规范合并')).not.toBeInTheDocument();
+
+    rerender(<EpisodeProgressMatrix season={season} onMergeCluster={onMerge} />);
+
+    fireEvent.change(screen.getByLabelText('选择合并目标制作组'), {
+      target: { value: '__custom__' },
+    });
+    fireEvent.change(screen.getByLabelText('自定义合并制作组名称'), {
+      target: { value: '   ' },
+    });
+    expect(screen.getByRole('button', { name: '就地规范合并' })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('选择合并目标制作组'), {
+      target: { value: 'A&B' },
+    });
+    const mergeBtn = screen.getByRole('button', { name: '就地规范合并' });
+    fireEvent.click(mergeBtn);
+
+    expect(onMerge).toHaveBeenCalledWith(
+      expect.objectContaining({ cluster_id: 'c-non-comp' }),
+      'A&B'
+    );
+    expect(mergeBtn).toBeDisabled();
+
+    resolveMerge();
+    await waitFor(() => expect(mergeBtn).not.toBeDisabled());
+  });
 });

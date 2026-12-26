@@ -250,3 +250,85 @@ fn test_sanitize_windows_local_segment_ntfs_chars_trailing_and_dos_names() {
         assert_eq!(sanitize_local_segment("CON.mkv"), "_CON.mkv");
     }
 }
+
+#[test]
+fn test_windows_unc_device_prefixes_verbatim_edge_cases_and_multibyte_sanitize() {
+    for unc in [
+        r"\\?\UNC\nas\share",
+        r"\\.\UNC\nas\share",
+        "//?/UNC/nas/share",
+        "//./UNC/nas/share",
+        "//?/unc/nas/share",
+    ] {
+        assert!(
+            has_windows_unc_device_prefix(unc),
+            "expected UNC device prefix for {:?}",
+            unc
+        );
+    }
+    for non_unc in ["", "short", "中文路径名", r"\\?\C:\Media", "//nas/share"] {
+        assert!(
+            !has_windows_unc_device_prefix(non_unc),
+            "unexpected UNC device prefix for {:?}",
+            non_unc
+        );
+    }
+
+    assert_eq!(
+        strip_windows_verbatim_prefix_str(r"\\.\UNC\nas\share"),
+        r"\\nas\share"
+    );
+    assert_eq!(
+        strip_windows_verbatim_prefix_str("//./UNC/nas/share"),
+        "//nas/share"
+    );
+    assert_eq!(strip_windows_verbatim_prefix_str(""), "");
+    assert_eq!(
+        strip_windows_verbatim_prefix_str("/plain/unix/path"),
+        "/plain/unix/path"
+    );
+
+    // format_windows_io_path_str edge cases: empty, device path, malformed UNC, non-drive verbatim, and root clamping.
+    assert!(matches!(format_windows_io_path_str(""), Cow::Borrowed("")));
+    assert!(matches!(
+        format_windows_io_path_str("//./pipe/strmflow"),
+        Cow::Borrowed("//./pipe/strmflow")
+    ));
+    assert!(matches!(
+        format_windows_io_path_str(r"\\?\UNC\onlyserver"),
+        Cow::Borrowed(r"\\?\UNC\onlyserver")
+    ));
+    assert!(matches!(
+        format_windows_io_path_str(r"\\onlyserver"),
+        Cow::Borrowed(r"\\onlyserver")
+    ));
+    assert_eq!(
+        format_windows_io_path_str(r"\\?\Volume{1234}\a\..\b"),
+        r"\\?\Volume{1234}\b"
+    );
+    assert_eq!(format_windows_io_path_str("//?/C:/"), r"\\?\C:\");
+    assert_eq!(format_windows_io_path_str("//?/C:/../../a"), r"\\?\C:\a");
+
+    // canonicalize_clean propagates NotFound for missing paths.
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("definitely_missing_entry");
+    assert_eq!(
+        canonicalize_clean(&missing).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    // Multi-byte UTF-8 and short names do not panic or false-positive in reserved device checks.
+    for non_reserved in [
+        "", "A", "CO", "COM0", "LPT0", "COM10", "LPT10", "中", "中1", "🎬",
+    ] {
+        assert!(
+            !is_windows_reserved_device_name(non_reserved),
+            "unexpected reserved device match for {:?}",
+            non_reserved
+        );
+    }
+    assert_eq!(
+        sanitize_windows_local_rel_path(r"/A: B//Mr.\CON.mkv/"),
+        "/A\u{FF1A} B//Mr\u{FF0E}/_CON.mkv/"
+    );
+}

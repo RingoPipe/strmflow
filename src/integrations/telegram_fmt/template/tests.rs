@@ -45,3 +45,24 @@ fn downgrade_rich_html_formats_tables_and_preserves_only_spoiler_spans() {
     assert!(legacy.contains(r#"<span class="tg-spoiler">secret</span>"#));
     assert!(legacy.contains("Key：Val"));
 }
+
+#[test]
+fn downgrade_rich_html_handles_empty_comments_lists_headings_and_4col_tables() {
+    assert_eq!(downgrade_rich_html_to_legacy_html("   \n "), "");
+    let rich = "<!-- ignore --><h2>标题</h2><ul><li>第一项</li><li>第二项</li></ul><mark>重点</mark><hr/><table><tr><th>H1</th><th>H2</th></tr><tr><td>A</td><td>B</td></tr></table>";
+    let legacy = downgrade_rich_html_to_legacy_html(rich);
+    assert!(!legacy.contains("ignore"));
+    assert!(legacy.contains("<b>标题</b>"));
+    assert!(legacy.contains("• 第一项"));
+    assert!(legacy.contains("<b>重点</b>"));
+    assert!(legacy.contains("A · B"));
+}
+
+#[test]
+fn html_to_telegram_markdown_v2_handles_underline_strike_and_unclosed_quote() {
+    let html = "<u>下划线</u> <del>删除线</del>\n<blockquote>未闭合引用 &lt;ok&gt;";
+    let md = html_to_telegram_markdown_v2(html);
+    assert!(md.contains("__下划线__"));
+    assert!(md.contains("~删除线~"));
+    assert!(md.contains(">未闭合引用 <ok\\>"));
+}

@@ -44,8 +44,8 @@ pub(crate) fn shutdown_runtime_bounded(
     if reached_cap {
         tracing::warn!(
             component = "runtime",
-            grace_ms = grace.as_millis() as u64,
-            elapsed_ms = elapsed.as_millis() as u64,
+            grace_ms = u64::try_from(grace.as_millis()).unwrap_or(u64::MAX),
+            elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
             scheduler_drained = report.map(|r| r.scheduler_drained),
             webhooks_drained = report.map(|r| r.webhooks_drained),
             background_tasks_drained = report.map(|r| r.background_tasks_drained),
@@ -57,4 +57,89 @@ pub(crate) fn shutdown_runtime_bounded(
         );
     }
     !reached_cap
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_runtime_teardown_grace, drain_join_set, shutdown_runtime_bounded};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn compute_runtime_teardown_grace_handles_boundaries_and_overflow() {
+        let base = Instant::now();
+        let drain_timeout = Duration::from_secs(25);
+        let buffer = Duration::from_secs(2);
+
+        // Zero elapsed returns full drain_timeout + buffer.
+        assert_eq!(
+            compute_runtime_teardown_grace(Some(base), base, drain_timeout, buffer),
+            Duration::from_secs(27)
+        );
+
+        // Monotonic clock skew (now < started_at) saturates elapsed to zero.
+        let future_started = base + Duration::from_secs(5);
+        assert_eq!(
+            compute_runtime_teardown_grace(Some(future_started), base, drain_timeout, buffer),
+            Duration::from_secs(27)
+        );
+
+        // Exact drain_timeout elapsed leaves exactly buffer.
+        assert_eq!(
+            compute_runtime_teardown_grace(Some(base), base + drain_timeout, drain_timeout, buffer),
+            buffer
+        );
+
+        // Exact drain_timeout + buffer elapsed saturates to zero.
+        assert_eq!(
+            compute_runtime_teardown_grace(
+                Some(base),
+                base + drain_timeout + buffer,
+                drain_timeout,
+                buffer
+            ),
+            Duration::ZERO
+        );
+
+        // Saturating addition avoids panic at Duration::MAX.
+        assert_eq!(
+            compute_runtime_teardown_grace(Some(base), base, Duration::MAX, Duration::from_secs(5)),
+            Duration::MAX
+        );
+
+        // None with zero buffer returns zero.
+        assert_eq!(
+            compute_runtime_teardown_grace(None, base, drain_timeout, Duration::ZERO),
+            Duration::ZERO
+        );
+    }
+
+    #[tokio::test]
+    async fn drain_join_set_handles_empty_completed_and_timed_out_sets() {
+        let mut empty = tokio::task::JoinSet::new();
+        assert!(drain_join_set(&mut empty, Duration::ZERO, "empty", None).await);
+
+        let mut completing = tokio::task::JoinSet::new();
+        completing.spawn(async {});
+        completing.spawn(async {
+            tokio::task::yield_now().await;
+        });
+        assert!(drain_join_set(&mut completing, Duration::from_secs(2), "ok", None).await);
+        assert!(completing.is_empty());
+
+        let mut stalled = tokio::task::JoinSet::new();
+        stalled.spawn(async {
+            std::future::pending::<()>().await;
+        });
+        assert!(!drain_join_set(&mut stalled, Duration::ZERO, "stalled", None).await);
+        assert!(stalled.is_empty());
+    }
+
+    #[test]
+    fn shutdown_runtime_bounded_zero_grace_reports_cap_reached() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(!shutdown_runtime_bounded(rt, Duration::ZERO, None));
+    }
 }

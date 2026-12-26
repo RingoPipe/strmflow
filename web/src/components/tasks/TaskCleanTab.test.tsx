@@ -63,6 +63,13 @@ describe('TaskCleanTab', () => {
       expect.objectContaining({ max_delete_count: 2000 })
     );
 
+    await user.clear(maxRatioInput);
+    expect(maxRatioInput).toHaveValue(0.15);
+    await user.type(maxRatioInput, '5');
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ max_delete_ratio: 0.155 })
+    );
+
     // Toggle the first four switches
     await user.click(switches[0]);
     await user.click(switches[1]);

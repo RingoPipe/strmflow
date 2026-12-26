@@ -7,6 +7,11 @@ pub(super) const MAX_TEMPLATE_LEN: usize = 1024;
 pub(super) const MAX_COMPILED_REGEX_BYTES: usize = 256 * 1024;
 pub(super) const TEMPLATE_REGEX_CACHE_CAP: usize = 64;
 
+pub(super) enum CacheLookup {
+    Hit(Option<Arc<Regex>>),
+    Miss,
+}
+
 pub(super) struct TemplateRegexCache {
     pub(super) entries: HashMap<String, Option<Arc<Regex>>>,
     pub(super) order: VecDeque<String>,
@@ -22,10 +27,12 @@ impl TemplateRegexCache {
         }
     }
 
-    pub(super) fn get(&mut self, key: &str) -> Option<Option<Arc<Regex>>> {
-        let value = self.entries.get(key)?.clone();
+    pub(super) fn get(&mut self, key: &str) -> CacheLookup {
+        let Some(value) = self.entries.get(key).cloned() else {
+            return CacheLookup::Miss;
+        };
         self.touch(key);
-        Some(value)
+        CacheLookup::Hit(value)
     }
 
     pub(super) fn insert(&mut self, key: String, value: Option<Arc<Regex>>) -> Option<Arc<Regex>> {

@@ -77,9 +77,7 @@ export function useModalEditingState<T>(savingRef: React.MutableRefObject<boolea
       setEditing((prev) => {
         if (!prev) return prev;
         const nextItem =
-          typeof updater === 'function'
-            ? (updater as (curr: T) => T)(prev.item)
-            : { ...prev.item, ...updater };
+          typeof updater === 'function' ? updater(prev.item) : { ...prev.item, ...updater };
         return { ...prev, item: nextItem };
       });
     },

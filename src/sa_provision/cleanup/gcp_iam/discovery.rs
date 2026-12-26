@@ -69,3 +69,65 @@ impl SaProvisionService {
         existing_by_project
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::models::{GoogleAccount, GoogleAuthType, SaCleanupReport};
+    use crate::sa_provision::cleanup::context::CleanupFailureTracker;
+    use crate::sa_provision::SaProvisionService;
+    use chrono::Utc;
+
+    fn make_sa(id: &str, email: &str, project_id: &str) -> GoogleAccount {
+        GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: email.into(),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: project_id.into(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn test_group_user_managed_sas_by_project_explicit_inferred_and_system_skip() {
+        let accounts = vec![
+            make_sa("sa-1", "sf-sa-1@proj-a.iam.gserviceaccount.com", "proj-a"),
+            make_sa("sa-2", "sf-sa-2@proj-b.iam.gserviceaccount.com", "   "),
+            make_sa(
+                "sys-1",
+                "12345-compute@developer.gserviceaccount.com",
+                "proj-a",
+            ),
+            make_sa("sys-2", "proj-a@appspot.gserviceaccount.com", "proj-a"),
+        ];
+        let mut tracker = CleanupFailureTracker::default();
+        let mut report = SaCleanupReport::default();
+
+        let grouped = SaProvisionService::group_user_managed_sas_by_project(
+            &accounts,
+            &mut tracker,
+            &mut report,
+        );
+        assert_eq!(
+            grouped.get("proj-a").unwrap(),
+            &vec!["sf-sa-1@proj-a.iam.gserviceaccount.com".to_string()]
+        );
+        assert_eq!(
+            grouped.get("proj-b").unwrap(),
+            &vec!["sf-sa-2@proj-b.iam.gserviceaccount.com".to_string()]
+        );
+        assert_eq!(report.errors.len(), 2);
+        assert!(tracker.is_email_blocked("12345-compute@developer.gserviceaccount.com"));
+        assert!(tracker.is_email_blocked("proj-a@appspot.gserviceaccount.com"));
+        assert!(!tracker.is_email_blocked("sf-sa-1@proj-a.iam.gserviceaccount.com"));
+    }
+}

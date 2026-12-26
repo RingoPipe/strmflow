@@ -38,7 +38,7 @@ fn strip_trailing_file_ext_var(input: &str) -> &str {
             let expr = strip_jinja_trim_markers(&before_close[open_pos + 2..]);
             let norm: String = expr
                 .chars()
-                .filter(|c| c.is_ascii_alphanumeric())
+                .filter(char::is_ascii_alphanumeric)
                 .map(|c| c.to_ascii_lowercase())
                 .collect();
             if norm == "fileext" {
@@ -56,9 +56,7 @@ pub(in super::super) fn extract_filename_template(raw: &str) -> String {
     if normalized.is_empty() {
         return String::new();
     }
-    let last_seg = match find_last_path_slash_outside_jinja(&normalized) {
-        Some(pos) => normalized[pos + 1..].trim(),
-        None => normalized.as_str(),
-    };
+    let last_seg = find_last_path_slash_outside_jinja(&normalized)
+        .map_or(normalized.as_str(), |pos| normalized[pos + 1..].trim());
     strip_trailing_file_ext_var(last_seg).trim().to_string()
 }

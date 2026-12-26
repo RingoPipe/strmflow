@@ -1,11 +1,13 @@
 use super::{
-    canonicalize_clean, is_access_denied_error, join_rel_path,
+    canonicalize_clean, check_symlink_confined_for_data_dir, is_access_denied_error,
+    is_path_within_allowed_roots_for_data_dir, join_rel_path,
     resolve_allowed_existing_mutation_path_with_roots_for_data_dir,
     resolve_allowed_existing_path_with_roots_for_data_dir,
-    resolve_allowed_existing_strict_descendant_with_roots_for_data_dir, safe_join_under_root,
+    resolve_allowed_existing_strict_descendant_with_roots_for_data_dir,
+    resolve_allowed_target_path_with_roots_for_data_dir, safe_join_under_root,
     validate_local_root_with_policy, validate_log_dir_with_policy,
-    validate_mount_sign_file_with_policy, LocalConfinementPolicy, MountSignFilePolicy,
-    ScopedRootValidator,
+    validate_mount_sign_file_with_policy, LocalConfinementContext, LocalConfinementPolicy,
+    MountSignFilePolicy, ScopedRootValidator,
 };
 use std::path::PathBuf;
 
@@ -291,5 +293,422 @@ fn test_macos_temp_dir_carve_out_and_protected_roots() {
                 blocked_lex
             );
         }
+    }
+}
+
+#[test]
+fn test_scoped_root_validator_guards_caching_and_strm_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let media_dir = tmp.path().join("media");
+    let nested_data = media_dir.join("embedded_data");
+    let existing_dir = media_dir.join("Shows").join("Season 1");
+    let file_as_parent = media_dir.join("not_a_dir");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&nested_data).unwrap();
+    std::fs::create_dir_all(&existing_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::write(&file_as_parent, b"plain").unwrap();
+
+    let canon_media = canonicalize_clean(&media_dir).unwrap();
+
+    // Validator rejects protected system root, data_dir root, and root outside allowed_roots.
+    let protected_err = ScopedRootValidator::with_guards(
+        PathBuf::from("/etc").as_path(),
+        Some(vec![canon_media.clone()]),
+        None,
+    )
+    .expect_err("protected system path must be rejected");
+    assert!(is_access_denied_error(&protected_err.to_string()));
+
+    let data_root_err = ScopedRootValidator::with_guards(
+        &data_dir,
+        Some(vec![canonicalize_clean(tmp.path()).unwrap()]),
+        Some(data_dir.clone()),
+    )
+    .expect_err("data_dir must be rejected as validator base");
+    assert!(is_access_denied_error(&data_root_err.to_string()));
+
+    let outside_err = ScopedRootValidator::with_guards(
+        &outside_dir,
+        Some(vec![canon_media.clone()]),
+        Some(data_dir.clone()),
+    )
+    .expect_err("base outside allowed_roots must be rejected");
+    assert!(is_access_denied_error(&outside_err.to_string()));
+
+    // Validator with guards caches verified existing parent dirs and blocks nested data_dir.
+    let mut validator = ScopedRootValidator::with_guards(
+        &media_dir,
+        Some(vec![canon_media.clone()]),
+        Some(nested_data),
+    )
+    .unwrap();
+    assert_eq!(validator.base(), media_dir.as_path());
+    assert_eq!(validator.resolved_base(), canon_media.as_path());
+    assert_eq!(validator.verified_dir_count(), 0);
+
+    let joined = validator.safe_join("Shows//Season 1///ep1.mkv").unwrap();
+    assert_eq!(joined, existing_dir.join("ep1.mkv"));
+    assert_eq!(validator.verified_dir_count(), 2);
+
+    // Repeating under the same verified parent reuses cache without growing it.
+    let strm = validator
+        .target_strm_path("Shows/Season 1/ep1.1080p.mkv")
+        .unwrap();
+    assert_eq!(strm, existing_dir.join("ep1.1080p.strm"));
+    assert_eq!(validator.verified_dir_count(), 2);
+
+    let no_ext_strm = validator.target_strm_path("Shows/Season 1/ep2").unwrap();
+    assert_eq!(no_ext_strm, existing_dir.join("ep2.strm"));
+
+    // Backslash separators and Windows sanitization mode.
+    let win_joined = validator
+        .safe_join_with_mode(r"Shows\Season 1\ep:3?.mkv", true)
+        .unwrap();
+    assert!(win_joined.starts_with(&existing_dir));
+    assert!(!win_joined
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .contains(':'));
+
+    let win_strm = validator
+        .target_strm_path_with_mode(r"Shows\Season 1\ep:3?.mkv", true)
+        .unwrap();
+    assert_eq!(win_strm.extension().and_then(|e| e.to_str()), Some("strm"));
+
+    // Invalid inputs rejected in both normal and Windows sanitization modes.
+    for bad in [
+        "", "///", r"\\\", "/abs", r"\abs", ".", "..", "a/../b", "a/./b", "bad\0seg",
+    ] {
+        assert!(
+            validator.safe_join_with_mode(bad, false).is_err(),
+            "expected safe_join(false) to reject {:?}",
+            bad
+        );
+        assert!(
+            validator.safe_join_with_mode(bad, true).is_err(),
+            "expected safe_join(true) to reject {:?}",
+            bad
+        );
+    }
+
+    // Candidate entering nested data_dir must be rejected.
+    let data_entry_err = validator
+        .safe_join("embedded_data/db.sqlite")
+        .expect_err("candidate entering data_dir must be rejected");
+    assert!(is_access_denied_error(&data_entry_err.to_string()));
+
+    // Regular file used as parent directory is rejected when allowed_roots is configured.
+    let file_parent_err = validator
+        .safe_join("not_a_dir/child.strm")
+        .expect_err("regular file parent must be rejected when allowed_roots is set");
+    assert!(file_parent_err.to_string().contains("不是目录"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_scoped_root_validator_symlink_security_boundaries() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("root");
+    let data_dir = tmp.path().join("data");
+    let outside = tmp.path().join("outside");
+    let inner_dir = base.join("inner");
+    let inner_file = inner_dir.join("movie.strm");
+    let outside_file = outside.join("secret.txt");
+    std::fs::create_dir_all(&inner_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(&inner_file, b"ok").unwrap();
+    std::fs::write(&outside_file, b"secret").unwrap();
+
+    symlink(&inner_dir, base.join("link_inner_dir")).unwrap();
+    symlink(&inner_file, base.join("link_inner_file.strm")).unwrap();
+    symlink(&outside, base.join("link_escape_dir")).unwrap();
+    symlink(&outside_file, base.join("link_escape_file.strm")).unwrap();
+    symlink(&base, base.join("link_self_root")).unwrap();
+    symlink(&data_dir, base.join("link_data_dir")).unwrap();
+    symlink(&inner_file, base.join("link_to_file")).unwrap();
+    symlink(base.join("missing_target"), base.join("link_dangling")).unwrap();
+
+    let canon_base = canonicalize_clean(&base).unwrap();
+    let mut validator =
+        ScopedRootValidator::with_guards(&base, Some(vec![canon_base]), Some(data_dir)).unwrap();
+
+    // Confined symlinks inside base are allowed.
+    assert!(validator.safe_join("link_inner_dir/movie.strm").is_ok());
+    assert!(validator.safe_join("link_inner_dir/future.strm").is_ok());
+    assert!(validator.safe_join("link_inner_file.strm").is_ok());
+
+    // Escaping, self-root, data_dir, dangling, and file-as-parent symlinks are rejected.
+    for blocked in [
+        "link_escape_dir/secret.txt",
+        "link_escape_dir/new_file.strm",
+        "link_escape_file.strm",
+        "link_self_root",
+        "link_data_dir/db.sqlite",
+        "link_dangling",
+        "link_dangling/child.strm",
+        "link_to_file/child.strm",
+    ] {
+        assert!(
+            validator.safe_join(blocked).is_err(),
+            "expected symlink path {:?} to be rejected",
+            blocked
+        );
+    }
+}
+
+#[test]
+fn test_local_confinement_context_and_roots_resolvers_edge_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    let existing_file = allowed.join("video.mkv");
+    let outside_file = outside.join("secret.mkv");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(&existing_file, b"ok").unwrap();
+    std::fs::write(&outside_file, b"no").unwrap();
+
+    let canon_allowed = canonicalize_clean(&allowed).unwrap();
+    let canon_existing = canonicalize_clean(&existing_file).unwrap();
+    let canon_outside = canonicalize_clean(&outside_file).unwrap();
+    let canon_data = canonicalize_clean(&data_dir).unwrap();
+    let allowed_roots = vec![canon_allowed.clone()];
+
+    let ctx = LocalConfinementContext::new(Some(&data_dir), allowed_roots.clone());
+    assert!(ctx.is_canonical_path_allowed(&canon_existing));
+    assert!(!ctx.is_canonical_path_allowed(&canon_outside));
+    assert!(!ctx.is_canonical_path_allowed(&canon_data));
+    assert!(!ctx.is_canonical_path_allowed(PathBuf::from("/etc/passwd").as_path()));
+
+    assert!(is_path_within_allowed_roots_for_data_dir(
+        Some(&data_dir),
+        &canon_existing,
+        &allowed_roots
+    ));
+    assert!(!is_path_within_allowed_roots_for_data_dir(
+        Some(&data_dir),
+        &canon_data,
+        &allowed_roots
+    ));
+    assert!(
+        !check_symlink_confined_for_data_dir(Some(&data_dir), &existing_file, &allowed_roots)
+            .unwrap()
+    );
+
+    // Empty and NUL inputs are rejected across all root resolvers.
+    for bad in ["", "   ", "bad\0path"] {
+        assert!(is_access_denied_error(
+            &resolve_allowed_existing_path_with_roots_for_data_dir(
+                Some(&data_dir),
+                bad,
+                &allowed_roots
+            )
+            .unwrap_err()
+            .to_string()
+        ));
+        assert!(is_access_denied_error(
+            &resolve_allowed_target_path_with_roots_for_data_dir(
+                Some(&data_dir),
+                bad,
+                &allowed_roots
+            )
+            .unwrap_err()
+            .to_string()
+        ));
+        assert!(is_access_denied_error(
+            &resolve_allowed_existing_mutation_path_with_roots_for_data_dir(
+                Some(&data_dir),
+                bad,
+                &allowed_roots
+            )
+            .unwrap_err()
+            .to_string()
+        ));
+    }
+
+    // Non-existent path outside allowed roots yields access-denied (not NotFound).
+    let outside_missing = outside.join("nope.mkv");
+    let out_missing_err = resolve_allowed_existing_path_with_roots_for_data_dir(
+        Some(&data_dir),
+        &outside_missing.to_string_lossy(),
+        &allowed_roots,
+    )
+    .unwrap_err();
+    assert!(is_access_denied_error(&out_missing_err.to_string()));
+
+    // Non-existent path inside allowed roots yields NotFound (not access-denied).
+    let inside_missing = allowed.join("missing.mkv");
+    let in_missing_err = resolve_allowed_existing_path_with_roots_for_data_dir(
+        Some(&data_dir),
+        &inside_missing.to_string_lossy(),
+        &allowed_roots,
+    )
+    .unwrap_err();
+    assert!(!is_access_denied_error(&in_missing_err.to_string()));
+    assert!(in_missing_err.to_string().contains("不存在"));
+
+    // Existing path in data_dir, outside allowed roots, or protected path yields access-denied.
+    for denied in [
+        data_dir.to_string_lossy().to_string(),
+        outside_file.to_string_lossy().to_string(),
+        "/etc".to_string(),
+    ] {
+        let err = resolve_allowed_existing_path_with_roots_for_data_dir(
+            Some(&data_dir),
+            &denied,
+            &allowed_roots,
+        )
+        .unwrap_err();
+        assert!(is_access_denied_error(&err.to_string()));
+    }
+
+    // Target path resolver: valid non-existent target, file-as-ancestor, and data_dir ancestor.
+    let target_ok = resolve_allowed_target_path_with_roots_for_data_dir(
+        Some(&data_dir),
+        &allowed.join("sub/new.strm").to_string_lossy(),
+        &allowed_roots,
+    )
+    .unwrap();
+    assert_eq!(target_ok, canon_allowed.join("sub/new.strm"));
+
+    let file_ancestor_err = resolve_allowed_target_path_with_roots_for_data_dir(
+        Some(&data_dir),
+        &existing_file.join("child.strm").to_string_lossy(),
+        &allowed_roots,
+    )
+    .unwrap_err();
+    assert!(file_ancestor_err.to_string().contains("不是目录"));
+
+    let data_target_err = resolve_allowed_target_path_with_roots_for_data_dir(
+        Some(&data_dir),
+        &data_dir.join("new.db").to_string_lossy(),
+        &allowed_roots,
+    )
+    .unwrap_err();
+    assert!(is_access_denied_error(&data_target_err.to_string()));
+
+    // Strict descendant rejects ancestor of data_dir even if allowed_roots permits parent.
+    let parent_allowed = vec![canonicalize_clean(tmp.path()).unwrap()];
+    let ancestor_err = resolve_allowed_existing_strict_descendant_with_roots_for_data_dir(
+        Some(&data_dir),
+        &tmp.path().to_string_lossy(),
+        &parent_allowed,
+    )
+    .unwrap_err();
+    assert!(is_access_denied_error(&ancestor_err.to_string()));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_roots_symlink_confinement_and_mutation_path_handling() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    let inner_file = allowed.join("real.mkv");
+    let outside_file = outside.join("secret.mkv");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(&inner_file, b"ok").unwrap();
+    std::fs::write(&outside_file, b"secret").unwrap();
+
+    let confined_link = allowed.join("confined_link.mkv");
+    let escaping_link = allowed.join("escaping_link.mkv");
+    let dangling_link = allowed.join("dangling_link.mkv");
+    symlink(&inner_file, &confined_link).unwrap();
+    symlink(&outside_file, &escaping_link).unwrap();
+    symlink(allowed.join("missing.mkv"), &dangling_link).unwrap();
+
+    let canon_allowed = canonicalize_clean(&allowed).unwrap();
+    let canon_inner = canonicalize_clean(&inner_file).unwrap();
+    let allowed_roots = vec![canon_allowed.clone()];
+    let ctx = LocalConfinementContext::new(Some(&data_dir), allowed_roots.clone());
+
+    assert_eq!(
+        ctx.check_symlink_target(&confined_link).unwrap(),
+        canon_inner
+    );
+    assert!(is_access_denied_error(
+        &ctx.check_symlink_target(&escaping_link)
+            .unwrap_err()
+            .to_string()
+    ));
+    assert!(is_access_denied_error(
+        &ctx.check_symlink_target(&dangling_link)
+            .unwrap_err()
+            .to_string()
+    ));
+
+    assert!(
+        check_symlink_confined_for_data_dir(Some(&data_dir), &confined_link, &allowed_roots)
+            .unwrap()
+    );
+    assert!(is_access_denied_error(
+        &check_symlink_confined_for_data_dir(Some(&data_dir), &escaping_link, &allowed_roots)
+            .unwrap_err()
+            .to_string()
+    ));
+    assert!(is_access_denied_error(
+        &check_symlink_confined_for_data_dir(Some(&data_dir), &dangling_link, &allowed_roots)
+            .unwrap_err()
+            .to_string()
+    ));
+
+    // Mutation resolver preserves non-dereferenced symlink entry_path and canonical target_path.
+    let resolved_mut = resolve_allowed_existing_mutation_path_with_roots_for_data_dir(
+        Some(&data_dir),
+        &confined_link.to_string_lossy(),
+        &allowed_roots,
+    )
+    .unwrap();
+    assert!(resolved_mut.is_symlink);
+    assert_eq!(
+        resolved_mut.entry_path,
+        canon_allowed.join("confined_link.mkv")
+    );
+    assert_eq!(resolved_mut.target_path, canon_inner);
+
+    // Escaping and dangling symlinks are rejected by existing, target, and mutation resolvers.
+    for link in [&escaping_link, &dangling_link] {
+        let s = link.to_string_lossy();
+        assert!(is_access_denied_error(
+            &resolve_allowed_existing_path_with_roots_for_data_dir(
+                Some(&data_dir),
+                &s,
+                &allowed_roots
+            )
+            .unwrap_err()
+            .to_string()
+        ));
+        assert!(is_access_denied_error(
+            &resolve_allowed_target_path_with_roots_for_data_dir(
+                Some(&data_dir),
+                &s,
+                &allowed_roots
+            )
+            .unwrap_err()
+            .to_string()
+        ));
+        assert!(is_access_denied_error(
+            &resolve_allowed_existing_mutation_path_with_roots_for_data_dir(
+                Some(&data_dir),
+                &s,
+                &allowed_roots
+            )
+            .unwrap_err()
+            .to_string()
+        ));
     }
 }

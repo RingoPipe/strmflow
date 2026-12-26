@@ -470,4 +470,30 @@ describe('FilePaneRow', () => {
     await user.click(screen.getByRole('button', { name: '更多操作 Shows' }));
     expect(mobileHandlers.onCloseContextMenu).toHaveBeenCalledWith(true);
   });
+
+  it('toggles selection when clicking the checkbox cell background and keeps drop highlight on internal dragLeave', () => {
+    const dirEntry = makeFmEntry({
+      id: 'dir-cjk',
+      name: '番剧合集',
+      path: '/媒体库/番剧合集',
+      is_dir: true,
+      media_kind: 'dir',
+    });
+    const handlers = makeHandlers();
+    renderRow({ idx: 1, entry: dirEntry, handlers });
+
+    const row = screen.getByRole('row');
+    const checkboxCell = row.querySelector('td');
+    expect(checkboxCell).not.toBeNull();
+    fireEvent.click(checkboxCell!);
+    expect(handlers.onRowSelect).toHaveBeenCalledWith(1, dirEntry, expect.anything(), true);
+
+    // Dragging between child nodes within the same directory row should not clear highlight
+    fireEvent(row, new MouseEvent('dragleave', { bubbles: true, relatedTarget: checkboxCell }));
+    expect(handlers.onClearDropHighlight).not.toHaveBeenCalled();
+
+    // ContextMenu key opens row context menu from the focused row
+    fireEvent.keyDown(row, { key: 'ContextMenu' });
+    expect(handlers.onOpenRowContextMenuFromElement).toHaveBeenCalledWith(row, 1, dirEntry);
+  });
 });

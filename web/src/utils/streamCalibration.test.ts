@@ -71,6 +71,7 @@ describe('countDistinctProjects', () => {
       makeAccount({ id: 'oa-2', auth_type: 'oauth', client_id: 'cid-1' }),
       // OAuth without client_id falls back to account id
       makeAccount({ id: 'oa-3', auth_type: 'oauth', client_id: '  ' }),
+      makeAccount({ id: 'oa-4', auth_type: 'oauth', client_id: undefined }),
       // Disabled account is ignored
       makeAccount({
         id: 'sa-off',
@@ -80,8 +81,8 @@ describe('countDistinctProjects', () => {
       }),
     ];
 
-    // Distinct keys: gcp:proj-a, gcp:proj-b, sa:sa-4, oauth:cid-1, oauth:oa-3 => 5
-    expect(countDistinctProjects(accounts)).toBe(5);
+    // Distinct keys: gcp:proj-a, gcp:proj-b, sa:sa-4, oauth:cid-1, oauth:oa-3, oauth:oa-4 => 6
+    expect(countDistinctProjects(accounts)).toBe(6);
   });
 });
 
@@ -180,6 +181,7 @@ describe('resolveCarrierSummary', () => {
       ['missing-pool', 'acc-primary'],
       [undefined, 'sa-1'],
       [undefined, 'missing-acc'],
+      [undefined, undefined],
     ];
 
     for (const [poolId, primaryId] of cases) {

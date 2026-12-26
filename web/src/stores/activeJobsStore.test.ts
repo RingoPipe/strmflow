@@ -1,12 +1,19 @@
+import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../types/common';
 import { fetchMock } from '../test/setup';
 import { jsonResponse } from '../test/fixtures';
 import {
+  getActiveJobsSessionEpoch,
   getHasActiveJobs,
+  isTrackedJobPending,
   pollActiveJobs,
   resetActiveJobsStore,
+  setActiveJobsSnapshot,
   trackStartedJob,
+  useActiveJobs,
+  useActiveJobsState,
+  useJobAnnouncement,
 } from './activeJobsStore';
 
 function makeJob(overrides: Partial<ActiveJob> = {}): ActiveJob {
@@ -102,5 +109,74 @@ describe('activeJobsStore', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse([]));
     await pollActiveJobs({ onCompletedJobs });
     expect(onCompletedJobs).toHaveBeenCalledWith(['approval_execute']);
+  });
+
+  it('notifies React hooks for active jobs, state, and announcements and tracks session epoch', () => {
+    resetActiveJobsStore();
+    const epochBefore = getActiveJobsSessionEpoch();
+
+    const { result: jobsHook } = renderHook(() => useActiveJobs());
+    const { result: stateHook } = renderHook(() => useActiveJobsState());
+    const { result: announcementHook } = renderHook(() => useJobAnnouncement());
+
+    expect(jobsHook.current).toEqual([]);
+    expect(stateHook.current.activeJobs).toEqual([]);
+    expect(announcementHook.current).toBe('');
+
+    // Empty id is ignored by trackStartedJob and isTrackedJobPending
+    trackStartedJob({ id: '', kind: 'sync', targetName: 'Ignored', actionLabel: '同步' });
+    expect(isTrackedJobPending('')).toBe(false);
+
+    trackStartedJob({ id: 'job-1', kind: 'sync', targetName: 'Movies', actionLabel: '同步' });
+    // Duplicate trackStartedJob preserves existing entry without throwing
+    trackStartedJob({ id: 'job-1', kind: 'sync', targetName: 'Movies', actionLabel: '同步' });
+    expect(isTrackedJobPending('job-1')).toBe(true);
+
+    const job = makeJob({ id: 'job-1', target_name: 'Movies' });
+    act(() => {
+      setActiveJobsSnapshot([job]);
+    });
+    expect(jobsHook.current).toEqual([job]);
+    expect(stateHook.current.activeJobs).toEqual([job]);
+    expect(getHasActiveJobs()).toBe(true);
+
+    // Completing job triggers announcement and updates hooks
+    act(() => {
+      const completed = setActiveJobsSnapshot([]);
+      expect(completed).toEqual(['sync']);
+    });
+    expect(jobsHook.current).toEqual([]);
+    expect(announcementHook.current).not.toBe('');
+    expect(getHasActiveJobs()).toBe(false);
+
+    // Reset increments session epoch and clears announcement
+    act(() => {
+      resetActiveJobsStore();
+    });
+    expect(getActiveJobsSessionEpoch()).toBe(epochBefore + 1);
+    expect(announcementHook.current).toBe('');
+  });
+
+  it('handles aborted signals, 401 unauthorized, and generic network errors cleanly in pollActiveJobs', async () => {
+    resetActiveJobsStore();
+    const onCompletedJobs = vi.fn();
+
+    const abortCtrl = new AbortController();
+    abortCtrl.abort();
+    fetchMock.mockResolvedValueOnce(jsonResponse([makeJob()]));
+    await pollActiveJobs({ signal: abortCtrl.signal, onCompletedJobs });
+    expect(getHasActiveJobs()).toBe(false);
+
+    fetchMock.mockRejectedValueOnce(new Response('Unauthorized', { status: 401 }));
+    await expect(pollActiveJobs({ onCompletedJobs })).resolves.toBeUndefined();
+
+    const abortErr = new Error('aborted');
+    abortErr.name = 'AbortError';
+    fetchMock.mockRejectedValueOnce(abortErr);
+    await expect(pollActiveJobs({ onCompletedJobs })).resolves.toBeUndefined();
+
+    fetchMock.mockRejectedValueOnce(new Error('network down'));
+    await expect(pollActiveJobs({ onCompletedJobs })).resolves.toBeUndefined();
+    expect(onCompletedJobs).not.toHaveBeenCalled();
   });
 });

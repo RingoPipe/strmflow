@@ -112,4 +112,36 @@ mod tests {
         assert!(all_blocked.blocks_pool_deletion());
         assert!(all_blocked.is_email_blocked("any@example.iam.gserviceaccount.com"));
     }
+
+    #[test]
+    fn test_failure_tracker_blank_email_blocks_pool_without_blocking_empty_email() {
+        let mut tracker = CleanupFailureTracker::default();
+        tracker.block_email("   ");
+        assert!(tracker.blocks_pool_deletion());
+        assert!(!tracker.is_email_blocked(""));
+        assert!(!tracker.is_email_blocked("sa@example.iam.gserviceaccount.com"));
+    }
+
+    #[tokio::test]
+    async fn test_cleanup_job_ctx_is_cancelled_without_and_with_control() {
+        use super::CleanupJobCtx;
+        use crate::job_control::JobControl;
+        use std::sync::Arc;
+
+        let ctx_none = CleanupJobCtx {
+            job_id: "",
+            ctrl: None,
+        };
+        assert!(!ctx_none.is_cancelled().await);
+
+        let ctrl = Arc::new(JobControl::new());
+        let ctx_active = CleanupJobCtx {
+            job_id: "job-1",
+            ctrl: Some(&ctrl),
+        };
+        assert!(!ctx_active.is_cancelled().await);
+
+        ctrl.cancel();
+        assert!(ctx_active.is_cancelled().await);
+    }
 }

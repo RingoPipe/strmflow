@@ -137,4 +137,41 @@ describe('TaskDirPickerModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onConfirm).not.toHaveBeenCalled();
   });
+
+  it('falls back to driveId for root label when navigating subfolders and breadcrumbs with empty driveName', async () => {
+    const user = userEvent.setup();
+    const browseSpy = vi
+      .spyOn(drivesApi, 'browseTree')
+      .mockResolvedValueOnce({
+        parent_id: 'drv-empty',
+        current_path: '/',
+        items: [
+          makeNode({ id: 'dir-sub', name: 'Sub', drive_id: 'drv-empty', parent_id: 'drv-empty' }),
+        ],
+      })
+      .mockResolvedValueOnce({
+        parent_id: 'dir-sub',
+        current_path: '/Sub',
+        items: [],
+      })
+      .mockResolvedValueOnce({
+        parent_id: 'drv-empty',
+        current_path: '/',
+        items: [
+          makeNode({ id: 'dir-sub', name: 'Sub', drive_id: 'drv-empty', parent_id: 'drv-empty' }),
+        ],
+      });
+
+    render(
+      <TaskDirPickerModal driveId="drv-empty" driveName="" onConfirm={vi.fn()} onClose={vi.fn()} />
+    );
+
+    await screen.findByText('Sub');
+    await user.click(screen.getByRole('button', { name: /进入下级/ }));
+    expect(await screen.findByText('当前目录无子文件夹')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'drv-empty' }));
+    await screen.findByText('Sub');
+    expect(browseSpy).toHaveBeenCalledTimes(3);
+  });
 });

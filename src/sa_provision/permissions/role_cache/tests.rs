@@ -125,3 +125,186 @@ async fn test_refresh_sa_drive_role_cache_drop_without_control_aborts_probes() {
     srv.abort();
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_acquire_probe_permit_cancellable_handles_none_pause_and_cancel_while_waiting() {
+    let sem = Arc::new(Semaphore::new(1));
+
+    let permit = permit::acquire_probe_permit_cancellable(&sem, None)
+        .await
+        .unwrap();
+    assert!(permit.is_some());
+    drop(permit);
+
+    let pre_cancelled = JobControl::new();
+    pre_cancelled.cancel();
+    assert!(
+        permit::acquire_probe_permit_cancellable(&sem, Some(&pre_cancelled))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Hold the sole semaphore permit and cancel while another waiter is blocked acquiring it.
+    let held = sem.clone().acquire_owned().await.unwrap();
+    let ctrl = Arc::new(JobControl::new());
+    let sem_c = Arc::clone(&sem);
+    let ctrl_c = Arc::clone(&ctrl);
+    let waiter = tokio::spawn(async move {
+        permit::acquire_probe_permit_cancellable(&sem_c, Some(ctrl_c.as_ref())).await
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    ctrl.cancel();
+    let res = tokio::time::timeout(Duration::from_secs(1), waiter)
+        .await
+        .expect("cancelled waiter must exit promptly")
+        .unwrap()
+        .unwrap();
+    assert!(res.is_none());
+    drop(held);
+
+    // Pause then resume should eventually acquire the permit.
+    let pause_ctrl = Arc::new(JobControl::new());
+    pause_ctrl.pause();
+    let sem_p = Arc::clone(&sem);
+    let pause_c = Arc::clone(&pause_ctrl);
+    let resumed_waiter = tokio::spawn(async move {
+        permit::acquire_probe_permit_cancellable(&sem_p, Some(pause_c.as_ref())).await
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!resumed_waiter.is_finished());
+    pause_ctrl.resume();
+    let acquired = tokio::time::timeout(Duration::from_secs(1), resumed_waiter)
+        .await
+        .expect("resumed waiter must acquire permit")
+        .unwrap()
+        .unwrap();
+    assert!(acquired.is_some());
+}
+
+#[tokio::test]
+async fn test_collect_probe_roles_collects_and_aborts_on_cancel() {
+    use crate::models::AccountDriveRole;
+
+    let sample_role = |aid: &str| AccountDriveRole {
+        account_id: aid.into(),
+        drive_id: "drv-1".into(),
+        role: "reader".into(),
+        can_read: true,
+        can_upload: false,
+        can_trash_move: false,
+        error: String::new(),
+        checked_at: Utc::now(),
+    };
+
+    let mut js = tokio::task::JoinSet::new();
+    js.spawn(async move { sample_role("sa-1") });
+    js.spawn(async move { sample_role("sa-2") });
+    let collected = collect::collect_probe_roles(&mut js, None).await.unwrap();
+    assert_eq!(collected.len(), 2);
+
+    let ctrl = Arc::new(JobControl::new());
+    let mut js_cancel = tokio::task::JoinSet::new();
+    js_cancel.spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        sample_role("sa-slow")
+    });
+    let ctrl_c = Arc::clone(&ctrl);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        ctrl_c.cancel();
+    });
+    let cancelled_out = tokio::time::timeout(
+        Duration::from_secs(1),
+        collect::collect_probe_roles(&mut js_cancel, Some(ctrl.as_ref())),
+    )
+    .await
+    .expect("collect_probe_roles must exit promptly on cancel");
+    assert!(cancelled_out.is_none());
+}
+
+#[tokio::test]
+async fn test_refresh_sa_drive_role_cache_persists_probed_roles() {
+    let app = Router::new().route(
+        "/drive/v3/drives/:drive_id",
+        get(|| async {
+            Json(serde_json::json!({
+                "id": "drv_ok",
+                "name": "OK Drive",
+                "capabilities": {
+                    "canListChildren": true,
+                    "canAddChildren": true,
+                    "canDeleteChildren": false,
+                    "canRename": true,
+                    "canTrashChildren": false
+                }
+            }))
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("sa_role_cache_ok.db")).unwrap();
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.seed_test_access_token("sa-ok-1", "tok-ok");
+
+    let accounts = vec![GoogleAccount {
+        id: "sa-ok-1".into(),
+        name: "SA OK 1".into(),
+        email: "sa-ok-1@demo.iam.gserviceaccount.com".into(),
+        auth_type: GoogleAuthType::ServiceAccount,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: String::new(),
+        sa_project_id: "proj-ok".into(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: Some(500.0),
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    }];
+    let drives = vec![DriveRecord {
+        drive_id: "drv_ok".into(),
+        account_id: "sa-ok-1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "OK Drive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    }];
+
+    let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap())
+        .with_disk_logging_disabled();
+    let svc = SaProvisionService::from_coordinator(&coord);
+
+    svc.refresh_sa_drive_role_cache(&drives, &accounts, None)
+        .await
+        .unwrap();
+    let roles = db.list_account_drive_roles().await.unwrap();
+    assert_eq!(roles.len(), 1);
+    assert_eq!(roles[0].account_id, "sa-ok-1");
+    assert_eq!(roles[0].drive_id, "drv_ok");
+    assert!(roles[0].can_read);
+    assert!(roles[0].can_upload);
+
+    srv.abort();
+    coord.shutdown_log_writer().await;
+}

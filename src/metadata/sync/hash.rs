@@ -35,7 +35,7 @@ pub fn compute_file_md5(path: &Path) -> Result<String> {
     let file = std::fs::File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut hasher = Md5::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {
@@ -51,5 +51,5 @@ pub fn compute_file_md5(path: &Path) -> Result<String> {
 pub async fn compute_file_md5_async(path: PathBuf) -> Result<String> {
     tokio::task::spawn_blocking(move || compute_file_md5(&path))
         .await
-        .map_err(|e| anyhow::anyhow!("文件 MD5 异步计算任务异常: {}", e))?
+        .map_err(|e| anyhow::anyhow!("文件 MD5 异步计算任务异常: {e}"))?
 }

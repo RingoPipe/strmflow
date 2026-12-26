@@ -47,7 +47,9 @@ export function AccountHealthStatus({
       {needReset && (
         <IconButton
           label="重置冷却/异常状态"
-          onClick={() => onResetHealth(account)}
+          onClick={() => {
+            void onResetHealth(account);
+          }}
           className="text-ink-muted hover:text-ink-primary"
         >
           <RotateCcw className="h-3.5 w-3.5" />

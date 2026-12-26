@@ -20,31 +20,28 @@ pub(crate) use emby_card::{
     render_emby_telegram_markdown_v2_with_mp, render_emby_telegram_rich_html,
     render_emby_telegram_rich_html_with_mp, render_emby_telegram_rich_markdown,
 };
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use escaping::{
     escape_telegram_html, escape_telegram_markdown_v2, escape_telegram_markdown_v2_code,
-    strip_telegram_html, strip_telegram_markdown_v2,
 };
+pub(crate) use escaping::{strip_telegram_html, strip_telegram_markdown_v2};
 pub(crate) use generic::{
     is_structured_telegram_category, render_generic_telegram_html,
     render_generic_telegram_markdown_v2, render_generic_telegram_rich_html,
     render_generic_telegram_rich_markdown, render_test_telegram_message,
 };
-#[allow(unused_imports)]
+#[cfg(test)]
+pub(crate) use keyboard::build_emby_inline_keyboard;
 pub(crate) use keyboard::{
     build_emby_event_inline_keyboard, build_emby_event_inline_keyboard_with_mp,
-    build_emby_inline_keyboard, build_generic_event_inline_keyboard,
-    build_sync_event_inline_keyboard, build_sync_event_inline_keyboard_with_mp,
+    build_generic_event_inline_keyboard, build_sync_event_inline_keyboard,
+    build_sync_event_inline_keyboard_with_mp,
 };
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use presets::{preset_template_for, rich_html_preset_template_for};
-#[allow(unused_imports)]
 pub use studio::{
-    build_telegram_studio_samples, TelegramStudioSample, TelegramStudioScenarioPreview,
-};
-pub use studio::{
-    transpile_standard_to_rich_html, validate_telegram_template_draft,
-    TelegramTemplateValidationResult,
+    build_telegram_studio_samples, transpile_standard_to_rich_html,
+    validate_telegram_template_draft, TelegramStudioSample, TelegramTemplateValidationResult,
 };
 pub(crate) use sync_details::{
     format_compact_stats, format_duration_compact, format_sync_folder_label,
@@ -55,10 +52,9 @@ pub(crate) use sync_render::{
     render_sync_telegram_markdown_v2_with_mp, render_sync_telegram_rich_html,
     render_sync_telegram_rich_html_with_mp, render_sync_telegram_rich_markdown_with_mp,
 };
-#[allow(unused_imports)]
-pub(crate) use template::{
-    downgrade_rich_html_to_legacy_html, html_to_telegram_markdown_v2, render_template_str,
-};
+pub(crate) use template::downgrade_rich_html_to_legacy_html;
+#[cfg(test)]
+pub(crate) use template::render_template_str;
 
 pub(crate) const TELEGRAM_CAPTION_SAFE_CHARS: usize = 1000;
 pub(crate) const TELEGRAM_MESSAGE_SAFE_CHARS: usize = 3900;

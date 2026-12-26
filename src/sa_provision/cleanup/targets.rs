@@ -73,9 +73,18 @@ mod tests {
         let req = empty_req();
         assert!(validate_cleanup_req(&req).is_err());
 
-        let mut req_with_flag = empty_req();
-        req_with_flag.delete_local_sas = true;
-        assert!(validate_cleanup_req(&req_with_flag).is_ok());
+        for toggle in [
+            |r: &mut SaCleanupReq| r.revoke_drive_permissions = true,
+            |r: &mut SaCleanupReq| r.remove_from_org_group = true,
+            |r: &mut SaCleanupReq| r.delete_org_group = true,
+            |r: &mut SaCleanupReq| r.delete_gcp_sas = true,
+            |r: &mut SaCleanupReq| r.delete_local_sas = true,
+            |r: &mut SaCleanupReq| r.delete_pool = true,
+        ] {
+            let mut req_with_flag = empty_req();
+            toggle(&mut req_with_flag);
+            assert!(validate_cleanup_req(&req_with_flag).is_ok());
+        }
     }
 
     #[test]
@@ -92,5 +101,126 @@ mod tests {
 
         let empty_both = empty_req();
         assert!(!is_individual_sa_mode(&empty_both));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_cleanup_targets_deduplicates_and_filters_non_sa_accounts() {
+        use crate::db::Database;
+        use crate::gdrive::GoogleDriveHub;
+        use crate::job_control::JobControl;
+        use crate::models::{AccountPool, GoogleAccount, GoogleAuthType, PoolScheduleStrategy};
+        use crate::sa_provision::{SaProvisionJobGuard, SaProvisionRuntime, SaProvisionService};
+        use chrono::Utc;
+        use std::sync::Arc;
+
+        struct NoopRuntime;
+        impl SaProvisionRuntime for NoopRuntime {
+            fn begin_job(
+                &self,
+                _kind: &str,
+                _target_id: &str,
+                _target_name: &str,
+                _action_label: &str,
+                _phase: &str,
+            ) -> SaProvisionJobGuard {
+                SaProvisionJobGuard::new("noop", Arc::new(JobControl::new()), None)
+            }
+            fn has_active_job(&self, _kind: &str, _target_id: &str) -> bool {
+                false
+            }
+            fn update_job_progress(
+                &self,
+                _job_id: &str,
+                _phase: String,
+                _processed: usize,
+                _total: Option<usize>,
+            ) {
+            }
+            fn emit_log(&self, _level: &str, _scope: &str, _message: String) {}
+        }
+
+        let make_acc = |id: &str, email: &str, is_sa: bool| GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: email.into(),
+            auth_type: if is_sa {
+                GoogleAuthType::ServiceAccount
+            } else {
+                GoogleAuthType::OAuth
+            },
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: "proj-1".into(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: is_sa,
+            created_at: Utc::now(),
+        };
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("cleanup_targets.db")).unwrap();
+        let bdb = db.blocking();
+        bdb.upsert_account(&make_acc(
+            "sa-1",
+            " SA-1@Demo.IAM.gserviceaccount.com ",
+            true,
+        ))
+        .unwrap();
+        bdb.upsert_account(&make_acc("sa-2", "sa-2@demo.iam.gserviceaccount.com", true))
+            .unwrap();
+        bdb.upsert_account(&make_acc("sa-blank", "   ", true))
+            .unwrap();
+        bdb.upsert_account(&make_acc("oauth-1", "owner@example.com", false))
+            .unwrap();
+        bdb.upsert_pool(&AccountPool {
+            id: "pool-1".into(),
+            name: "Pool 1".into(),
+            description: String::new(),
+            account_ids: vec![
+                "sa-1".into(),
+                "sa-2".into(),
+                "sa-blank".into(),
+                "oauth-1".into(),
+                "missing-id".into(),
+            ],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 4,
+            cooldown_base_secs: 15,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+
+        let svc = SaProvisionService::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            Arc::new(NoopRuntime),
+        );
+
+        let mut req = empty_req();
+        req.pool_id = "  pool-1  ".into();
+        req.account_ids = vec!["sa-1".into(), "  oauth-1 ".into()];
+
+        let (pool_opt, accounts, emails_lower) = svc.resolve_cleanup_targets(&req).await.unwrap();
+        assert_eq!(pool_opt.expect("pool should resolve").id, "pool-1");
+        let ids: Vec<&str> = accounts.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["sa-1", "sa-2"]);
+        assert!(emails_lower.contains("sa-1@demo.iam.gserviceaccount.com"));
+        assert!(emails_lower.contains("sa-2@demo.iam.gserviceaccount.com"));
+        assert_eq!(emails_lower.len(), 2);
+
+        let mut missing_pool_req = empty_req();
+        missing_pool_req.pool_id = "nonexistent-pool".into();
+        missing_pool_req.account_ids = vec!["  sa-2  ".into()];
+        let (pool_opt2, accounts2, emails2) = svc
+            .resolve_cleanup_targets(&missing_pool_req)
+            .await
+            .unwrap();
+        assert!(pool_opt2.is_none());
+        assert_eq!(accounts2.len(), 1);
+        assert!(emails2.contains("sa-2@demo.iam.gserviceaccount.com"));
     }
 }

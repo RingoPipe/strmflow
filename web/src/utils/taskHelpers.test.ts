@@ -5,6 +5,7 @@ import {
   hasLocalMountTarget,
   previewStrmLine,
 } from './taskHelpers';
+import { encodeUrlPathPreservingSlashes } from './task-helpers/strmUrlEncoding';
 import { makeAccount, makeConfig, makeDrive, makePool, makeTask } from '../test/fixtures';
 
 describe('createEmptyTask', () => {
@@ -360,5 +361,14 @@ describe('hasLocalMountTarget', () => {
         ],
       })
     ).toBe(false);
+  });
+});
+
+describe('encodeUrlPathPreservingSlashes', () => {
+  it('encodes relative paths without leading slash and normalizes backslashes', () => {
+    expect(encodeUrlPathPreservingSlashes('Shows\\Season 1\\Ep [01].mkv')).toBe(
+      'Shows/Season%201/Ep%20%5B01%5D.mkv'
+    );
+    expect(encodeUrlPathPreservingSlashes('/Movies//Dune #1.mkv')).toBe('/Movies/Dune%20%231.mkv');
   });
 });

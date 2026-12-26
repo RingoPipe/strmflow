@@ -9,6 +9,7 @@ mod tests;
 pub(crate) use html_downgrade::downgrade_rich_html_to_legacy_html;
 pub(crate) use markdown_v2::html_to_telegram_markdown_v2;
 pub(crate) use render::render_template_str;
-#[allow(unused_imports)]
-pub(super) use render::{render_template_with_escaper, resolve_if_blocks, var_token_regex};
+pub(super) use render::render_template_with_escaper;
+#[cfg(test)]
+pub(super) use render::resolve_if_blocks;
 pub(super) use whitespace::collapse_excess_blank_lines;

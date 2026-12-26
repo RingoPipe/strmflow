@@ -9,8 +9,8 @@ mod tests;
 pub(super) static LAST_BLOCKING_ENCODER_THREAD: parking_lot::Mutex<Option<std::thread::ThreadId>> =
     parking_lot::Mutex::new(None);
 
-#[allow(unused_imports)]
-pub(super) use blocking::send_chunk_blocking;
+#[cfg(test)]
+use blocking::send_chunk_blocking;
 pub(super) use blocking::{drain_out_buf_blocking, recv_msg_blocking};
 pub(super) use buffer::{
     broken_pipe_io_error, cancelled_io_error, check_cancelled, is_client_aborted_error,

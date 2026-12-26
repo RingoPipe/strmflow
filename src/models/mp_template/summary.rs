@@ -2,8 +2,10 @@ use super::matcher::parse_media_specs_with_templates;
 use crate::models::media::MediaActivityRecord;
 
 /// Builds a concise, deduplicated release/spec summary for a dashboard media activity row.
+///
 /// Uses configured MoviePilot/NEO rename templates first, then falls back to built-in regex
 /// extraction so users without MP templates still get clean release summaries.
+#[must_use]
 pub fn build_activity_release_summary(
     rec: &MediaActivityRecord,
     movie_template: &str,

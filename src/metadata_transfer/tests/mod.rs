@@ -1,3 +1,4 @@
+mod concurrency;
 mod download_local;
 mod download_remote;
 mod upload;

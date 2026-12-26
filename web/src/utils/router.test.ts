@@ -299,4 +299,58 @@ describe('router helpers', () => {
     );
     expect(window.location.hash).toBe('#/settings');
   });
+
+  it('handles rollback delta=0, history.go failure fallback, preserveCommittedIdx, and hashchange guards', () => {
+    const onTabChange = vi.fn();
+    const unsubscribe = subscribeToNavigation(onTabChange);
+    try {
+      navigateToTab('tasks');
+      expect(window.history.state).toEqual({ tab: 'tasks', historyIdx: 1 });
+
+      // delta === 0 returns early without calling history.go or replaceState
+      const goSpy = vi.spyOn(window.history, 'go');
+      const replaceSpy = vi.spyOn(window.history, 'replaceState');
+      rollbackHistoryNavigation('tasks', { targetHistoryIdx: 1 });
+      expect(goSpy).not.toHaveBeenCalled();
+      expect(replaceSpy).not.toHaveBeenCalled();
+
+      // When history.go throws, suppression is cleared and fallback replaceState runs
+      goSpy.mockImplementationOnce(() => {
+        throw new Error('go failed');
+      });
+      rollbackHistoryNavigation('settings', { targetHistoryIdx: 0 });
+      expect(goSpy).toHaveBeenCalledWith(-1);
+      expect(window.location.pathname).toBe('/settings');
+
+      // When history.state has no numeric historyIdx and preserveCommittedIdx is true, skip replaceState
+      window.history.replaceState(null, '', '/logs');
+      replaceSpy.mockClear();
+      rollbackHistoryNavigation('settings', { preserveCommittedIdx: true });
+      expect(replaceSpy).not.toHaveBeenCalled();
+
+      // hashchange while suppressNextPop is armed is ignored
+      window.history.replaceState({ tab: 'tasks', historyIdx: 0 }, '', '/sub/#/tasks');
+      getInitialTab();
+      navigateToTab('drives');
+      window.history.replaceState({ tab: 'tasks', historyIdx: 0 }, '', '/sub/#/tasks');
+      goSpy.mockImplementationOnce(() => {});
+      rollbackHistoryNavigation('drives');
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+      expect(onTabChange).not.toHaveBeenCalled();
+
+      // hashchange matching committed historyIdx and tab is ignored
+      navigateToTab('workflows');
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+      expect(onTabChange).not.toHaveBeenCalled();
+
+      // Hash-mode replaceState failure falls back to setting window.location.hash
+      replaceSpy.mockImplementationOnce(() => {
+        throw new Error('replaceState blocked');
+      });
+      navigateToTab('emby', { replace: true });
+      expect(window.location.hash).toBe('#/emby');
+    } finally {
+      unsubscribe();
+    }
+  });
 });

@@ -233,3 +233,75 @@ fn test_path_lookup_set_membership_and_platform_default() {
     #[cfg(not(any(windows, target_os = "macos")))]
     assert_ne!(default_key_a, default_key_b);
 }
+
+#[test]
+fn test_component_eq_case_insensitive_and_lookup_set_traits() {
+    use std::path::Component;
+
+    assert!(component_eq_case_insensitive(
+        Component::RootDir,
+        Component::RootDir,
+        false
+    ));
+    assert!(component_eq_case_insensitive(
+        Component::CurDir,
+        Component::CurDir,
+        false
+    ));
+    assert!(component_eq_case_insensitive(
+        Component::ParentDir,
+        Component::ParentDir,
+        false
+    ));
+    assert!(!component_eq_case_insensitive(
+        Component::CurDir,
+        Component::ParentDir,
+        false
+    ));
+    assert!(!component_eq_case_insensitive(
+        Component::RootDir,
+        Component::Normal(std::ffi::OsStr::new("root")),
+        false
+    ));
+
+    // Empty prefix / ancestor and candidate shorter than prefix boundaries.
+    assert!(path_eq_or_starts_with_case_insensitive(
+        Path::new(""),
+        Path::new(""),
+        false
+    ));
+    assert!(!path_eq_or_starts_with_case_insensitive(
+        Path::new("/media"),
+        Path::new(""),
+        false
+    ));
+    assert!(!path_eq_or_starts_with_case_insensitive(
+        Path::new("/media"),
+        Path::new("/media/sub"),
+        false
+    ));
+    assert!(!path_strictly_within_case_insensitive(
+        Path::new("/media"),
+        Path::new(""),
+        false
+    ));
+    assert!(!path_strictly_within_case_insensitive(
+        Path::new("/media"),
+        Path::new("/media/sub"),
+        false
+    ));
+
+    // PathLookupSet Default, mode(), FromIterator, Extend, and CurDir/ParentDir components.
+    let mut default_set = PathLookupSet::default();
+    assert_eq!(default_set.mode(), PathLookupMode::platform_default());
+    assert!(default_set.is_empty());
+    default_set.extend([Path::new("./a/../b"), Path::new("./a/../b")]);
+    assert_eq!(default_set.len(), 1);
+    assert!(default_set.contains(Path::new("./a/../b")));
+    assert!(!default_set.contains(Path::new("a/b")));
+
+    let collected: PathLookupSet = [Path::new("/x/y"), Path::new("/x/z")].into_iter().collect();
+    assert_eq!(collected.len(), 2);
+    assert!(collected.contains("/x/y"));
+    assert!(collected.contains("/x/z"));
+}

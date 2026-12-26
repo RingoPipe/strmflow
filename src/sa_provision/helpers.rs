@@ -137,4 +137,36 @@ mod tests {
             started.elapsed()
         );
     }
+
+    #[tokio::test]
+    async fn test_gentle_throttle_sleep_duration_and_test_helper_paths() {
+        assert!(!gentle_throttle_sleep_duration(Duration::from_millis(1), None).await);
+
+        let ctrl = JobControl::new();
+        assert!(!gentle_throttle_sleep_duration(Duration::from_millis(1), Some(&ctrl)).await);
+        assert!(!gentle_throttle_sleep(1000, 500, None).await);
+        assert!(!gentle_throttle_sleep(1000, 500, Some(&ctrl)).await);
+
+        ctrl.cancel();
+        assert!(gentle_throttle_sleep_duration(Duration::from_secs(30), Some(&ctrl)).await);
+        assert!(gentle_throttle_sleep(1000, 500, Some(&ctrl)).await);
+    }
+
+    #[test]
+    fn test_is_retryable_sa_key_error_precedence_and_unknown_errors() {
+        assert!(!is_retryable_sa_key_error(""));
+        assert!(!is_retryable_sa_key_error("unexpected serialization error"));
+        assert!(!is_retryable_sa_key_error(
+            "HTTP 403 Forbidden: connection timed out while checking permission"
+        ));
+        assert!(!is_retryable_sa_key_error(
+            "FAILED_PRECONDITION: 404 not found"
+        ));
+        assert!(!is_retryable_sa_key_error("缺少 GCP IAM 权限导致 HTTP 500"));
+        assert!(is_retryable_sa_key_error("HTTP 504 DEADLINE_EXCEEDED"));
+        assert!(is_retryable_sa_key_error(
+            "请求超过最大重试次数，请稍后再试"
+        ));
+        assert!(is_retryable_sa_key_error("{\"code\": 404}"));
+    }
 }

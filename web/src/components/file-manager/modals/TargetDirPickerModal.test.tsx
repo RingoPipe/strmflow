@@ -488,4 +488,72 @@ describe('TargetDirPickerModal', () => {
     await screen.findByText('Bangumi');
     expect(searchInput).toHaveValue('');
   });
+
+  it('handles empty media list gracefully without issuing list requests', () => {
+    const listSpy = vi.spyOn(fileManagerApi, 'fmList');
+    render(
+      <TargetDirPickerModal
+        action="move"
+        itemCount={1}
+        media={[]}
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+      />
+    );
+
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(screen.getByText('目标：-')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '确定移动到此目录' })).toBeDisabled();
+  });
+
+  it('tolerates fmInspectMove failures and malformed responses without blocking move confirmation', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    vi.spyOn(fileManagerApi, 'fmList').mockResolvedValue(
+      makeListResp({
+        medium: 'gdrive',
+        drive_id: 'drv-1',
+        current_path: '/CloudRoot/剧集',
+        current_id: 'fld-drama',
+        source: 'gdrive',
+        breadcrumbs: [{ id: 'fld-drama', name: '剧集', path: '/CloudRoot/剧集' }],
+        entries: [],
+      })
+    );
+    const inspectSpy = vi
+      .spyOn(fileManagerApi, 'fmInspectMove')
+      .mockRejectedValueOnce(new Error('inspect failed'));
+
+    render(
+      <TargetDirPickerModal
+        action="move"
+        itemCount={2}
+        srcMedium="gdrive"
+        srcDriveId="drv-1"
+        itemIds={['gd-a', 'gd-b']}
+        media={MEDIA}
+        initialMediumId="gd-rw"
+        onClose={onClose}
+        onConfirm={onConfirm}
+      />
+    );
+
+    expect(await screen.findByText('目标：/CloudRoot/剧集')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(inspectSpy).toHaveBeenCalledTimes(1);
+    });
+
+    await user.click(screen.getByRole('button', { name: '确定移动到此目录' }));
+    await waitFor(() => {
+      expect(onConfirm).toHaveBeenCalledWith({
+        medium: 'gdrive',
+        drive_id: 'drv-1',
+        path: '/CloudRoot/剧集',
+        folder_id: 'fld-drama',
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
 });

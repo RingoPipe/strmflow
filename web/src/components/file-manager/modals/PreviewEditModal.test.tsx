@@ -360,4 +360,74 @@ describe('PreviewEditModal', () => {
     unmount();
     expect(signals[1]?.aborted).toBe(true);
   });
+
+  it('clears save error banner on subsequent CJK edit and renders binary fallback with missing ext', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(fileManagerApi, 'fmPreview').mockResolvedValueOnce(
+      makePreviewResp({
+        name: '进击的巨人.nfo',
+        path: '/data/strm/进击的巨人.nfo',
+        content: '<title>进击的巨人</title>',
+      })
+    );
+    vi.spyOn(fileManagerApi, 'fmSaveContent').mockRejectedValueOnce(new Error('权限不足'));
+
+    const { unmount } = render(
+      <PreviewEditModal
+        medium="local"
+        driveId=""
+        item={makeFmEntry({
+          id: '/data/strm/进击的巨人.nfo',
+          name: '进击的巨人.nfo',
+          path: '/data/strm/进击的巨人.nfo',
+          ext: '.nfo',
+        })}
+        readOnly={false}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />
+    );
+
+    const textarea = await screen.findByRole('textbox');
+    await user.type(textarea, ' 完结篇');
+    await user.click(screen.getByRole('button', { name: /保存修改/ }));
+    expect(await screen.findByText('权限不足')).toBeInTheDocument();
+
+    // Typing again clears the inline save error banner
+    await user.type(textarea, '!');
+    expect(screen.queryByText('权限不足')).not.toBeInTheDocument();
+    unmount();
+
+    vi.spyOn(fileManagerApi, 'fmPreview').mockResolvedValueOnce(
+      makePreviewResp({
+        name: '无扩展名二进制',
+        path: '/data/strm/无扩展名二进制',
+        preview_kind: 'binary',
+        ext: '',
+        size: 0,
+        editable: false,
+        content: '',
+      })
+    );
+
+    render(
+      <PreviewEditModal
+        medium="local"
+        driveId=""
+        item={makeFmEntry({
+          id: '/data/strm/无扩展名二进制',
+          name: '无扩展名二进制',
+          path: '/data/strm/无扩展名二进制',
+          ext: '',
+        })}
+        readOnly={false}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('无扩展名二进制')).toBeInTheDocument();
+    expect(screen.getByText(/类型：未知/)).toBeInTheDocument();
+    expect(screen.getByText(/大小：0 B/)).toBeInTheDocument();
+  });
 });

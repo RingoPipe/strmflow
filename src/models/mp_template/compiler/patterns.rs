@@ -1,13 +1,12 @@
 pub(super) fn pattern_for_var(canon: &str, last_char: Option<char>) -> &'static str {
     let preceded_by_dot = matches!(last_char, Some('.'));
-    let preceded_by_dot_or_hyphen = matches!(last_char, Some('.') | Some('-'));
+    let preceded_by_dot_or_hyphen = matches!(last_char, Some('.' | '-'));
     match canon {
         "title" => r".+?",
         "year" => r"(?:19|20)\d{2}",
         "season_episode" => r"[Ss]\d{1,2}[Ee]\d{1,4}(?:[-~][Ee]?\d{1,4})?",
         "season" => r"(?:[Ss])?\d{1,2}",
         "episode" => r"(?:[Ee][Pp]?)?\d{1,4}",
-        "episode_title" => r"[^/\\]+?",
         "video_format" => {
             r"(?i:4320p|3840x2160|2160p|4k|uhd|1440p|1920x1080|1080p|1080i|1280x720|720p|576p|480p)"
         }

@@ -561,13 +561,13 @@ describe('useTaskEditor', () => {
   });
 
   it('flags missing mount_check_group_id on open, blocks save, and saves cleanly once cleared to empty', async () => {
-    let savedPayload: SyncTask | null = null;
+    const captured: { payload: SyncTask | null } = { payload: null };
     installFetchRouter({
       'GET /api/tasks': () => [],
       'GET /api/overview': () => ({}),
       'PUT /api/tasks/task-broken-mc': ({ body }) => {
-        savedPayload = body as SyncTask;
-        return savedPayload;
+        captured.payload = body as SyncTask;
+        return captured.payload;
       },
     });
 
@@ -595,7 +595,7 @@ describe('useTaskEditor', () => {
       await result.current.saveEditing();
     });
     expect(result.current.editTab).toBe('dirs');
-    expect(savedPayload).toBeNull();
+    expect(captured.payload).toBeNull();
     expect(getToasts()).toContainEqual(
       expect.objectContaining({ type: 'error', text: expect.stringContaining('mc-deleted-1') })
     );
@@ -612,8 +612,46 @@ describe('useTaskEditor', () => {
     await act(async () => {
       await result.current.saveEditing();
     });
-    expect(savedPayload).not.toBeNull();
-    expect((savedPayload as unknown as SyncTask).mount_check_group_id).toBe('');
+    expect(captured.payload).not.toBeNull();
+    expect(captured.payload?.mount_check_group_id).toBe('');
     expect(result.current.editing).toBeNull();
+  });
+
+  it('initializes baseline and errors when setEditing transitions from null and handles missing requestAnimationFrame', async () => {
+    const originalRaf = window.requestAnimationFrame;
+    const params = makeParams({
+      config: makeConfig({ mount_checks: [] }),
+    });
+    const { result } = renderHook(() => useTaskEditor(params));
+
+    const draft = makeTask({
+      id: '',
+      name: '',
+      mount_check_group_id: 'mc-orphan',
+    });
+
+    act(() => {
+      result.current.setEditing(draft);
+    });
+    expect(result.current.isDirty).toBe(false);
+    expect(result.current.fieldErrors.mount_check_group_id).toContain('mc-orphan');
+
+    Object.defineProperty(window, 'requestAnimationFrame', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    try {
+      await act(async () => {
+        await result.current.saveEditing();
+      });
+      expect(result.current.fieldErrors.name).toBe('请填写任务名称');
+    } finally {
+      Object.defineProperty(window, 'requestAnimationFrame', {
+        configurable: true,
+        writable: true,
+        value: originalRaf,
+      });
+    }
   });
 });

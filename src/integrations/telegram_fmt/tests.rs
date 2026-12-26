@@ -462,3 +462,259 @@ fn test_sync_and_emby_telegram_renderers_use_moviepilot_templates() {
     assert!(suppressed_html.contains("Q=1080p"));
     assert!(!suppressed_html.contains("MyFansub"));
 }
+
+#[test]
+fn test_escaping_and_stripping_unicode_cjk_and_markdown_edge_cases() {
+    assert_eq!(
+        escape_telegram_html("《葬送的芙莉莲》<S01>&\"1080p\" 🎬"),
+        "《葬送的芙莉莲》&lt;S01&gt;&amp;&quot;1080p&quot; 🎬"
+    );
+    assert_eq!(
+        escape_telegram_markdown_v2(r"_*[]()~`>#+-=|{}.!\"),
+        r"\_\*\[\]\(\)\~\`\>\#\+\-\=\|\{\}\.\!\\"
+    );
+    assert_eq!(
+        escape_telegram_markdown_v2_code(r"C:\Anime\`ep01`.mkv"),
+        r"C:\\Anime\\\`ep01\`.mkv"
+    );
+
+    // Trailing backslash, expandable quote, spoiler, and line-start quote markers.
+    assert_eq!(
+        strip_telegram_markdown_v2("**>*加粗* ||剧透||\n>第二行 \\_转义\\"),
+        "加粗 剧透\n第二行 _转义\\"
+    );
+    assert_eq!(strip_telegram_html(""), "");
+    assert_eq!(strip_telegram_markdown_v2(""), "");
+}
+
+#[test]
+fn test_chunking_unicode_cjk_entities_and_markdown_limits() {
+    assert_eq!(split_telegram_html_chunks("   \n ", 100, 100), vec![""]);
+    assert_eq!(
+        split_telegram_markdown_v2_chunks("  \n ", 100, 100),
+        vec![""]
+    );
+
+    // Multibyte CJK + emoji + HTML entities near split boundaries never panic or sever entities.
+    let cjk_html = format!("<b>{}</b>", "葬送的芙莉莲 &amp; 剧场版 🎬 ".repeat(12));
+    let html_chunks = split_telegram_html_chunks(&cjk_html, 80, 100);
+    assert!(html_chunks.len() >= 2);
+    for (idx, chunk) in html_chunks.iter().enumerate() {
+        let cap = if idx == 0 { 80 } else { 100 };
+        assert!(
+            chunk.chars().count() <= cap,
+            "chunk {idx} exceeded {cap} chars: {}",
+            chunk.chars().count()
+        );
+        assert!(
+            !chunk.ends_with("&am") && !chunk.ends_with("&amp"),
+            "severed entity in chunk: {chunk}"
+        );
+        let mut stack = Vec::new();
+        update_tag_stack_for_segment(chunk, &mut stack);
+        assert!(stack.is_empty(), "unbalanced tags in chunk: {chunk}");
+    }
+
+    // MarkdownV2 splits on line boundaries respecting distinct first_limit vs next_limit.
+    let md_lines = (1..=6)
+        .map(|i| format!("第{i}行 \\*测试内容\\* 🎬"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let md_chunks = split_telegram_markdown_v2_chunks(&md_lines, 30, 45);
+    assert!(md_chunks.len() >= 3);
+    assert!(md_chunks[0].chars().count() <= 30);
+    for chunk in &md_chunks[1..] {
+        assert!(chunk.chars().count() <= 45);
+    }
+}
+
+#[test]
+fn test_inline_keyboard_caps_rows_buttons_urls_and_disabled_flag() {
+    let mut tg = TelegramChannelConfig {
+        enable_inline_buttons: true,
+        ..Default::default()
+    };
+    let stats = SyncExecutionStats {
+        task_name: "Aniup".into(),
+        mode: "FullTreeSync".into(),
+        ..Default::default()
+    };
+
+    // 10 rows x 6 buttons should be capped at 8 rows x 4 buttons.
+    let oversized_rows: Vec<Vec<TelegramInlineButtonTemplate>> = (0..10)
+        .map(|r| {
+            (0..6)
+                .map(|c| TelegramInlineButtonTemplate {
+                    text: format!("R{r}C{c}"),
+                    url: format!("https://example.com/{r}/{c}"),
+                    style: if c == 0 {
+                        "PRIMARY".into()
+                    } else {
+                        "unknown".into()
+                    },
+                })
+                .collect()
+        })
+        .collect();
+    tg.custom_inline_buttons
+        .insert("sync_task".into(), oversized_rows);
+    let kb = build_sync_event_inline_keyboard(&tg, "sync_task", &stats, &[]).expect("kb");
+    let rows = kb["inline_keyboard"].as_array().expect("rows");
+    assert_eq!(rows.len(), 8);
+    assert_eq!(rows[0].as_array().unwrap().len(), 4);
+    assert_eq!(rows[0][0]["style"], "primary");
+    assert!(rows[0][1].get("style").is_none());
+
+    // Unsafe/malformed URLs and blank labels are pruned; tg:// and https:// are accepted.
+    let long_url = format!("https://example.com/{}", "a".repeat(2050));
+    tg.custom_inline_buttons.insert(
+        "circuit_breaker".into(),
+        vec![vec![
+            TelegramInlineButtonTemplate {
+                text: "JS".into(),
+                url: "javascript:alert(1)".into(),
+                style: "danger".into(),
+            },
+            TelegramInlineButtonTemplate {
+                text: "Space".into(),
+                url: "https://example.com/has space".into(),
+                style: String::new(),
+            },
+            TelegramInlineButtonTemplate {
+                text: "TooLong".into(),
+                url: long_url,
+                style: String::new(),
+            },
+            TelegramInlineButtonTemplate {
+                text: "TG".into(),
+                url: "tg://resolve?domain=strmflow".into(),
+                style: "success".into(),
+            },
+        ]],
+    );
+    let filtered = build_generic_event_inline_keyboard(&tg, "circuit_breaker", "告警", "内容")
+        .expect("filtered kb");
+    let f_rows = filtered["inline_keyboard"].as_array().unwrap();
+    assert_eq!(f_rows.len(), 1);
+    assert_eq!(f_rows[0].as_array().unwrap().len(), 1);
+    assert_eq!(f_rows[0][0]["text"], "TG");
+
+    // Disabled flag suppresses keyboards everywhere.
+    tg.enable_inline_buttons = false;
+    assert!(build_sync_event_inline_keyboard(&tg, "sync_task", &stats, &[]).is_none());
+    assert!(build_generic_event_inline_keyboard(&tg, "circuit_breaker", "告警", "内容").is_none());
+}
+
+#[test]
+fn test_format_modes_labels_durations_and_test_messages() {
+    assert_eq!(
+        TelegramFormatMode::from_config("rich-html"),
+        TelegramFormatMode::RichHtml
+    );
+    assert!(TelegramFormatMode::RichHtml.is_rich());
+    assert_eq!(
+        TelegramFormatMode::from_config("rich_md"),
+        TelegramFormatMode::RichMarkdown
+    );
+    assert!(TelegramFormatMode::RichMarkdown.is_rich());
+    assert_eq!(
+        TelegramFormatMode::from_config("MD"),
+        TelegramFormatMode::MarkdownV2
+    );
+    assert_eq!(
+        TelegramFormatMode::from_config("text"),
+        TelegramFormatMode::Plain
+    );
+    assert_eq!(
+        TelegramFormatMode::from_config("unknown"),
+        TelegramFormatMode::Html
+    );
+    assert_eq!(TelegramFormatMode::Plain.display_label(), "纯文本");
+    assert_eq!(preset_display_label("detailed"), "完整详情");
+    assert_eq!(preset_display_label("minimal"), "极简速报");
+    assert_eq!(preset_display_label("emby_card"), "影院画报风");
+    assert_eq!(preset_display_label("other"), "精简卡片");
+
+    assert_eq!(format_duration_compact(0), "0ms");
+    assert_eq!(format_duration_compact(999), "999ms");
+    assert_eq!(format_duration_compact(1_500), "1.5s");
+    assert_eq!(format_duration_compact(125_000), "2m5s");
+
+    assert_eq!(
+        format_sync_folder_label(r"D:\strm\番剧\第 2 季\ep01.strm"),
+        "番剧 / 第 2 季"
+    );
+    assert_eq!(format_sync_folder_label("ep01.strm"), "根目录");
+
+    let empty_stats = SyncExecutionStats::default();
+    assert_eq!(format_compact_stats(&empty_stats), "无文件数量变更");
+
+    for parse_mode in ["rich", "rich_md", "html", "markdown_v2", "plain"] {
+        let tg = TelegramChannelConfig {
+            parse_mode: parse_mode.into(),
+            template_preset: "compact".into(),
+            ..Default::default()
+        };
+        let (mode, body) = render_test_telegram_message(&tg, "测试 <A&B>", "正文 *ok*");
+        assert_eq!(mode, TelegramFormatMode::from_config(parse_mode));
+        assert!(!body.trim().is_empty());
+    }
+}
+
+#[test]
+fn test_alert_rich_table_and_studio_validation_edge_cases() {
+    let tg = TelegramChannelConfig {
+        parse_mode: "rich".into(),
+        template_preset: "compact".into(),
+        ..Default::default()
+    };
+    let structured_alert =
+        "任务：动漫全量\n阈值：待删 120 / 上限 50\n状态：已熔断拦截\n请检查网盘挂载状态";
+    let rich_alert =
+        render_generic_telegram_rich_html(&tg, "circuit_breaker", "删除熔断", structured_alert);
+    assert!(rich_alert.contains("<table bordered striped compact>"));
+    assert!(rich_alert.contains("触发任务"));
+    assert!(rich_alert.contains("熔断阈值"));
+    assert!(rich_alert.contains("<hr/>"));
+    assert!(rich_alert.contains("请检查网盘挂载状态"));
+
+    // Less than 2 KV lines falls back to plain paragraph without table.
+    let simple_alert =
+        render_generic_telegram_rich_html(&tg, "circuit_breaker", "告警", "单行提示");
+    assert!(!simple_alert.contains("<table"));
+    assert!(simple_alert.contains("<p>单行提示</p>"));
+
+    // Empty templates fall back to defaults and validate cleanly for unknown event names.
+    let res_ok = validate_telegram_template_draft("unknown_event", "", "", "");
+    assert!(res_ok.valid, "expected valid defaults: {:?}", res_ok);
+    assert!(!res_ok.previews.is_empty());
+
+    // Invalid template syntax surfaces errors on both targets.
+    let res_bad = validate_telegram_template_draft(
+        "emby_event",
+        "compact",
+        "<b>{{unclosed",
+        "<table><tr><td><p>bad</p></td></tr></table>",
+    );
+    assert!(!res_bad.valid);
+    assert!(!res_bad.standard_errors.is_empty());
+    assert!(!res_bad.rich_errors.is_empty());
+
+    // Empty standard template transpiles to default rich preset.
+    let default_rich = transpile_standard_to_rich_html("emby_event", "   ");
+    assert!(default_rich.contains("<table bordered striped compact>"));
+
+    // Preset templates exist for all supported categories and fall back cleanly.
+    for category in [
+        "realtime_strm",
+        "sync_task",
+        "emby_event",
+        "circuit_breaker",
+        "other",
+    ] {
+        for preset in ["minimal", "compact", "detailed"] {
+            assert!(!preset_template_for(preset, category).is_empty());
+            assert!(!rich_html_preset_template_for(preset, category).is_empty());
+        }
+    }
+}

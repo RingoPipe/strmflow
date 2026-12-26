@@ -38,18 +38,21 @@ impl MetadataTransferPipeline {
         }
 
         let limiter = AdaptiveSlotLimiter::new(opts.concurrency.max(1).min(dl_total));
-        let default_ctrl = opts.control.is_none().then(JobControl::new);
-        let effective_ctrl: &JobControl = opts
-            .control
-            .as_deref()
-            .unwrap_or_else(|| default_ctrl.as_ref().unwrap());
+        let default_ctrl;
+        let effective_ctrl: &JobControl = match opts.control.as_deref() {
+            Some(ctrl) => ctrl,
+            None => {
+                default_ctrl = JobControl::new();
+                &default_ctrl
+            }
+        };
         let batch_ctrl = Arc::new(JobControl::new());
         if let Some(ref parent) = opts.control {
             parent.link_child(&batch_ctrl);
         }
         let shared_ctx = DownloadTaskCtx {
             hub: self.gdrive.clone(),
-            accounts: read_pool.accounts.clone(),
+            accounts: Arc::clone(&read_pool.accounts),
             pool_key: read_pool.pool_key.clone(),
             strategy: read_pool.strategy,
             cooldown_base_secs: read_pool.cooldown_base_secs,

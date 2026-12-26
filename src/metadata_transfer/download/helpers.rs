@@ -22,7 +22,7 @@ pub(super) fn build_download_event(item: &MetaDownloadItem) -> DownstreamChangeE
         media_kind: "metadata".into(),
         is_dir: false,
         cloud_rel_path: item.full_cp.clone(),
-        local_path: item.dst.to_string_lossy().to_string(),
+        local_path: item.dst.to_string_lossy().into_owned(),
         file_size: item.node.size,
     }
 }

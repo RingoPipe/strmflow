@@ -1,6 +1,7 @@
 use super::super::ast::{canonical_var_key, TemplateNode};
 use super::patterns::{is_auto_optional_slot, is_pure_separator_literal, pattern_for_var};
 use std::collections::HashMap;
+use std::fmt::Write;
 
 fn emit_var_pattern(
     canon: &'static str,
@@ -9,17 +10,17 @@ fn emit_var_pattern(
     out: &mut String,
 ) {
     let pat = pattern_for_var(canon, last_char);
-    if canon != "ignored" {
+    if canon == "ignored" {
+        let _ = write!(out, "(?:{pat})");
+    } else {
         let count = group_counts.entry(canon).or_insert(0);
         let idx = *count;
         *count += 1;
         if idx == 0 {
-            out.push_str(&format!("(?P<{}>{})", canon, pat));
+            let _ = write!(out, "(?P<{canon}>{pat})");
         } else {
-            out.push_str(&format!("(?P<{}__{}>{})", canon, idx, pat));
+            let _ = write!(out, "(?P<{canon}__{idx}>{pat})");
         }
-    } else {
-        out.push_str(&format!("(?:{})", pat));
     }
 }
 

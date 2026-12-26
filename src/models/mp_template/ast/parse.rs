@@ -6,7 +6,7 @@ struct ConditionalFrame {
     has_else: bool,
 }
 
-fn active_branch_mut<'a>(
+const fn active_branch_mut<'a>(
     root: &'a mut Vec<TemplateNode>,
     cond_stack: &'a mut [ConditionalFrame],
 ) -> &'a mut Vec<TemplateNode> {

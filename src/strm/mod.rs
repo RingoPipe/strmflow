@@ -26,3 +26,6 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 #[path = "../unit_tests/strm.rs"]
 mod tests;
+
+#[cfg(test)]
+mod coverage_tests;

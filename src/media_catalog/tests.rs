@@ -1,37 +1,49 @@
 use super::grouping::{
-    build_card_from_cached_meta, build_season_detail, select_best_tmdb_grouping, SelectedGrouping,
+    assemble_catalog_card, build_card_from_cached_meta, build_catalog_poster_url,
+    build_movie_version_rows, build_season_detail, is_likely_anime, resolve_entry_overview,
+    resolve_non_default_season_episodes, select_best_tmdb_grouping, tmdb_default_seasons_fit,
+    CardAssemblyContext, SelectedGrouping,
 };
 use super::migrate::{
-    copy_season_shared_metadata_non_destructive, copy_show_root_metadata_non_destructive,
+    apply_transfer_result, copy_season_shared_metadata_non_destructive,
+    copy_show_root_metadata_non_destructive,
 };
 use super::parser::{
-    extract_folder_identity, extract_season_from_folder_name, parse_video_episode_and_version,
-    ParsedEpisodeFile,
+    build_version_key, extract_folder_identity, extract_season_from_folder_name,
+    parse_movie_version, parse_video_episode_and_version, ParsedEpisodeFile,
 };
-use super::poster::read_confined_poster_under_roots;
+use super::poster::{find_local_poster_in_dir, read_confined_poster_under_roots};
 use super::rules::evaluate_entry_against_rule;
 use super::scanner::{
-    group_bulk_subtree_into_raw_entries, is_movie_library_path, ScannedMediaEntry,
-    ScannedSeasonBucket, ScannedVersionBucket,
+    build_scanned_media_entry, group_bulk_subtree_into_raw_entries, has_explicit_tv_episode_tag,
+    is_movie_library_path, is_video_name, resolve_task_root_cloud_and_local, scan_local_dir_fast,
+    task_video_exts, EntryScanContext, ScannedMediaEntry, ScannedSeasonBucket,
+    ScannedVersionBucket,
 };
 use super::types::{
-    EpisodeCellState, MediaCatalogCard, MediaCatalogEntryDetail, SeasonCatalogDetail,
-    VersionEpisodeCell, VersionProgressRow,
+    EpisodeCellState, MediaCatalogCard, MediaCatalogEntryDetail, MediaCatalogMigrateResp,
+    SeasonCatalogDetail, VersionEpisodeCell, VersionProgressRow,
 };
 use super::version_merge::{
-    detect_mergeable_clusters, normalize_joint_group_tokens, replace_release_group_in_filename,
+    detect_mergeable_clusters, normalize_joint_group_tokens, rename_local_strm_and_paired_meta,
+    replace_release_group_in_filename, resolve_local_dir_for_cloud_file,
 };
 use crate::db::Database;
-use crate::engine::media_migrate::LocalMoveConflictPolicy;
+use crate::engine::media_migrate::{FmMoveMigrationSummary, LocalMoveConflictPolicy};
+use crate::filemanager::FmOpResult;
 use crate::integrations::media_meta::{
-    TmdbEpisodeGroupDetail, TmdbEpisodeGroupSeason, TmdbEpisodeInfo, TmdbSeasonBrief, TmdbTvSummary,
+    BangumiEpisodeInfo, BangumiSubjectDetail, TmdbEpisodeGroupBrief, TmdbEpisodeGroupDetail,
+    TmdbEpisodeGroupSeason, TmdbEpisodeInfo, TmdbMovieSummary, TmdbSeasonBrief, TmdbTvSummary,
 };
 use crate::metadata::parse_nfo_str;
 use crate::models::{
-    AppConfig, MediaMetaCacheRecord, MediaMigrationCompletionScope, MediaMigrationGranularity,
-    MediaMigrationRule, MediaMigrationVersionPolicy, MediaSeriesOverrideRecord,
+    AppConfig, CloudNode, DriveRecord, MediaMetaCacheRecord, MediaMigrationCompletionScope,
+    MediaMigrationGranularity, MediaMigrationRule, MediaMigrationVersionPolicy,
+    MediaSeriesOverrideRecord, SyncTask, TaskFolderMapping,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
 #[test]
@@ -520,11 +532,78 @@ fn test_connector_version_cluster_detection_and_safe_filename_rename() {
     assert!(matched_none.is_empty());
 }
 
+fn assert_movie_filename_episode_exclusions_and_posters() {
+    // Movie filenames with - 1080p / - 2160p / - 10bit must NEVER be parsed as episode 1080
+    let cfg = AppConfig::default();
+    assert!(parse_video_episode_and_version(
+        "m1",
+        "高校舰队 剧场版 (2020)/高校舰队 剧场版 (2020) - 1080p BluRay x265-LoliHouse.mkv",
+        "高校舰队 剧场版 (2020) - 1080p BluRay x265-LoliHouse.mkv",
+        None,
+        5_000_000_000,
+        1_700_000_000,
+        &cfg,
+    )
+    .is_none());
+    assert!(parse_video_episode_and_version(
+        "m2",
+        "Movie (2025)/Movie - 2160p HDR.mkv",
+        "Movie - 2160p HDR.mkv",
+        None,
+        8_000_000_000,
+        1_700_000_000,
+        &cfg,
+    )
+    .is_none());
+    assert!(parse_video_episode_and_version(
+        "m3",
+        "Movie (2025)/Movie - 10bit.mkv",
+        "Movie - 10bit.mkv",
+        None,
+        2_000_000_000,
+        1_700_000_000,
+        &cfg,
+    )
+    .is_none());
+    // Legitimate generic episode numbers still parse cleanly
+    let valid_ep = parse_video_episode_and_version(
+        "e5",
+        "Show/Show - 05 [1080p].mkv",
+        "Show - 05 [1080p].mkv",
+        None,
+        1_000_000_000,
+        1_700_000_000,
+        &cfg,
+    )
+    .expect("legitimate - 05 episode must still parse");
+    assert_eq!(valid_ep.episode, 5);
+    assert!(is_movie_library_path(
+        "/EMBY/EMBY/Movie/高校舰队 剧场版 (2020)"
+    ));
+    assert!(!is_movie_library_path("/EMBY/EMBY/Anime/高校舰队 (2016)"));
+
+    // Enhanced local poster discovery covers uppercase Poster.JPG, 第1季 subdir, and backdrop.jpg fallback
+    let p_tmp = TempDir::new().unwrap();
+    let p_root = p_tmp.path().join("out");
+    let show_bd = p_root.join("BackdropShow");
+    std::fs::create_dir_all(&show_bd).unwrap();
+    std::fs::write(show_bd.join("backdrop.jpg"), b"bd-img").unwrap();
+    let (bd_bytes, _) =
+        read_confined_poster_under_roots(std::slice::from_ref(&p_root), "BackdropShow")
+            .expect("backdrop fallback");
+    assert_eq!(bd_bytes, b"bd-img");
+
+    let show_cn = p_root.join("CnSeasonShow");
+    std::fs::create_dir_all(show_cn.join("第1季")).unwrap();
+    std::fs::write(show_cn.join("第1季").join("Poster.JPG"), b"cn-poster").unwrap();
+    let (cn_bytes, _) =
+        read_confined_poster_under_roots(std::slice::from_ref(&p_root), "CnSeasonShow")
+            .expect("cn season poster");
+    assert_eq!(cn_bytes, b"cn-poster");
+}
+
 #[tokio::test]
 async fn test_bulk_subtree_grouping_and_cache_only_fast_card_assembly() {
-    use crate::models::CloudNode;
-    use std::collections::HashMap;
-
     let mk_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
         id: id.to_string(),
         drive_id: "drv1".to_string(),
@@ -651,71 +730,1331 @@ async fn test_bulk_subtree_grouping_and_cache_only_fast_card_assembly() {
     assert!(card_hit.poster_url.contains("title="));
     assert!(card_hit.poster_url.contains("year=2026"));
 
-    // Movie filenames with - 1080p / - 2160p / - 10bit must NEVER be parsed as episode 1080
+    assert_movie_filename_episode_exclusions_and_posters();
+}
+
+fn make_drive(drive_id: &str, drive_name: &str) -> DriveRecord {
+    DriveRecord {
+        drive_id: drive_id.to_string(),
+        account_id: "acc1".to_string(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "manual".to_string(),
+        pull_concurrency: 1,
+        pull_stream_cap: 1,
+        pull_calibrated_at: None,
+        drive_name: drive_name.to_string(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    }
+}
+
+fn make_cloud_node(id: &str, parent_id: &str, name: &str, is_dir: bool) -> CloudNode {
+    CloudNode {
+        id: id.to_string(),
+        drive_id: "drv1".to_string(),
+        parent_id: parent_id.to_string(),
+        name: name.to_string(),
+        mime_type: String::new(),
+        is_dir,
+        size: if is_dir { 0 } else { 1024 },
+        md5_checksum: String::new(),
+        modified_time: 1_700_000_000,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    }
+}
+
+fn make_scanned_entry(title: &str, is_movie: bool) -> ScannedMediaEntry {
+    ScannedMediaEntry {
+        series_key: "drv1:f1".to_string(),
+        task_id: "t1".to_string(),
+        drive_id: "drv1".to_string(),
+        folder_id: "f1".to_string(),
+        folder_name: title.to_string(),
+        rel_path: title.to_string(),
+        cloud_path: format!("/TV/{title}"),
+        has_local_poster: false,
+        title: title.to_string(),
+        original_title: String::new(),
+        year: Some(2025),
+        tmdb_id: None,
+        nfo_status: String::new(),
+        nfo_plot: String::new(),
+        is_movie,
+        total_video_files: 1,
+        latest_modified_at: 1_700_000_000,
+        seasons: BTreeMap::new(),
+        movie_versions: Vec::new(),
+    }
+}
+
+#[test]
+fn test_parser_season_folder_and_identity_edge_cases() {
+    assert_eq!(extract_season_from_folder_name("  SP  "), Some(0));
+    assert_eq!(extract_season_from_folder_name("特别篇"), Some(0));
+    assert_eq!(extract_season_from_folder_name("Season 0"), Some(0));
+    assert_eq!(extract_season_from_folder_name("第 12 季"), Some(12));
+    assert_eq!(extract_season_from_folder_name("s99"), Some(99));
+    assert_eq!(extract_season_from_folder_name("Season 100"), None);
+    assert_eq!(extract_season_from_folder_name("Extras"), None);
+    assert_eq!(extract_season_from_folder_name(""), None);
+
+    let (title, year, tmdb) = extract_folder_identity("番剧名（2024）[tmdbid=456]");
+    assert_eq!(title, "番剧名");
+    assert_eq!(year, Some(2024));
+    assert_eq!(tmdb, Some(456));
+
+    let (title2, year2, tmdb2) = extract_folder_identity("--__ Show 【1999】 (tmdb:0) __--");
+    assert_eq!(title2, "Show");
+    assert_eq!(year2, Some(1999));
+    assert_eq!(tmdb2, None);
+
+    let (title3, year3, tmdb3) = extract_folder_identity("(1899) (2100) {tmdb-789}");
+    assert_eq!(title3, "(1899) (2100)");
+    assert_eq!(year3, None);
+    assert_eq!(tmdb3, Some(789));
+
+    // When stripping all tags leaves an empty string, preserve the trimmed original name
+    let (fallback_title, fallback_year, fallback_tmdb) =
+        extract_folder_identity("  (2025) {tmdb-42}  ");
+    assert_eq!(fallback_title, "(2025) {tmdb-42}");
+    assert_eq!(fallback_year, Some(2025));
+    assert_eq!(fallback_tmdb, Some(42));
+}
+
+#[test]
+fn test_parser_episode_fallbacks_movie_version_and_version_key() {
     let cfg = AppConfig::default();
+
+    // Episode 0 is rejected
     assert!(parse_video_episode_and_version(
+        "f0",
+        "Show/Show S01E00.mkv",
+        "Show S01E00.mkv",
+        Some(1),
+        100,
+        100,
+        &cfg,
+    )
+    .is_none());
+
+    // Missing season in filename falls back to folder_season, then default 1
+    let ep_folder = parse_video_episode_and_version(
+        "f1",
+        "Show/Season 2/Show - 03.mkv",
+        "Show - 03.mkv",
+        Some(2),
+        500,
+        1000,
+        &cfg,
+    )
+    .expect("episode with folder season");
+    assert_eq!(ep_folder.season, 2);
+    assert_eq!(ep_folder.episode, 3);
+    assert_eq!(ep_folder.release_group, "未标注制作组");
+
+    let ep_default = parse_video_episode_and_version(
+        "f2",
+        "Show/Show - 04.mkv",
+        "Show - 04.mkv",
+        None,
+        500,
+        1000,
+        &cfg,
+    )
+    .expect("episode with default season 1");
+    assert_eq!(ep_default.season, 1);
+
+    // Explicit season in filename overrides folder_season
+    let ep_explicit = parse_video_episode_and_version(
+        "f3",
+        "Show/Season 1/Show S03E02.mkv",
+        "Show S03E02.mkv",
+        Some(1),
+        500,
+        1000,
+        &cfg,
+    )
+    .expect("explicit season overrides folder");
+    assert_eq!(ep_explicit.season, 3);
+
+    // parse_movie_version always uses season 1 episode 1 and falls back to 未标注制作组
+    let mv = parse_movie_version(
         "m1",
-        "高校舰队 剧场版 (2020)/高校舰队 剧场版 (2020) - 1080p BluRay x265-LoliHouse.mkv",
-        "高校舰队 剧场版 (2020) - 1080p BluRay x265-LoliHouse.mkv",
-        None,
-        5_000_000_000,
-        1_700_000_000,
+        "Movie (2025)/Movie.2025.2160p.mkv",
+        "Movie.2025.2160p.mkv",
+        4096,
+        2000,
         &cfg,
-    )
-    .is_none());
-    assert!(parse_video_episode_and_version(
-        "m2",
-        "Movie (2025)/Movie - 2160p HDR.mkv",
-        "Movie - 2160p HDR.mkv",
-        None,
-        8_000_000_000,
-        1_700_000_000,
-        &cfg,
-    )
-    .is_none());
-    assert!(parse_video_episode_and_version(
-        "m3",
-        "Movie (2025)/Movie - 10bit.mkv",
-        "Movie - 10bit.mkv",
-        None,
-        2_000_000_000,
-        1_700_000_000,
-        &cfg,
-    )
-    .is_none());
-    // Legitimate generic episode numbers still parse cleanly
-    let valid_ep = parse_video_episode_and_version(
-        "e5",
-        "Show/Show - 05 [1080p].mkv",
-        "Show - 05 [1080p].mkv",
-        None,
-        1_000_000_000,
-        1_700_000_000,
-        &cfg,
-    )
-    .expect("legitimate - 05 episode must still parse");
-    assert_eq!(valid_ep.episode, 5);
-    assert!(is_movie_library_path(
-        "/EMBY/EMBY/Movie/高校舰队 剧场版 (2020)"
-    ));
-    assert!(!is_movie_library_path("/EMBY/EMBY/Anime/高校舰队 (2016)"));
+    );
+    assert_eq!(mv.season, 1);
+    assert_eq!(mv.episode, 1);
+    assert_eq!(mv.release_group, "未标注制作组");
+    assert_eq!(mv.file_size, 4096);
 
-    // Enhanced local poster discovery covers uppercase Poster.JPG, 第1季 subdir, and backdrop.jpg fallback
-    let p_tmp = TempDir::new().unwrap();
-    let p_root = p_tmp.path().join("out");
-    let show_bd = p_root.join("BackdropShow");
-    std::fs::create_dir_all(&show_bd).unwrap();
-    std::fs::write(show_bd.join("backdrop.jpg"), b"bd-img").unwrap();
-    let (bd_bytes, _) =
-        read_confined_poster_under_roots(std::slice::from_ref(&p_root), "BackdropShow")
-            .expect("backdrop fallback");
-    assert_eq!(bd_bytes, b"bd-img");
+    assert_eq!(build_version_key(" LoliHouse ", " "), "LoliHouse");
+    assert_eq!(
+        build_version_key(" LoliHouse ", " 1080p "),
+        "LoliHouse · 1080p"
+    );
+}
 
-    let show_cn = p_root.join("CnSeasonShow");
-    std::fs::create_dir_all(show_cn.join("第1季")).unwrap();
-    std::fs::write(show_cn.join("第1季").join("Poster.JPG"), b"cn-poster").unwrap();
-    let (cn_bytes, _) =
-        read_confined_poster_under_roots(std::slice::from_ref(&p_root), "CnSeasonShow")
-            .expect("cn season poster");
-    assert_eq!(cn_bytes, b"cn-poster");
+#[test]
+fn test_version_merge_clusters_filtering_overlap_and_tie_breakers() {
+    // All supported connectors normalize identically regardless of order or duplicates
+    let expected = vec!["a".to_string(), "b".to_string()];
+    for sample in [
+        "A&B",
+        "B@A",
+        "A+B",
+        "A×B",
+        "A＆B",
+        "A、B",
+        "A/B",
+        " a & b & A ",
+    ] {
+        assert_eq!(normalize_joint_group_tokens(sample), expected);
+    }
+
+    let mk_row =
+        |key: &str, group: &str, quality: &str, eps: &[u32], fids: &[&str]| VersionProgressRow {
+            version_key: key.to_string(),
+            release_group: group.to_string(),
+            quality: quality.to_string(),
+            present_count: eps.len(),
+            expected_count: 12,
+            file_ids: fids.iter().map(|s| s.to_string()).collect(),
+            cells: eps
+                .iter()
+                .map(|&e| VersionEpisodeCell {
+                    episode: e,
+                    state: EpisodeCellState::Present,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+    // Single-token, unknown group, different quality, and single distinct group are ignored
+    let non_mergeable = vec![
+        mk_row("Solo · 1080p", "Solo", "1080p", &[1], &["f1"]),
+        mk_row(
+            "未标注制作组 · 1080p",
+            "未标注制作组",
+            "1080p",
+            &[1],
+            &["f2"],
+        ),
+        mk_row("A&B · 1080p", "A&B", "1080p", &[1], &["f3"]),
+        mk_row("A@B · 2160p", "A@B", "2160p", &[2], &["f4"]),
+        mk_row("C&D · 1080p", "C&D", "1080p", &[1], &["f5"]),
+        mk_row("C&D · 1080P", "C&D", "1080P", &[2], &["f6"]),
+    ];
+    assert!(detect_mergeable_clusters(1, &non_mergeable).is_empty());
+
+    // Equal present_count breaks tie toward lexicographically smaller release_group;
+    // overlapping episode marks is_complementary=false and deduplicates file_ids
+    let tied_overlap = vec![
+        mk_row("B@A · 1080p", "B@A", "1080p", &[1, 2], &["f1", "", "f2"]),
+        mk_row("A&B · 1080P", "A&B", "1080P", &[2, 3], &["f2", "f3"]),
+    ];
+    let clusters = detect_mergeable_clusters(2, &tied_overlap);
+    assert_eq!(clusters.len(), 1);
+    assert_eq!(clusters[0].cluster_id, "s2:1080p:a+b");
+    assert!(!clusters[0].is_complementary);
+    assert_eq!(clusters[0].combined_episode_count, 3);
+    assert_eq!(clusters[0].suggested_release_group, "A&B");
+    assert_eq!(clusters[0].member_file_ids, vec!["f1", "f2", "f3"]);
+
+    // Higher present_count wins over lexicographically smaller group name
+    let count_wins = vec![
+        mk_row("A&B · 1080p", "A&B", "1080p", &[1], &["f1"]),
+        mk_row(
+            "Z@A&B · 1080p",
+            "B@A",
+            "1080p",
+            &[2, 3, 4],
+            &["f2", "f3", "f4"],
+        ),
+    ];
+    let clusters2 = detect_mergeable_clusters(1, &count_wins);
+    assert_eq!(clusters2.len(), 1);
+    assert!(clusters2[0].is_complementary);
+    assert_eq!(clusters2[0].suggested_release_group, "B@A");
+}
+
+#[test]
+fn test_version_merge_filename_replacement_edge_cases() {
+    // Empty or invalid target group rejected
+    assert!(replace_release_group_in_filename("Show [A].mkv", &["A".into()], "").is_none());
+    assert!(replace_release_group_in_filename("Show [A].mkv", &["A".into()], "bad/name").is_none());
+    assert!(replace_release_group_in_filename("Show [A].mkv", &["A".into()], "..").is_none());
+
+    // Longest source group is matched before shorter prefix
+    let longest = replace_release_group_in_filename(
+        "Show [Group-Sub] S01E01.mkv",
+        &["Group".into(), "Group-Sub".into()],
+        "Unified",
+    )
+    .expect("longest match wins");
+    assert_eq!(longest, "Show [Unified] S01E01.mkv");
+
+    // Case-insensitive ASCII fallback when exact case is absent
+    let ci = replace_release_group_in_filename(
+        "Show [lolihouse] S01E01.mkv",
+        &["LoliHouse".into()],
+        "LoliHouse&Sub",
+    )
+    .expect("case-insensitive fallback");
+    assert_eq!(ci, "Show [LoliHouse&Sub] S01E01.mkv");
+
+    // Extensionless filename produces no trailing dot
+    let no_ext = replace_release_group_in_filename("Show [OldGrp]", &["OldGrp".into()], "NewGrp")
+        .expect("extensionless rename");
+    assert_eq!(no_ext, "Show [NewGrp]");
+
+    // No-op when source equals target or not found
+    assert!(
+        replace_release_group_in_filename("Show [Same].mkv", &["Same".into()], "Same").is_none()
+    );
+    assert!(
+        replace_release_group_in_filename("Show [Other].mkv", &["Missing".into()], "New").is_none()
+    );
+}
+
+#[test]
+fn test_version_merge_local_dir_resolution_and_strm_meta_rename() {
+    let drive = make_drive("drv1", "MyDrive");
+    let mut task = SyncTask {
+        cloud_monitor_path: "/Media".to_string(),
+        strm_output_dir: "/local/out".to_string(),
+        folder_mappings: vec![TaskFolderMapping {
+            cloud_path: "/Media/Anime".to_string(),
+            strm_sub_dir: "anime_sub".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    // Longest matching prefix wins (folder_mapping over cloud_monitor_path)
+    let resolved_sub =
+        resolve_local_dir_for_cloud_file(&drive, &task, "/media/anime/ShowA/Season 1/ep01.mkv")
+            .expect("longest prefix match");
+    assert_eq!(
+        resolved_sub,
+        PathBuf::from("/local/out")
+            .join("anime_sub")
+            .join("ShowA")
+            .join("Season 1")
+    );
+
+    // Exact monitor path match returns local root directly
+    let resolved_root =
+        resolve_local_dir_for_cloud_file(&drive, &task, "/Media/file.mkv").expect("exact root");
+    assert_eq!(resolved_root, PathBuf::from("/local/out"));
+
+    // Fallback to /<drive_name> when monitor path and folder_mappings are empty
+    task.cloud_monitor_path.clear();
+    task.folder_mappings.clear();
+    let fallback =
+        resolve_local_dir_for_cloud_file(&drive, &task, "/MyDrive/Show/ep.mkv").expect("fallback");
+    assert_eq!(fallback, PathBuf::from("/local/out").join("Show"));
+
+    // Empty strm_output_dir returns None
+    task.strm_output_dir.clear();
+    assert!(resolve_local_dir_for_cloud_file(&drive, &task, "/MyDrive/Show/ep.mkv").is_none());
+
+    // Local STRM + paired metadata rename (plain and URL-encoded .strm + conflict skip)
+    let tmp = TempDir::new().unwrap();
+    assert_eq!(
+        rename_local_strm_and_paired_meta(&tmp.path().join("missing"), "a.mkv", "b.mkv"),
+        (0, 0)
+    );
+
+    let dir = tmp.path().join("s1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old_vid = "Show [Old@Grp] S01E01.mkv";
+    let new_vid = "Show [New&Grp] S01E01.mkv";
+    let enc_old: String = url::form_urlencoded::byte_serialize(old_vid.as_bytes()).collect();
+    let enc_new: String = url::form_urlencoded::byte_serialize(new_vid.as_bytes()).collect();
+    std::fs::write(
+        dir.join("Show [Old@Grp] S01E01.strm"),
+        format!("http://127.0.0.1/d/{enc_old}"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("Show [Old@Grp] S01E01.nfo"), "<episodedetails/>").unwrap();
+    std::fs::write(dir.join("Show [Old@Grp] S01E01.zh.ass"), "sub").unwrap();
+    std::fs::write(dir.join("unrelated.nfo"), "keep").unwrap();
+
+    let (strms, metas) = rename_local_strm_and_paired_meta(&dir, old_vid, new_vid);
+    assert_eq!(strms, 1);
+    assert_eq!(metas, 2);
+    let strm_body = std::fs::read_to_string(dir.join("Show [New&Grp] S01E01.strm")).unwrap();
+    assert!(strm_body.contains(&enc_new));
+    assert!(dir.join("Show [New&Grp] S01E01.nfo").exists());
+    assert!(dir.join("Show [New&Grp] S01E01.zh.ass").exists());
+    assert!(dir.join("unrelated.nfo").exists());
+}
+
+#[test]
+fn test_grouping_selection_anime_detection_and_type_bonus_tie_breakers() {
+    assert_eq!(
+        SelectedGrouping::LocalOnly.mode_label_and_group_id(),
+        ("local".into(), "本地解析".into(), String::new())
+    );
+    assert_eq!(
+        SelectedGrouping::TmdbDefault.mode_label_and_group_id(),
+        ("tmdb_default".into(), "TMDB 默认季".into(), String::new())
+    );
+    assert_eq!(
+        SelectedGrouping::TmdbEpisodeGroup {
+            id: "g1".into(),
+            name: "TV".into(),
+        }
+        .mode_label_and_group_id(),
+        (
+            "tmdb_episode_group".into(),
+            "剧集组: TV".into(),
+            "g1".into()
+        )
+    );
+    assert_eq!(
+        SelectedGrouping::Bangumi {
+            id: 7,
+            name: "B".into(),
+        }
+        .mode_label_and_group_id(),
+        ("bangumi".into(), "Bangumi 番剧".into(), String::new())
+    );
+
+    let mut entry = make_scanned_entry("Show", false);
+    entry.cloud_path = "/TV/Show".to_string();
+    let us_anim = TmdbTvSummary {
+        genre_ids: vec![16],
+        origin_countries: vec!["US".to_string()],
+        ..Default::default()
+    };
+    assert!(!is_likely_anime(&entry, Some(&us_anim)));
+
+    let jp_anim = TmdbTvSummary {
+        genre_ids: vec![16],
+        origin_countries: vec!["JP".to_string()],
+        ..Default::default()
+    };
+    assert!(is_likely_anime(&entry, Some(&jp_anim)));
+
+    entry.cloud_path = "/新番/Show".to_string();
+    assert!(is_likely_anime(&entry, None));
+
+    // tmdb_default_seasons_fit ignores season 0 and checks episode_count > 0 && mx <= count
+    let tv = TmdbTvSummary {
+        seasons: vec![TmdbSeasonBrief {
+            season_number: 1,
+            episode_count: 12,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut local = BTreeMap::new();
+    local.insert(0, 50);
+    local.insert(1, 12);
+    assert!(tmdb_default_seasons_fit(&local, &tv));
+    local.insert(1, 13);
+    assert!(!tmdb_default_seasons_fit(&local, &tv));
+
+    // When fit_seasons & matched_seasons tie, higher group_type bonus wins (6 > 1 > 3 > 2 > other)
+    let mk_eg = |id: &str, group_type: u32, ep_count: u32| TmdbEpisodeGroupDetail {
+        id: id.to_string(),
+        name: id.to_string(),
+        group_type,
+        groups: vec![TmdbEpisodeGroupSeason {
+            order: 1,
+            name: "S1".to_string(),
+            episodes: (1..=ep_count)
+                .map(|n| TmdbEpisodeInfo {
+                    episode_number: n,
+                    ..Default::default()
+                })
+                .collect(),
+        }],
+    };
+    let groups = vec![
+        mk_eg("abs", 2, 13),
+        mk_eg("dvd", 3, 13),
+        mk_eg("air", 1, 13),
+        mk_eg("tv", 6, 13),
+    ];
+    assert_eq!(
+        select_best_tmdb_grouping(&local, &tv, &groups),
+        SelectedGrouping::TmdbEpisodeGroup {
+            id: "tv".to_string(),
+            name: "tv".to_string(),
+        }
+    );
+
+    // No matching season in any episode group falls back to TmdbDefault
+    let unmatched = vec![TmdbEpisodeGroupDetail {
+        id: "other".to_string(),
+        name: "Other".to_string(),
+        group_type: 6,
+        groups: vec![TmdbEpisodeGroupSeason {
+            order: 9,
+            name: "S9".to_string(),
+            episodes: vec![TmdbEpisodeInfo {
+                episode_number: 1,
+                ..Default::default()
+            }],
+        }],
+    }];
+    assert_eq!(
+        select_best_tmdb_grouping(&local, &tv, &unmatched),
+        SelectedGrouping::TmdbDefault
+    );
+}
+
+#[test]
+fn test_grouping_season_detail_and_non_default_resolution_edge_cases() {
+    let eg = TmdbEpisodeGroupDetail {
+        id: "g1".to_string(),
+        name: "TV".to_string(),
+        group_type: 6,
+        groups: vec![TmdbEpisodeGroupSeason {
+            order: 2,
+            name: "Part 2".to_string(),
+            episodes: vec![TmdbEpisodeInfo {
+                episode_number: 1,
+                name: "P2E1".to_string(),
+                air_date: "2026-01-01".to_string(),
+            }],
+        }],
+    };
+    let (eps, cnt) = resolve_non_default_season_episodes(
+        &SelectedGrouping::TmdbEpisodeGroup {
+            id: "g1".into(),
+            name: "TV".into(),
+        },
+        Some(&eg),
+        None,
+        2,
+    );
+    assert_eq!(cnt, 1);
+    assert_eq!(eps.unwrap()[0].name, "P2E1");
+    assert_eq!(
+        resolve_non_default_season_episodes(
+            &SelectedGrouping::TmdbEpisodeGroup {
+                id: "g1".into(),
+                name: "TV".into(),
+            },
+            Some(&eg),
+            None,
+            99,
+        ),
+        (None, 0)
+    );
+
+    let bgm = BangumiSubjectDetail {
+        id: 100,
+        name: "Orig".to_string(),
+        name_cn: "中文名".to_string(),
+        total_episodes: 12,
+        episodes: vec![BangumiEpisodeInfo {
+            ep: 1,
+            sort: 1,
+            name: "第一话".to_string(),
+            airdate: "2025-10-01".to_string(),
+        }],
+        ..Default::default()
+    };
+    let (beps, bcnt) = resolve_non_default_season_episodes(
+        &SelectedGrouping::Bangumi {
+            id: 100,
+            name: "中文名".into(),
+        },
+        None,
+        Some(&bgm),
+        1,
+    );
+    assert_eq!(bcnt, 12);
+    assert_eq!(beps.unwrap().len(), 1);
+    assert_eq!(
+        resolve_non_default_season_episodes(&SelectedGrouping::LocalOnly, None, None, 1),
+        (None, 0)
+    );
+
+    // Season 0 naming, blank/short air_date handling, and version sorting tie-breaker
+    let mut versions = BTreeMap::new();
+    for (k, g) in [("B · 1080p", "B"), ("A · 1080p", "A")] {
+        let mut eps_map = BTreeMap::new();
+        eps_map.insert(
+            1,
+            ParsedEpisodeFile {
+                file_id: format!("id-{g}"),
+                season: 0,
+                episode: 1,
+                release_group: g.to_string(),
+                quality: "1080p".to_string(),
+                language: String::new(),
+                file_name: format!("{g}_S00E01.mkv"),
+                file_size: 100,
+                modified_time: 100,
+            },
+        );
+        versions.insert(
+            k.to_string(),
+            ScannedVersionBucket {
+                release_group: g.to_string(),
+                quality: "1080p".to_string(),
+                language: String::new(),
+                latest_modified_at: 100,
+                episodes: eps_map,
+            },
+        );
+    }
+    let bucket = ScannedSeasonBucket {
+        season_number: 0,
+        folder_id: "sp0".to_string(),
+        folder_name: "Specials".to_string(),
+        versions,
+    };
+    let official = vec![
+        TmdbEpisodeInfo {
+            episode_number: 0,
+            name: "Ignored".to_string(),
+            air_date: "2020-01-01".to_string(),
+        },
+        TmdbEpisodeInfo {
+            episode_number: 1,
+            name: "SP1".to_string(),
+            air_date: String::new(),
+        },
+        TmdbEpisodeInfo {
+            episode_number: 2,
+            name: "SP2".to_string(),
+            air_date: "2026".to_string(),
+        },
+    ];
+    let ongoing = build_season_detail(&bucket, Some(&official), 0, false, "2026-01-20");
+    assert_eq!(ongoing.season_name, "特别篇");
+    assert_eq!(ongoing.aired_episodes, 0);
+    assert!(!ongoing.season_ended);
+    assert_eq!(ongoing.versions[0].version_key, "A · 1080p");
+    assert_eq!(ongoing.versions[1].version_key, "B · 1080p");
+
+    let ended = build_season_detail(&bucket, Some(&official), 0, true, "2026-01-20");
+    assert_eq!(ended.aired_episodes, 1);
+
+    // Fallback count without official episodes
+    let fallback_ended = build_season_detail(&bucket, None, 3, true, "2026-01-20");
+    assert_eq!(fallback_ended.expected_episodes, 3);
+    assert_eq!(fallback_ended.aired_episodes, 3);
+    assert!(fallback_ended.season_ended);
+    assert_eq!(
+        fallback_ended.versions[0].cells[2].state,
+        EpisodeCellState::AiredMissing
+    );
+
+    let local_only = build_season_detail(&bucket, None, 0, true, "2026-01-20");
+    assert_eq!(local_only.expected_episodes, 1);
+    assert_eq!(local_only.aired_episodes, 1);
+    assert!(local_only.season_ended);
+    assert!(local_only.versions[0].complete);
+}
+
+#[test]
+fn test_grouping_assembly_poster_url_movie_rows_and_card_fallbacks() {
+    let mut empty_entry = make_scanned_entry("", false);
+    empty_entry.rel_path.clear();
+    assert_eq!(build_catalog_poster_url(&empty_entry, None, None), "");
+
+    let mut movie_entry = make_scanned_entry("My Movie", true);
+    movie_entry.nfo_plot = "NFO plot".to_string();
+    movie_entry.movie_versions = vec![
+        ParsedEpisodeFile {
+            file_id: "mf1".to_string(),
+            season: 1,
+            episode: 1,
+            release_group: "GrpA".to_string(),
+            quality: "2160p".to_string(),
+            language: "中字".to_string(),
+            file_name: "Movie.Part1.mkv".to_string(),
+            file_size: 2000,
+            modified_time: 100,
+        },
+        ParsedEpisodeFile {
+            file_id: "mf1".to_string(),
+            season: 1,
+            episode: 1,
+            release_group: "GrpA".to_string(),
+            quality: "2160p".to_string(),
+            language: "中字".to_string(),
+            file_name: "Movie.Part2.mkv".to_string(),
+            file_size: 3000,
+            modified_time: 250,
+        },
+    ];
+    let url = build_catalog_poster_url(&movie_entry, Some(10), Some(20));
+    assert!(url.contains("media_kind=movie"));
+    assert!(url.contains("tmdb_id=10"));
+    assert!(url.contains("bangumi_id=20"));
+
+    let mrows = build_movie_version_rows(&movie_entry);
+    assert_eq!(mrows.len(), 1);
+    assert_eq!(mrows[0].file_ids, vec!["mf1"]);
+    assert_eq!(mrows[0].latest_modified_at, 250);
+    assert_eq!(mrows[0].cells.len(), 2);
+    assert_eq!(mrows[0].cells[1].episode, 2);
+
+    let blank_tv = TmdbTvSummary {
+        overview: "   ".to_string(),
+        ..Default::default()
+    };
+    let movie_sum = TmdbMovieSummary {
+        title: "Movie Official".to_string(),
+        original_title: "Movie Orig".to_string(),
+        overview: "Movie overview".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_entry_overview(&movie_entry, Some(&blank_tv), Some(&movie_sum)),
+        "Movie overview"
+    );
+    assert_eq!(
+        resolve_entry_overview(&movie_entry, Some(&blank_tv), None),
+        "NFO plot"
+    );
+
+    let card = assemble_catalog_card(&CardAssemblyContext {
+        entry: &movie_entry,
+        tmdb_id: Some(10),
+        bangumi_id: None,
+        movie_summary: Some(&movie_sum),
+        tv_summary: None,
+        bangumi_title_fallback: None,
+        selected_grouping: &SelectedGrouping::LocalOnly,
+        series_ended: true,
+        seasons: &[],
+        movie_version_count: mrows.len(),
+    });
+    assert_eq!(card.title, "Movie Official");
+    assert_eq!(card.original_title, "Movie Orig");
+    assert_eq!(card.status, "Released");
+    assert_eq!(card.media_kind, "movie");
+    assert_eq!(card.version_count, 1);
+    assert!(card.ready_for_archive);
+
+    // Bangumi title fallback when TMDB summaries are absent, and specials-only show
+    let tv_entry = make_scanned_entry("LocalName", false);
+    let bgm = BangumiSubjectDetail {
+        id: 55,
+        name: "JP Title".to_string(),
+        name_cn: String::new(),
+        ..Default::default()
+    };
+    let sp_season = SeasonCatalogDetail {
+        season_number: 0,
+        season_name: "特别篇".to_string(),
+        expected_episodes: 2,
+        aired_episodes: 2,
+        season_ended: true,
+        versions: vec![VersionProgressRow {
+            present_count: 2,
+            complete: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let tv_card = assemble_catalog_card(&CardAssemblyContext {
+        entry: &tv_entry,
+        tmdb_id: None,
+        bangumi_id: Some(55),
+        movie_summary: None,
+        tv_summary: None,
+        bangumi_title_fallback: Some(&bgm),
+        selected_grouping: &SelectedGrouping::Bangumi {
+            id: 55,
+            name: "JP Title".into(),
+        },
+        series_ended: true,
+        seasons: &[sp_season],
+        movie_version_count: 0,
+    });
+    assert_eq!(tv_card.title, "JP Title");
+    assert!(!tv_card.any_season_ended);
+    assert_eq!(tv_card.expected_episodes, 2);
+    assert!(tv_card.ready_for_archive);
+}
+
+fn insert_fresh_cache_entry(
+    cache: &mut HashMap<String, MediaMetaCacheRecord>,
+    key: &str,
+    payload: String,
+) {
+    cache.insert(
+        key.to_string(),
+        MediaMetaCacheRecord {
+            cache_key: key.to_string(),
+            provider: "tmdb".to_string(),
+            payload_json: payload,
+            fetched_at: 1,
+            expires_at: 999_999_999,
+        },
+    );
+}
+
+#[test]
+fn test_grouping_cached_meta_movie_and_episode_group_overrides() {
+    let movie_entry = make_scanned_entry("FilmX", true);
+    let mut cache = HashMap::new();
+
+    // Movie search cache hit + movie detail hit
+    insert_fresh_cache_entry(
+        &mut cache,
+        "tmdb:search:movie:filmx:2025",
+        serde_json::to_string(&Some(77i64)).unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut cache,
+        "tmdb:movie:77",
+        serde_json::to_string(&TmdbMovieSummary {
+            id: 77,
+            title: "FilmX Official".to_string(),
+            status: "Released".to_string(),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let (mcard, mneeds) =
+        build_card_from_cached_meta(&movie_entry, None, &cache, true, false, "2026-01-01");
+    assert!(!mneeds);
+    assert_eq!(mcard.title, "FilmX Official");
+    assert_eq!(mcard.tmdb_id, Some(77));
+
+    // Episode group override miss sets needs_remote_enrich=true; populating cache clears it
+    let tv_entry = make_scanned_entry("AnimeY", false);
+    insert_fresh_cache_entry(
+        &mut cache,
+        "tmdb:tv:88",
+        serde_json::to_string(&TmdbTvSummary {
+            id: 88,
+            name: "AnimeY".to_string(),
+            status: "Returning Series".to_string(),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let ov_eg = MediaSeriesOverrideRecord {
+        series_key: tv_entry.series_key.clone(),
+        tmdb_id: Some(88),
+        bangumi_id: None,
+        grouping_mode: "tmdb_episode_group".to_string(),
+        episode_group_id: "eg-1".to_string(),
+        episode_group_name: "TV".to_string(),
+        updated_at: 1,
+    };
+    let (_, eg_miss) =
+        build_card_from_cached_meta(&tv_entry, Some(&ov_eg), &cache, true, false, "2026-01-01");
+    assert!(eg_miss);
+
+    insert_fresh_cache_entry(
+        &mut cache,
+        "tmdb:eg:eg-1",
+        serde_json::to_string(&TmdbEpisodeGroupDetail {
+            id: "eg-1".to_string(),
+            name: "TV Split".to_string(),
+            group_type: 6,
+            groups: Vec::new(),
+        })
+        .unwrap(),
+    );
+    let (eg_card, eg_hit) =
+        build_card_from_cached_meta(&tv_entry, Some(&ov_eg), &cache, true, false, "2026-01-01");
+    assert!(!eg_hit);
+    assert_eq!(eg_card.grouping_mode, "tmdb_episode_group");
+}
+
+#[test]
+fn test_grouping_cached_meta_auto_episode_group_and_bangumi_override() {
+    let mut cache = HashMap::new();
+    insert_fresh_cache_entry(
+        &mut cache,
+        "tmdb:tv:88",
+        serde_json::to_string(&TmdbTvSummary {
+            id: 88,
+            name: "AnimeZ".to_string(),
+            status: "Returning Series".to_string(),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+
+    // Auto mode with episode group list cache
+    let mut tv_multi = make_scanned_entry("AnimeZ", false);
+    tv_multi.tmdb_id = Some(88);
+    let mut eps = BTreeMap::new();
+    eps.insert(
+        1,
+        ParsedEpisodeFile {
+            file_id: "f1".into(),
+            season: 2,
+            episode: 1,
+            release_group: "G".into(),
+            quality: "1080p".into(),
+            language: String::new(),
+            file_name: "S02E01.mkv".into(),
+            file_size: 100,
+            modified_time: 10,
+        },
+    );
+    let mut vb = BTreeMap::new();
+    vb.insert(
+        "G · 1080p".to_string(),
+        ScannedVersionBucket {
+            release_group: "G".into(),
+            quality: "1080p".into(),
+            language: String::new(),
+            latest_modified_at: 10,
+            episodes: eps,
+        },
+    );
+    tv_multi.seasons.insert(
+        2,
+        ScannedSeasonBucket {
+            season_number: 2,
+            folder_id: "s2".into(),
+            folder_name: "Season 2".into(),
+            versions: vb,
+        },
+    );
+    insert_fresh_cache_entry(
+        &mut cache,
+        "tmdb:tv:88:eg_list",
+        serde_json::to_string(&vec![TmdbEpisodeGroupBrief {
+            id: "eg-missing".to_string(),
+            name: "Missing".to_string(),
+            description: String::new(),
+            group_type: 6,
+            group_count: 2,
+            episode_count: 24,
+        }])
+        .unwrap(),
+    );
+    let (_, auto_eg_miss) =
+        build_card_from_cached_meta(&tv_multi, None, &cache, true, false, "2026-01-01");
+    assert!(auto_eg_miss);
+
+    // Bangumi override path
+    let tv_entry = make_scanned_entry("AnimeY", false);
+    let ov_bgm = MediaSeriesOverrideRecord {
+        series_key: tv_entry.series_key.clone(),
+        tmdb_id: None,
+        bangumi_id: Some(303),
+        grouping_mode: "bangumi".to_string(),
+        episode_group_id: String::new(),
+        episode_group_name: String::new(),
+        updated_at: 1,
+    };
+    insert_fresh_cache_entry(
+        &mut cache,
+        "bgm:subject:303",
+        serde_json::to_string(&BangumiSubjectDetail {
+            id: 303,
+            name: "OrigBgm".to_string(),
+            name_cn: "中文番".to_string(),
+            total_episodes: 12,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let (bgm_card, bgm_needs) =
+        build_card_from_cached_meta(&tv_entry, Some(&ov_bgm), &cache, false, true, "2026-01-01");
+    assert!(!bgm_needs);
+    assert_eq!(bgm_card.grouping_mode, "bangumi");
+    assert_eq!(bgm_card.bangumi_id, Some(303));
+}
+
+#[test]
+fn test_rules_evaluate_boundary_conditions() {
+    // Specials-only show produces no candidates
+    let specials_only = MediaCatalogEntryDetail {
+        card: MediaCatalogCard {
+            folder_id: "sp-show".into(),
+            title: "SpecialsOnly".into(),
+            series_ended: true,
+            ..Default::default()
+        },
+        seasons: vec![SeasonCatalogDetail {
+            season_number: 0,
+            folder_id: "sp0".into(),
+            season_ended: true,
+            versions: vec![VersionProgressRow {
+                complete: true,
+                file_ids: vec!["f1".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let base_rule = MediaMigrationRule {
+        granularity: MediaMigrationGranularity::Series,
+        completion_scope: MediaMigrationCompletionScope::SeriesEnded,
+        version_policy: MediaMigrationVersionPolicy::AllVersions,
+        ..Default::default()
+    };
+    assert!(evaluate_entry_against_rule(&specials_only, &base_rule, 1_000_000).is_empty());
+
+    // Series granularity with SeriesEnded vs SeasonEnded and quiet-days exact boundary
+    let now_ts = 1_000_000i64;
+    let quiet_days = 3u32;
+    let quiet_secs = i64::from(quiet_days) * 86_400;
+    let mut detail = MediaCatalogEntryDetail {
+        card: MediaCatalogCard {
+            folder_id: "show-b".into(),
+            title: "BoundaryShow".into(),
+            series_ended: false,
+            present_episodes: 12,
+            ..Default::default()
+        },
+        seasons: vec![SeasonCatalogDetail {
+            season_number: 1,
+            season_name: "Season 1".into(),
+            folder_id: String::new(),
+            folder_name: String::new(),
+            expected_episodes: 12,
+            aired_episodes: 12,
+            season_ended: true,
+            versions: vec![VersionProgressRow {
+                version_key: "SubGroup · 1080p".into(),
+                release_group: "SubGroup".into(),
+                present_count: 12,
+                expected_count: 12,
+                complete: true,
+                latest_modified_at: now_ts - quiet_secs,
+                file_ids: vec!["vf1".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    // SeriesEnded requires card.series_ended == true
+    assert!(evaluate_entry_against_rule(&detail, &base_rule, now_ts).is_empty());
+
+    // SeasonEnded matches Series granularity when all non-special seasons ended
+    let mut rule = base_rule.clone();
+    rule.completion_scope = MediaMigrationCompletionScope::SeasonEnded;
+    rule.version_policy = MediaMigrationVersionPolicy::AnyVersionQuietDays;
+    rule.quiet_days = quiet_days;
+    assert_eq!(evaluate_entry_against_rule(&detail, &rule, now_ts).len(), 1);
+    assert!(evaluate_entry_against_rule(&detail, &rule, now_ts - 1).is_empty());
+
+    // latest_modified_at == 0 is treated as quiet immediately
+    detail.seasons[0].versions[0].latest_modified_at = 0;
+    assert_eq!(evaluate_entry_against_rule(&detail, &rule, 10).len(), 1);
+
+    // Season granularity skips seasons with empty folder_id
+    rule.granularity = MediaMigrationGranularity::Season;
+    assert!(evaluate_entry_against_rule(&detail, &rule, now_ts).is_empty());
+    detail.seasons[0].folder_id = "sf1".into();
+    assert_eq!(evaluate_entry_against_rule(&detail, &rule, now_ts).len(), 1);
+
+    // PreferredGroups with empty list matches any complete version; whitespace-only group does not
+    rule.version_policy = MediaMigrationVersionPolicy::PreferredGroups;
+    rule.preferred_groups = Vec::new();
+    assert_eq!(evaluate_entry_against_rule(&detail, &rule, now_ts).len(), 1);
+    rule.preferred_groups = vec!["   ".into()];
+    assert!(evaluate_entry_against_rule(&detail, &rule, now_ts).is_empty());
+    rule.preferred_groups = vec!["1080p".into()];
+    assert_eq!(evaluate_entry_against_rule(&detail, &rule, now_ts).len(), 1);
+
+    // Version granularity skips versions with empty file_ids
+    rule.granularity = MediaMigrationGranularity::Version;
+    detail.seasons[0].versions[0].file_ids.clear();
+    assert!(evaluate_entry_against_rule(&detail, &rule, now_ts).is_empty());
+}
+
+#[test]
+fn test_scanner_classify_subtree_and_entry_builder_edge_cases() {
+    let mut task = SyncTask {
+        strm_exts: " .MKV ; mp4 ; ; .TS ".to_string(),
+        ..Default::default()
+    };
+    let exts = task_video_exts(&task);
+    assert!(is_video_name("ep01.MKV", &exts));
+    assert!(is_video_name("ep01.ts", &exts));
+    assert!(!is_video_name("ep01.srt", &exts));
+    assert!(!is_video_name("README", &exts));
+
+    assert!(has_explicit_tv_episode_tag("Show.S01E02.mkv"));
+    assert!(has_explicit_tv_episode_tag("Show.s2e9.mkv"));
+    assert!(has_explicit_tv_episode_tag("番剧 第03话.mkv"));
+    assert!(has_explicit_tv_episode_tag("番剧 第12話.mkv"));
+    assert!(!has_explicit_tv_episode_tag("Movie 1080p.mkv"));
+
+    assert!(is_movie_library_path(r"\Media\Movies\Film (2025)"));
+    assert!(is_movie_library_path("/Media/anime-movie/Film"));
+    assert!(is_movie_library_path("/媒体库/电影/片名"));
+    assert!(!is_movie_library_path("/Media/TV/Show"));
+
+    // resolve_task_root_cloud_and_local fallback chain
+    let drive = make_drive("d1", "TeamDrive");
+    assert!(resolve_task_root_cloud_and_local(&drive, &task).is_none());
+    task.folder_mappings.push(TaskFolderMapping {
+        cloud_path: "/Anime".into(),
+        strm_sub_dir: "/abs/anime".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        resolve_task_root_cloud_and_local(&drive, &task),
+        Some(("/Anime".to_string(), PathBuf::from("/abs/anime")))
+    );
+    task.folder_mappings.clear();
+    task.strm_output_dir = "/local/out".into();
+    assert_eq!(
+        resolve_task_root_cloud_and_local(&drive, &task),
+        Some(("/TeamDrive".to_string(), PathBuf::from("/local/out")))
+    );
+
+    // Subtree grouping filters trashed entries, survives self-parent cycles, and ignores orphans
+    let mut trashed_show = make_cloud_node("tr", "root", "TrashedShow", true);
+    trashed_show.trashed = true;
+    let cycle_dir = make_cloud_node("cyc", "cyc", "Cycle", true);
+    let orphan_file = make_cloud_node("orph", "cyc", "orphan.mkv", false);
+    let show = make_cloud_node("sh1", "root", "Show1", true);
+    let deep_dir = make_cloud_node("d1", "sh1", "Season 1", true);
+    let deeper_dir = make_cloud_node("d2", "d1", "Sub", true);
+    let deep_file = make_cloud_node("df1", "d2", "Show1 S01E01.mkv", false);
+    let grouped = group_bulk_subtree_into_raw_entries(
+        "root",
+        vec![
+            (trashed_show, "TrashedShow".into()),
+            (cycle_dir, "Cycle".into()),
+            (orphan_file, "Cycle/orphan.mkv".into()),
+            (show, "Show1".into()),
+            (deep_dir, "Show1/Season 1".into()),
+            (deeper_dir, "Show1/Season 1/Sub".into()),
+            (deep_file, "Show1/Season 1/Sub/Show1 S01E01.mkv".into()),
+        ],
+    );
+    assert_eq!(grouped.len(), 1);
+    assert_eq!(grouped[0].2[0].1, "Season 1/Sub/Show1 S01E01.mkv");
+
+    // scan_local_dir_fast prefers tvshow.nfo over movie.nfo and detects poster images
+    let tmp = TempDir::new().unwrap();
+    assert_eq!(
+        scan_local_dir_fast(&tmp.path().join("nope")),
+        (false, None, false, false)
+    );
+    let show_dir = tmp.path().join("MyShow (2025)");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    std::fs::write(
+        show_dir.join("tvshow.nfo"),
+        "<tvshow><title>TV Title</title><year>2025</year></tvshow>",
+    )
+    .unwrap();
+    std::fs::write(
+        show_dir.join("movie.nfo"),
+        "<movie><title>Movie Title</title></movie>",
+    )
+    .unwrap();
+    std::fs::write(show_dir.join("folder.webp"), b"img").unwrap();
+    let (has_poster, nfo, has_movie_nfo, has_tvshow_nfo) = scan_local_dir_fast(&show_dir);
+    assert!(has_poster);
+    assert!(has_movie_nfo);
+    assert!(has_tvshow_nfo);
+    assert_eq!(nfo.unwrap().title, "TV Title");
+
+    // build_scanned_media_entry skips empty dirs and keeps larger file_size on duplicate episodes
+    let ctx = EntryScanContext {
+        task_id: "t1".into(),
+        drive_id: "drv1".into(),
+        root_cloud_path: "/TV".into(),
+        local_strm_root: tmp.path().to_path_buf(),
+        video_exts: exts,
+        cfg: AppConfig::default(),
+    };
+    let empty_node = make_cloud_node("e0", "root", "EmptyDir", true);
+    assert!(build_scanned_media_entry(&ctx, (empty_node, Vec::new(), Vec::new())).is_none());
+
+    let mut small_ep = make_cloud_node("v1", "sh1", "[LoliHouse] Show S01E01 1080p.mkv", false);
+    small_ep.size = 100;
+    small_ep.modified_time = 500;
+    let mut big_ep = make_cloud_node("v2", "sh1", "[LoliHouse] Show S01E01 1080p.mkv", false);
+    big_ep.size = 900;
+    big_ep.modified_time = 1_800_000_000;
+    let entry_node = make_cloud_node("sh1", "root", "MyShow (2025)", true);
+    let scanned = build_scanned_media_entry(
+        &ctx,
+        (
+            entry_node,
+            Vec::new(),
+            vec![
+                (small_ep, "[LoliHouse] Show S01E01 1080p.mkv".into()),
+                (big_ep, "[LoliHouse] Show S01E01 1080p.mkv".into()),
+            ],
+        ),
+    )
+    .expect("built TV entry");
+    assert!(!scanned.is_movie);
+    assert_eq!(scanned.title, "TV Title");
+    assert_eq!(scanned.latest_modified_at, 1_800_000_000);
+    let ep1 = scanned.seasons[&1]
+        .versions
+        .values()
+        .next()
+        .unwrap()
+        .episodes
+        .get(&1)
+        .unwrap();
+    assert_eq!(ep1.file_id, "v2");
+    assert_eq!(ep1.file_size, 900);
+}
+
+#[test]
+fn test_poster_ranking_zero_byte_rejection_and_multi_root_fallback() {
+    let tmp = TempDir::new().unwrap();
+    assert!(find_local_poster_in_dir(&tmp.path().join("missing")).is_none());
+
+    let dir = tmp.path().join("rank_show");
+    std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+    std::fs::write(dir.join(".hidden").join("poster.jpg"), b"hidden").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"txt").unwrap();
+    std::fs::write(dir.join("banner.jpg"), b"banner").unwrap();
+    assert_eq!(
+        find_local_poster_in_dir(&dir).unwrap().file_name().unwrap(),
+        "banner.jpg"
+    );
+
+    std::fs::write(dir.join("fanart.png"), b"fanart").unwrap();
+    assert_eq!(
+        find_local_poster_in_dir(&dir).unwrap().file_name().unwrap(),
+        "fanart.png"
+    );
+
+    // Subdir poster (rank <= 4) beats root fanart (rank 6)
+    std::fs::create_dir_all(dir.join("Season 1")).unwrap();
+    std::fs::write(dir.join("Season 1").join("cover.webp"), b"sub-cover").unwrap();
+    assert_eq!(
+        find_local_poster_in_dir(&dir).unwrap().file_name().unwrap(),
+        "cover.webp"
+    );
+
+    // Same-rank tie-breaker picks lexicographically smaller name (cover.jpg < folder.jpg)
+    std::fs::write(dir.join("folder.jpg"), b"folder").unwrap();
+    std::fs::write(dir.join("cover.jpg"), b"cover").unwrap();
+    assert_eq!(
+        find_local_poster_in_dir(&dir).unwrap().file_name().unwrap(),
+        "cover.jpg"
+    );
+
+    // Zero-byte poster is rejected; multi-root falls back to second root
+    let root1 = tmp.path().join("r1");
+    let root2 = tmp.path().join("r2");
+    std::fs::create_dir_all(root1.join("ZeroShow")).unwrap();
+    std::fs::write(root1.join("ZeroShow").join("poster.jpg"), b"").unwrap();
+    std::fs::create_dir_all(root2.join("ZeroShow")).unwrap();
+    std::fs::write(root2.join("ZeroShow").join("poster.webp"), b"valid-webp").unwrap();
+    let (bytes, mime) =
+        read_confined_poster_under_roots(&[root1, root2], "ZeroShow").expect("fallback to root2");
+    assert_eq!(bytes, b"valid-webp");
+    assert_eq!(mime, "image/webp");
+}
+
+#[test]
+fn test_migrate_metadata_keep_newer_actors_season_art_and_transfer_aggregation() {
+    let tmp = TempDir::new().unwrap();
+    assert_eq!(
+        copy_show_root_metadata_non_destructive(
+            &tmp.path().join("nonexistent"),
+            &tmp.path().join("dst"),
+            LocalMoveConflictPolicy::Overwrite,
+        ),
+        0
+    );
+
+    let src = tmp.path().join("src");
+    let dst = tmp.path().join("dst");
+    std::fs::create_dir_all(src.join(".actors")).unwrap();
+    std::fs::create_dir_all(&dst).unwrap();
+    std::fs::write(src.join("tvshow.nfo"), "v1").unwrap();
+    std::fs::write(src.join("season01-poster.jpg"), "s1art").unwrap();
+    std::fs::write(src.join(".actors").join("actor1.jpg"), "face").unwrap();
+
+    // Pre-populate dst tvshow.nfo with a newer mtime so KeepNewer skips it
+    std::fs::write(dst.join("tvshow.nfo"), "dst-newer").unwrap();
+    let older = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    let newer = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(src.join("tvshow.nfo"))
+        .unwrap()
+        .set_modified(older)
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(dst.join("tvshow.nfo"))
+        .unwrap()
+        .set_modified(newer)
+        .unwrap();
+
+    let copied =
+        copy_show_root_metadata_non_destructive(&src, &dst, LocalMoveConflictPolicy::KeepNewer);
+    assert_eq!(copied, 2);
+    assert_eq!(
+        std::fs::read_to_string(dst.join("tvshow.nfo")).unwrap(),
+        "dst-newer"
+    );
+    assert!(dst.join("season01-poster.jpg").exists());
+    assert!(dst.join(".actors").join("actor1.jpg").exists());
+
+    // Make src newer and verify KeepNewer now overwrites dst
+    let newest = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(src.join("tvshow.nfo"))
+        .unwrap()
+        .set_modified(newest)
+        .unwrap();
+    let copied2 =
+        copy_show_root_metadata_non_destructive(&src, &dst, LocalMoveConflictPolicy::KeepNewer);
+    assert_eq!(copied2, 1);
+    assert_eq!(
+        std::fs::read_to_string(dst.join("tvshow.nfo")).unwrap(),
+        "v1"
+    );
+
+    // apply_transfer_result aggregates counts, errors, and warnings
+    let mut resp = MediaCatalogMigrateResp::default();
+    let ok_count = apply_transfer_result(
+        &mut resp,
+        FmOpResult {
+            succeeded: 2,
+            failed: 1,
+            errors: vec!["op-err".into()],
+            messages: Vec::new(),
+        },
+        Some(FmMoveMigrationSummary {
+            moved_meta_files: 4,
+            regenerated_strms: 3,
+            skipped_conflicts: 1,
+            warnings: vec!["mig-warn".into()],
+            ..Default::default()
+        }),
+    );
+    assert_eq!(ok_count, 2);
+    assert_eq!(resp.migrated_items, 2);
+    assert_eq!(resp.moved_meta_files, 4);
+    assert_eq!(resp.regenerated_strms, 3);
+    assert_eq!(resp.skipped_conflicts, 1);
+    assert_eq!(resp.errors, vec!["op-err", "mig-warn"]);
 }

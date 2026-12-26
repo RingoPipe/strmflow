@@ -37,12 +37,11 @@ export function useFilePaneKeyboard({
   useEffect(() => {
     if (!isActivePane || anyModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
+      const { target } = e;
       if (
-        tag === 'TEXTAREA' ||
-        tag === 'SELECT' ||
-        (tag === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox')
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLInputElement && target.type !== 'checkbox')
       ) {
         return;
       }

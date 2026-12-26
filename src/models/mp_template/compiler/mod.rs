@@ -3,7 +3,8 @@ mod patterns;
 
 use super::ast::{extract_filename_template, parse_template_nodes};
 use super::cache::{
-    template_regex_cache, TemplateRegexCache, MAX_COMPILED_REGEX_BYTES, MAX_TEMPLATE_LEN,
+    template_regex_cache, CacheLookup, TemplateRegexCache, MAX_COMPILED_REGEX_BYTES,
+    MAX_TEMPLATE_LEN,
 };
 use emit::emit_nodes;
 use parking_lot::Mutex;
@@ -43,7 +44,8 @@ pub(super) fn compile_filename_template_with_cache(
     if filename_tpl.is_empty() || filename_tpl.len() > MAX_TEMPLATE_LEN {
         return None;
     }
-    if let Some(cached) = cache.lock().get(&filename_tpl) {
+    let lookup = cache.lock().get(&filename_tpl);
+    if let CacheLookup::Hit(cached) = lookup {
         return cached;
     }
     // Compile outside the cache lock so concurrent workers do not block each other.

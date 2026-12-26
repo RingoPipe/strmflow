@@ -1,8 +1,24 @@
 import { act, renderHook } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  abortAppDomainRequests,
+  bootstrapAll,
+  refreshAccountsAndPools,
+  refreshAccountsDomain,
+  refreshApprovals,
+  refreshApprovalsDomain,
+  refreshConfig,
+  refreshDashboardDomain,
+  refreshDomains,
+  refreshDrives,
+  refreshDrivesDomain,
+  refreshFilesDomain,
+  refreshOverview,
+  refreshTasks,
+  refreshTasksDomain,
   registerJobPollTrigger,
   resetAppDomainsStore,
+  saveAppConfig,
   setAppConfig,
   setAppDomainsStateForTest,
   triggerJobPoll,
@@ -14,7 +30,16 @@ import {
   useDrives,
   useTasks,
 } from './appDomainsStore';
-import { makeConfig, makeDrive, makeTask } from '../test/fixtures';
+import {
+  installFetchRouter,
+  jsonResponse,
+  makeConfig,
+  makeDrive,
+  makeOverview,
+  makeTask,
+} from '../test/fixtures';
+import { fetchMock } from '../test/setup';
+import { getToasts, resetToastStore } from './toastStore';
 
 describe('appDomainsStore', () => {
   it('exposes granular referentially stable snapshots and resets cleanly', () => {
@@ -96,5 +121,177 @@ describe('appDomainsStore', () => {
     unregister();
     triggerJobPoll();
     expect(handler).toHaveBeenCalledTimes(2);
+  });
+
+  describe('bootstrap and domain refreshers', () => {
+    beforeEach(() => {
+      resetAppDomainsStore();
+      resetToastStore();
+    });
+
+    afterEach(() => {
+      resetAppDomainsStore();
+      resetToastStore();
+    });
+
+    it('bootstraps all domains, reports partial failures as degraded toast, and handles config/401/abort failures', async () => {
+      const config = makeConfig();
+      const drive = makeDrive();
+      const task = makeTask();
+      const overview = makeOverview();
+
+      installFetchRouter({
+        'GET /api/overview': () => overview,
+        'GET /api/config': () => config,
+        'GET /api/accounts': () => [],
+        'GET /api/accounts/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+        'GET /api/drives': () => [drive],
+        'GET /api/tasks': () => [task],
+        'GET /api/approvals': () => [],
+        'GET /api/logs': () => [],
+      });
+
+      const okRes = await bootstrapAll();
+      expect(okRes).toEqual({ ok: true, error: null, unauthorized: false, aborted: false });
+
+      // Partial domain failures still succeed but emit a degraded toast
+      installFetchRouter({
+        'GET /api/overview': () => jsonResponse({ error: 'ov err' }, 500),
+        'GET /api/config': () => config,
+        'GET /api/accounts': () => jsonResponse({ error: 'acc err' }, 500),
+        'GET /api/accounts/pools': () => jsonResponse({ error: 'pool err' }, 500),
+        'GET /api/drives': () => jsonResponse({ error: 'drv err' }, 500),
+        'GET /api/tasks': () => jsonResponse({ error: 'task err' }, 500),
+        'GET /api/approvals': () => jsonResponse({ error: 'app err' }, 500),
+        'GET /api/logs': () => jsonResponse({ error: 'log err' }, 500),
+      });
+
+      const partialRes = await bootstrapAll();
+      expect(partialRes.ok).toBe(true);
+      expect(getToasts().some((t) => t.text.includes('部分数据加载失败'))).toBe(true);
+
+      // Config failure sets bootstrapError
+      installFetchRouter({
+        'GET /api/overview': () => overview,
+        'GET /api/config': () => jsonResponse({ error: 'config broken' }, 500),
+        'GET /api/accounts': () => [],
+        'GET /api/accounts/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+        'GET /api/drives': () => [],
+        'GET /api/tasks': () => [],
+        'GET /api/approvals': () => [],
+        'GET /api/logs': () => [],
+      });
+
+      const cfgErrRes = await bootstrapAll();
+      expect(cfgErrRes.ok).toBe(false);
+      expect(cfgErrRes.error).toContain('config broken');
+
+      // 401 unauthorized returns unauthorized: true
+      installFetchRouter({
+        'GET /api/overview': () => jsonResponse({ error: 'unauth' }, 401),
+        'GET /api/config': () => config,
+        'GET /api/accounts': () => [],
+        'GET /api/accounts/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+        'GET /api/drives': () => [],
+        'GET /api/tasks': () => [],
+        'GET /api/approvals': () => [],
+        'GET /api/logs': () => [],
+      });
+
+      const unauthRes = await bootstrapAll();
+      expect(unauthRes).toEqual({ ok: false, error: null, unauthorized: true, aborted: false });
+
+      // Pre-aborted external signal returns aborted: true
+      const abortCtrl = new AbortController();
+      abortCtrl.abort();
+      const abortedRes = await bootstrapAll(abortCtrl.signal);
+      expect(abortedRes).toEqual({ ok: false, error: null, unauthorized: false, aborted: true });
+    });
+
+    it('refreshes individual and composite domains, saves config, and handles errors and external aborts', async () => {
+      const config = makeConfig();
+      const overview = makeOverview();
+      const drive = makeDrive();
+      const task = makeTask();
+
+      const calls = installFetchRouter({
+        'GET /api/overview': () => overview,
+        'GET /api/config': () => config,
+        'PUT /api/config': () => config,
+        'GET /api/accounts': () => [],
+        'GET /api/accounts/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+        'GET /api/drives': () => [drive],
+        'GET /api/tasks': () => [task],
+        'GET /api/approvals': () => [],
+      });
+
+      await refreshConfig();
+      const saved = await saveAppConfig(config);
+      expect(saved).toEqual(config);
+
+      // setAppConfig with same reference is a no-op
+      setAppConfig((prev) => prev);
+
+      await refreshDashboardDomain();
+      await refreshAccountsDomain();
+      await refreshDrivesDomain(['config']);
+      await refreshFilesDomain();
+      await refreshTasksDomain();
+      await refreshApprovalsDomain();
+      await refreshDomains([
+        'overview',
+        'overview',
+        'config',
+        'accounts',
+        'drives',
+        'tasks',
+        'approvals',
+      ]);
+
+      expect(calls.some((c) => c.url === '/api/config' && c.method === 'PUT')).toBe(true);
+      expect(calls.some((c) => c.url === '/api/drives')).toBe(true);
+      expect(calls.some((c) => c.url === '/api/tasks')).toBe(true);
+      expect(calls.some((c) => c.url === '/api/approvals')).toBe(true);
+
+      // Error handling on each domain refresher emits error toasts; overview errors are throttled
+      installFetchRouter({
+        'GET /api/overview': () => jsonResponse({ error: 'ov down' }, 500),
+        'GET /api/config': () => jsonResponse({ error: 'cfg down' }, 500),
+        'GET /api/accounts': () => jsonResponse({ error: 'acc down' }, 500),
+        'GET /api/accounts/pools': () => jsonResponse({ error: 'pool down' }, 500),
+        'GET /api/drives': () => jsonResponse({ error: 'drv down' }, 500),
+        'GET /api/tasks': () => jsonResponse({ error: 'tsk down' }, 500),
+        'GET /api/approvals': () => jsonResponse({ error: 'app down' }, 500),
+      });
+
+      resetToastStore();
+      await refreshOverview();
+      await refreshOverview();
+      // Throttled: second identical overview error within cooldown should not increment repeatCount
+      const ovToasts = getToasts().filter((t) => t.text.includes('刷新概览数据失败'));
+      expect(ovToasts).toHaveLength(1);
+      expect(ovToasts[0].repeatCount).toBe(1);
+
+      await refreshConfig();
+      await refreshAccountsAndPools();
+      await refreshDrives();
+      await refreshTasks();
+      await refreshApprovals();
+      expect(getToasts().length).toBeGreaterThan(0);
+
+      // External signal abort mid-flight and abortAppDomainRequests cancel in-flight calls cleanly
+      const extCtrl = new AbortController();
+      let capturedSignal: AbortSignal | undefined;
+      fetchMock.mockImplementationOnce((_input, init) => {
+        capturedSignal = init?.signal ?? undefined;
+        return new Promise(() => {});
+      });
+      const pendingOverview = refreshOverview(extCtrl.signal);
+      expect(capturedSignal?.aborted).toBe(false);
+      extCtrl.abort();
+      expect(capturedSignal?.aborted).toBe(true);
+      abortAppDomainRequests();
+      await Promise.race([pendingOverview, Promise.resolve()]);
+    });
   });
 });

@@ -1,6 +1,8 @@
+import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mediaCatalogApi } from '../api/mediaCatalog';
 import { tasksApi } from '../api/tasks';
+import { notify } from './toastStore';
 import {
   cacheMediaEntryDetail,
   ensureMediaMigrationTasks,
@@ -16,6 +18,7 @@ import {
   setMediaSearch,
   setMediaSubTab,
   setPosterWallDensity,
+  useMediaCatalogStore,
 } from './mediaCatalogStore';
 import type { MediaCatalogListResp } from '../types/mediaCatalog';
 
@@ -175,5 +178,113 @@ describe('mediaCatalogStore', () => {
       true,
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
+  });
+
+  it('notifies useMediaCatalogStore subscribers and handles no-op setters, src/dst collision, and empty ids', async () => {
+    vi.spyOn(tasksApi, 'listTasks').mockResolvedValue([
+      { id: 't1', name: '任务1' },
+      { id: 't2', name: '任务2' },
+    ] as never[]);
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockImplementation(async (taskId) =>
+      makeListResp(taskId, `Show-${taskId}`)
+    );
+
+    const { result } = renderHook(() => useMediaCatalogStore());
+    await act(async () => {
+      await ensureMediaMigrationTasks(false);
+    });
+    expect(result.current.srcTaskId).toBe('t1');
+    expect(result.current.dstTaskId).toBe('t2');
+
+    // Selecting current dstTaskId as srcTaskId reassigns dstTaskId to another task
+    await act(async () => {
+      selectMediaSrcTask('t2');
+      await Promise.resolve();
+    });
+    expect(result.current.srcTaskId).toBe('t2');
+    expect(result.current.dstTaskId).toBe('t1');
+
+    // Selecting same values are no-ops
+    act(() => {
+      selectMediaSrcTask('t2');
+      selectMediaDstTask('t1');
+      setMediaSubTab('wall');
+      setMediaFilter('all');
+      setPosterWallDensity('compact');
+      setMediaSearch('');
+    });
+
+    // Empty taskId guards
+    await loadMediaCatalog('');
+    invalidateMediaTaskCache('');
+
+    // invalidateMediaTaskCache preserves entries belonging to other tasks
+    act(() => {
+      cacheMediaEntryDetail('t1', 'f1', { card: { folder_id: 'f1' } } as never);
+      cacheMediaEntryDetail('t2', 'f2', { card: { folder_id: 'f2' } } as never);
+      invalidateMediaTaskCache('t1');
+    });
+    expect(result.current.detailByKey['t1:f1']).toBeUndefined();
+    expect(result.current.detailByKey['t2:f2']).toBeDefined();
+  });
+
+  it('handles API errors, abort errors, cached-hit cancellation, and stale rules responses', async () => {
+    const notifyMock = vi.mocked(notify);
+    notifyMock.mockClear();
+
+    // ensureMediaMigrationTasks error path
+    vi.spyOn(tasksApi, 'listTasks').mockRejectedValueOnce(new Error('tasks load failed'));
+    await ensureMediaMigrationTasks(true);
+    expect(notifyMock).toHaveBeenCalledWith('error', 'tasks load failed');
+
+    // loadMediaCatalog non-abort error path
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockRejectedValueOnce(new Error('scan failed'));
+    await loadMediaCatalog('t1', true);
+    expect(getMediaCatalogState().loadingTaskId).toBeNull();
+    expect(notifyMock).toHaveBeenCalledWith('error', 'scan failed');
+
+    // loadMediaCatalog AbortError is silently ignored
+    notifyMock.mockClear();
+    const abortErr = new Error('aborted');
+    abortErr.name = 'AbortError';
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockRejectedValueOnce(abortErr);
+    await loadMediaCatalog('t1', true);
+    expect(notifyMock).not.toHaveBeenCalled();
+
+    // Cached entry hit while another task is loading cancels in-flight load and clears loadingTaskId
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockResolvedValueOnce(makeListResp('t1', 'Cached'));
+    await loadMediaCatalog('t1', false);
+    vi.spyOn(mediaCatalogApi, 'listEntries').mockImplementationOnce(
+      () => new Promise<MediaCatalogListResp>(() => {})
+    );
+    void loadMediaCatalog('t2', false);
+    expect(getMediaCatalogState().loadingTaskId).toBe('t2');
+    await loadMediaCatalog('t1', false);
+    expect(getMediaCatalogState().loadingTaskId).toBeNull();
+
+    // loadMediaMigrationRules error path and stale request discard
+    vi.spyOn(mediaCatalogApi, 'listRules').mockRejectedValueOnce(new Error('rules failed'));
+    await loadMediaMigrationRules(true);
+    expect(getMediaCatalogState().rulesLoading).toBe(false);
+    expect(notifyMock).toHaveBeenCalledWith('error', 'rules failed');
+
+    let rejectStale!: (err: Error) => void;
+    vi.spyOn(mediaCatalogApi, 'listRules')
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectStale = reject;
+          })
+      )
+      .mockResolvedValueOnce([{ id: 'r-fresh', name: '新规则' } as never]);
+
+    notifyMock.mockClear();
+    const stalePromise = loadMediaMigrationRules(true);
+    const freshPromise = loadMediaMigrationRules(true);
+    await freshPromise;
+    rejectStale(new Error('stale rules err'));
+    await stalePromise;
+    expect(getMediaCatalogState().rules).toHaveLength(1);
+    expect(notifyMock).not.toHaveBeenCalled();
   });
 });

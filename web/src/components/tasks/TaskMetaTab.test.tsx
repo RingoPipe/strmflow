@@ -197,4 +197,31 @@ describe('TaskMetaTab', () => {
     expect(screen.queryByLabelText(/元数据单文件上限/)).not.toBeInTheDocument();
     expect(screen.queryByRole('switch', { name: /超大元数据待办提醒/ })).not.toBeInTheDocument();
   });
+
+  it('updates num_threads and meta_download_cap via TaskMetaDownloadSection stream controls', async () => {
+    const user = userEvent.setup();
+    const onChangeSpy = vi.fn();
+
+    render(
+      <Harness
+        initialTask={makeTask({
+          download_missing_meta: true,
+          num_threads: 0,
+          meta_download_cap: 6,
+        })}
+        onChangeSpy={onChangeSpy}
+      />
+    );
+
+    const capInput = screen.getByRole('spinbutton', { name: '自定义下载流上限' });
+    await user.clear(capInput);
+    await user.type(capInput, '8');
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ meta_download_cap: 18 })
+    );
+
+    await user.click(screen.getByRole('button', { name: '手动指定' }));
+    const afterManual = onChangeSpy.mock.calls[onChangeSpy.mock.calls.length - 1]?.[0] as SyncTask;
+    expect(afterManual.num_threads).toBeGreaterThan(0);
+  });
 });

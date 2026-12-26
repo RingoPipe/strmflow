@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -116,6 +116,9 @@ describe('AccountListFilters', () => {
     );
 
     const clearBtn = screen.getByRole('button', { name: '清空搜索' });
+    expect(clearBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    const searchIcon = input.parentElement?.querySelector('svg');
+    expect(searchIcon).toHaveAttribute('aria-hidden', 'true');
     await user.click(clearBtn);
     expect(onSearchChange).toHaveBeenLastCalledWith('');
   });
@@ -162,7 +165,9 @@ describe('AccountListFilters', () => {
           onSearchChange={vi.fn()}
         />
       );
-      await vi.advanceTimersByTimeAsync(250);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
       expect(liveRegion).toHaveTextContent('当前显示 2 个授权账号');
       expect(document.activeElement).toBe(input);
 
@@ -181,9 +186,31 @@ describe('AccountListFilters', () => {
           onSearchChange={vi.fn()}
         />
       );
-      await vi.advanceTimersByTimeAsync(250);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
       expect(liveRegion).toHaveTextContent('没有符合当前筛选条件的账号');
       expect(document.activeElement).toBe(input);
+
+      rerender(
+        <AccountListFilters
+          totalAccountsCount={0}
+          filteredCount={0}
+          oauthAccountsCount={0}
+          saAccountsCount={0}
+          pools={[]}
+          typeFilter="all"
+          poolFilter="all"
+          search=""
+          onTypeFilterChange={vi.fn()}
+          onPoolFilterChange={vi.fn()}
+          onSearchChange={vi.fn()}
+        />
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(liveRegion).toHaveTextContent('暂无授权账号');
 
       vi.useRealTimers();
       const results = await axe.run(container, {

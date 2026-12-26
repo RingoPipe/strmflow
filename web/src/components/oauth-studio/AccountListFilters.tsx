@@ -98,7 +98,10 @@ export function AccountListFilters({
       </div>
 
       <div className="relative w-full sm:flex-1 sm:min-w-[190px] sm:max-w-xs">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-ink-muted" />
+        <Search
+          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-ink-muted"
+          aria-hidden="true"
+        />
         <input
           type="text"
           aria-label="搜索备注、邮箱或 GCP 项目"
@@ -115,7 +118,7 @@ export function AccountListFilters({
             title="清空搜索"
             className="absolute right-0 lg:right-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-ink-muted hover:text-ink-primary"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         )}
       </div>

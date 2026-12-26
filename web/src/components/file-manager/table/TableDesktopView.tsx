@@ -79,7 +79,7 @@ export function TableDesktopView({
         }
       }}
       onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+        if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) {
           clearDropHighlightForKey('__pane__');
         }
       }}

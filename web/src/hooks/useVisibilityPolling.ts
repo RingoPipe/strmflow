@@ -71,7 +71,7 @@ export function useVisibilityPolling({
 
     try {
       const result = onPollRef.current(ctrl.signal);
-      if (result && typeof (result as PromiseLike<void>).then === 'function') {
+      if (result && typeof result.then === 'function') {
         void Promise.resolve(result)
           .catch(() => {})
           .finally(finish);

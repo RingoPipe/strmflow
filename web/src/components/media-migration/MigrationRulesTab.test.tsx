@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MigrationRulesTab } from './MigrationRulesTab';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
 import { resetMediaCatalogStore } from '../../stores/mediaCatalogStore';
+import { notify } from '../../stores/toastStore';
 import type { MediaMigrationRule } from '../../types/mediaCatalog';
+import type { SyncTask } from '../../types/tasks';
 
 vi.mock('../../stores/toastStore', () => ({
   notify: vi.fn(),
@@ -12,7 +14,7 @@ vi.mock('../../stores/toastStore', () => ({
 const TASKS = [
   { id: 't1', name: '追新动漫' },
   { id: 't2', name: '完结动漫' },
-] as never[];
+] as SyncTask[];
 
 const RULE: MediaMigrationRule = {
   id: 'rule-1',
@@ -104,5 +106,97 @@ describe('MigrationRulesTab', () => {
 
     fireEvent.click(screen.getByText('删除'));
     await waitFor(() => expect(mediaCatalogApi.deleteRule).toHaveBeenCalledWith('rule-1'));
+  });
+
+  it('shows loading state while fetching and renders empty state when no rules exist', async () => {
+    let resolveList: (rules: MediaMigrationRule[]) => void = () => {};
+    vi.spyOn(mediaCatalogApi, 'listRules').mockImplementation(
+      () =>
+        new Promise<MediaMigrationRule[]>((resolve) => {
+          resolveList = resolve;
+        })
+    );
+
+    render(<MigrationRulesTab tasks={TASKS} />);
+    expect(screen.getByText('加载自动归档规则...')).toBeInTheDocument();
+
+    resolveList([]);
+    expect(await screen.findByText('暂无自动归档规则')).toBeInTheDocument();
+  });
+
+  it('edits an existing rule and handles immediate execution for approval and auto runs', async () => {
+    vi.mocked(notify).mockClear();
+    render(<MigrationRulesTab tasks={TASKS} />);
+    expect(await screen.findByText('完结新番归档')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('编辑'));
+    expect(screen.getByText('编辑自动归档规则')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('规则名称'), {
+      target: { value: '完结新番归档 v2' },
+    });
+    fireEvent.click(screen.getByText('保存规则'));
+    await waitFor(() =>
+      expect(mediaCatalogApi.updateRule).toHaveBeenCalledWith(
+        'rule-1',
+        expect.objectContaining({ name: '完结新番归档 v2' })
+      )
+    );
+    expect(notify).toHaveBeenCalledWith('success', '已更新自动归档规则');
+
+    vi.spyOn(mediaCatalogApi, 'runRule').mockResolvedValueOnce({
+      rule_id: 'rule-1',
+      rule_name: '完结新番归档',
+      dry_run: false,
+      matched_count: 2,
+      executed_count: 0,
+      approval_batch_id: 'batch-1',
+      candidates: [],
+      errors: [],
+    });
+    fireEvent.click(screen.getByText('立即执行'));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith('success', '命中 2 项，已生成待办审批')
+    );
+
+    vi.spyOn(mediaCatalogApi, 'runRule').mockResolvedValueOnce({
+      rule_id: 'rule-1',
+      rule_name: '完结新番归档',
+      dry_run: false,
+      matched_count: 3,
+      executed_count: 3,
+      approval_batch_id: null,
+      candidates: [],
+      errors: [],
+    });
+    fireEvent.click(screen.getByText('立即执行'));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith('success', '命中 3 项，已自动迁移 3 项')
+    );
+  });
+
+  it('notifies errors when saving, toggling, deleting, or running rules fails', async () => {
+    vi.mocked(notify).mockClear();
+    vi.spyOn(mediaCatalogApi, 'createRule').mockRejectedValueOnce(new Error('save failed'));
+    vi.spyOn(mediaCatalogApi, 'updateRule').mockRejectedValueOnce('toggle failed');
+    vi.spyOn(mediaCatalogApi, 'deleteRule').mockRejectedValueOnce(new Error('delete failed'));
+    vi.spyOn(mediaCatalogApi, 'runRule').mockRejectedValueOnce(new Error('run failed'));
+
+    render(<MigrationRulesTab tasks={TASKS} />);
+    expect(await screen.findByText('完结新番归档')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('新建自动归档规则'));
+    fireEvent.change(screen.getByLabelText('规则名称'), { target: { value: '失败规则' } });
+    fireEvent.click(screen.getByText('保存规则'));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', 'save failed'));
+    fireEvent.click(screen.getByText('取消'));
+
+    fireEvent.click(screen.getByLabelText('启用'));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', '切换启用状态失败'));
+
+    fireEvent.click(screen.getByText('删除'));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', 'delete failed'));
+
+    fireEvent.click(screen.getByText('模拟演练'));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', 'run failed'));
   });
 });

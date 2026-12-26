@@ -10,6 +10,7 @@ import type { DriveRecord } from '../../types/drives';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { AccountsListTab } from './AccountsListTab';
 import { useAccountListState } from './useAccountListState';
+import * as useMediaQueryModule from '../../hooks/useMediaQuery';
 import * as appDomainsStore from '../../stores/appDomainsStore';
 import { getToasts } from '../../stores/toastStore';
 
@@ -19,8 +20,6 @@ interface HarnessProps {
   pools?: AccountPool[];
   accountHealth?: AccountHealthSnapshot[];
   drives?: DriveRecord[];
-  onOpenAddModal?: () => void;
-  onOpenAuditModal?: () => void;
   onEditAccount?: (account: GoogleAccount) => void;
   onOpenDirectCleanup?: (targets: GoogleAccount[]) => void;
   onDiscoveredDrives?: (data: {
@@ -36,8 +35,6 @@ function AccountsListTabHarness({
   pools = [],
   accountHealth = [],
   drives = [],
-  onOpenAddModal = vi.fn(),
-  onOpenAuditModal = vi.fn(),
   onEditAccount = vi.fn(),
   onOpenDirectCleanup = vi.fn(),
   onDiscoveredDrives = vi.fn(),
@@ -52,8 +49,6 @@ function AccountsListTabHarness({
         accountHealth={accountHealth}
         drives={drives}
         listState={listState}
-        onOpenAddModal={onOpenAddModal}
-        onOpenAuditModal={onOpenAuditModal}
         onEditAccount={onEditAccount}
         onOpenDirectCleanup={onOpenDirectCleanup}
         onDiscoveredDrives={onDiscoveredDrives}
@@ -416,5 +411,89 @@ describe('AccountsListTab', () => {
       expect(liveRegion).toHaveTextContent('当前显示 1 个授权账号');
     });
     expect(document.activeElement).toBe(input);
+  });
+
+  it('switches to AccountsMobileList when useIsMobile returns true and triggers single-SA cleanup', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(useMediaQueryModule, 'useIsMobile').mockReturnValue(true);
+    const onOpenDirectCleanup = vi.fn();
+    const sa = makeAccount({
+      id: 'sa-mobile-1',
+      name: 'sf-sa-mobile',
+      auth_type: 'service_account',
+      sa_project_id: 'proj-m',
+    });
+
+    render(<AccountsListTabHarness accounts={[sa]} onOpenDirectCleanup={onOpenDirectCleanup} />);
+
+    expect(screen.getByTestId('account-mobile-card-sa-mobile-1')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '更多操作：sf-sa-mobile' }));
+    await user.click(await screen.findByRole('menuitem', { name: /清理流/ }));
+    expect(onOpenDirectCleanup).toHaveBeenCalledWith([sa]);
+  });
+
+  it('handles personal drive cancellation, default alias fallback, and API errors', async () => {
+    const user = userEvent.setup();
+    const oauth = makeAccount({ id: 'oauth-p', name: 'Personal OAuth' });
+    const personalDrive = makeDrive({
+      drive_id: 'root',
+      account_id: 'oauth-p',
+      drive_name: '我的云端硬盘',
+      is_team_drive: false,
+    });
+    const saveDriveSpy = vi
+      .spyOn(drivesApi, 'saveDrive')
+      .mockRejectedValueOnce(new Error('挂载失败'));
+    const deleteDriveSpy = vi
+      .spyOn(drivesApi, 'deleteDrive')
+      .mockRejectedValueOnce(new Error('移除失败'));
+
+    const { rerender } = render(
+      <AccountsListTabHarness
+        config={makeConfig({
+          google: {
+            proxy_url: '',
+            qps_limit: 5,
+            list_delay_ms: 0,
+            personal_drive_alias: '',
+          },
+        })}
+        accounts={[oauth]}
+      />
+    );
+
+    // Fallback alias and error toast when saveDrive fails
+    await user.click(screen.getByRole('button', { name: '更多操作：Personal OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '挂载个人盘' }));
+    await waitFor(() => {
+      expect(saveDriveSpy).toHaveBeenCalledWith({
+        drive_id: 'root',
+        account_id: 'oauth-p',
+        drive_name: '我的云端硬盘',
+        is_team_drive: false,
+      });
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '挂载失败' })
+    );
+
+    // Cancel personal drive removal
+    rerender(<AccountsListTabHarness accounts={[oauth]} drives={[personalDrive]} />);
+    await user.click(screen.getByRole('button', { name: '更多操作：Personal OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '移除个人盘' }));
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(deleteDriveSpy).not.toHaveBeenCalled();
+
+    // Confirm personal drive removal when deleteDrive rejects
+    await user.click(screen.getByRole('button', { name: '更多操作：Personal OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '移除个人盘' }));
+    await user.click(screen.getByRole('button', { name: '确认移除' }));
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '移除失败' })
+      );
+    });
   });
 });

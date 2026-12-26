@@ -547,3 +547,399 @@ fn from_config_and_env_with_merges_allowlists_across_delimiters_and_preserves_me
         .validate_url("http://10.0.5.10:5572/")
         .is_err());
 }
+
+#[test]
+fn allowlist_parsing_and_matching_edge_cases() {
+    use super::allowlist::{
+        has_exact_host, matches_hostname, matches_ip_or_cidr, parse_allowlist_entry, AllowlistEntry,
+    };
+
+    // Empty, whitespace, invalid CIDRs, and malformed wildcards return None.
+    for invalid in [
+        "",
+        "   ",
+        "0.0.0.0/0",
+        "::/0",
+        "10.0.0.0/33",
+        "fd00::/129",
+        "10.0.0.0/abc",
+        "not-an-ip/24",
+        "*",
+        "*.",
+        "*.*.lan",
+        "a*b.lan",
+        "host with space",
+    ] {
+        assert_eq!(
+            parse_allowlist_entry(invalid),
+            None,
+            "expected None for invalid allowlist entry {:?}",
+            invalid
+        );
+    }
+
+    // Bare "." normalizes to an empty host entry that never matches any real hostname.
+    if let Some(dot_entry) = parse_allowlist_entry(".") {
+        assert!(!matches_hostname(&[dot_entry], "example.com"));
+    }
+
+    // Valid CIDR /32, /128, bracketed IPv6 CIDR, host-bits masking, IPv4-mapped IPv6, and suffixes.
+    let v4_single = parse_allowlist_entry("10.0.0.5/32").unwrap();
+    assert!(matches_ip_or_cidr(
+        std::slice::from_ref(&v4_single),
+        "10.0.0.5".parse().unwrap()
+    ));
+    assert!(!matches_ip_or_cidr(
+        &[v4_single],
+        "10.0.0.6".parse().unwrap()
+    ));
+
+    let v4_masked = parse_allowlist_entry("192.168.10.99/24").unwrap();
+    assert!(matches_ip_or_cidr(
+        &[v4_masked],
+        "192.168.10.1".parse().unwrap()
+    ));
+
+    let v6_single = parse_allowlist_entry("[fd00::7]/128").unwrap();
+    assert!(matches_ip_or_cidr(
+        std::slice::from_ref(&v6_single),
+        "fd00::7".parse().unwrap()
+    ));
+    assert!(!matches_ip_or_cidr(
+        &[v6_single],
+        "fd00::8".parse().unwrap()
+    ));
+
+    let mapped = parse_allowlist_entry("[::ffff:192.168.1.5]").unwrap();
+    assert_eq!(mapped, AllowlistEntry::Ip("192.168.1.5".parse().unwrap()));
+
+    let dot_suffix = parse_allowlist_entry(".LAN.").unwrap();
+    let star_suffix = parse_allowlist_entry("*.Home.Internal.").unwrap();
+    let exact_host = parse_allowlist_entry("EMBY.LOCAL.").unwrap();
+    let entries = vec![dot_suffix, star_suffix, exact_host];
+
+    assert!(matches_hostname(&entries, "nas.lan"));
+    assert!(matches_hostname(&entries, "a.b.lan"));
+    assert!(!matches_hostname(&entries, "lan"));
+    assert!(!matches_hostname(&entries, "my-lan"));
+    assert!(matches_hostname(&entries, "plex.home.internal"));
+    assert!(matches_hostname(&entries, "emby.local"));
+    assert!(has_exact_host(&entries, "emby.local"));
+    assert!(!has_exact_host(&entries, "nas.lan"));
+}
+
+#[test]
+fn ip_canonicalization_classification_and_metadata_hostname_boundaries() {
+    use super::ip::{canonicalize_ip, classify_ip, is_blocked_metadata_hostname, IpClass};
+
+    // Deprecated IPv4-compatible IPv6 canonicalizes to IPv4, while :: and ::1 remain IPv6.
+    assert_eq!(
+        canonicalize_ip("::10.0.0.1".parse().unwrap()),
+        "10.0.0.1".parse::<IpAddr>().unwrap()
+    );
+    assert_eq!(
+        canonicalize_ip("::169.254.169.254".parse().unwrap()),
+        "169.254.169.254".parse::<IpAddr>().unwrap()
+    );
+    assert_eq!(
+        canonicalize_ip("::".parse().unwrap()),
+        "::".parse::<IpAddr>().unwrap()
+    );
+    assert_eq!(
+        canonicalize_ip("::1".parse().unwrap()),
+        "::1".parse::<IpAddr>().unwrap()
+    );
+
+    let cases = [
+        ("0.0.0.0", IpClass::Unspecified),
+        ("0.255.255.255", IpClass::Unspecified),
+        ("127.0.0.1", IpClass::Loopback),
+        ("127.255.255.254", IpClass::Loopback),
+        ("169.254.0.0", IpClass::LinkLocalOrMetadata),
+        ("169.254.169.254", IpClass::LinkLocalOrMetadata),
+        ("224.0.0.1", IpClass::Multicast),
+        ("239.255.255.255", IpClass::Multicast),
+        ("10.0.0.1", IpClass::PrivateOrLocal),
+        ("172.16.0.1", IpClass::PrivateOrLocal),
+        ("172.31.255.254", IpClass::PrivateOrLocal),
+        ("172.15.255.254", IpClass::Public),
+        ("172.32.0.1", IpClass::Public),
+        ("100.64.0.1", IpClass::PrivateOrLocal),
+        ("100.127.255.254", IpClass::PrivateOrLocal),
+        ("100.63.255.254", IpClass::Public),
+        ("100.128.0.1", IpClass::Public),
+        ("240.0.0.1", IpClass::Reserved),
+        ("255.255.255.255", IpClass::Reserved),
+        ("192.0.0.1", IpClass::Reserved),
+        ("192.0.2.1", IpClass::Reserved),
+        ("192.0.1.1", IpClass::Public),
+        ("198.18.0.1", IpClass::Reserved),
+        ("198.19.255.254", IpClass::Reserved),
+        ("198.17.0.1", IpClass::Public),
+        ("198.20.0.1", IpClass::Public),
+        ("198.51.100.1", IpClass::Reserved),
+        ("203.0.113.1", IpClass::Reserved),
+        ("::", IpClass::Unspecified),
+        ("::1", IpClass::Loopback),
+        ("ff02::1", IpClass::Multicast),
+        ("fd00:ec2::254", IpClass::LinkLocalOrMetadata),
+        ("fe80::1", IpClass::LinkLocalOrMetadata),
+        ("febf::1", IpClass::LinkLocalOrMetadata),
+        ("fec0::1", IpClass::Public),
+        ("fc00::1", IpClass::PrivateOrLocal),
+        ("fdff::1", IpClass::PrivateOrLocal),
+        ("2001:db8::1", IpClass::Reserved),
+        ("2001:db9::1", IpClass::Public),
+    ];
+    for (raw, expected) in cases {
+        assert_eq!(
+            classify_ip(raw.parse().unwrap()),
+            expected,
+            "unexpected IpClass for {}",
+            raw
+        );
+    }
+
+    assert!(is_blocked_metadata_hostname("metadata.google.internal"));
+    assert!(is_blocked_metadata_hostname("sub.metadata.google.internal"));
+    assert!(is_blocked_metadata_hostname("metadata.goog"));
+    assert!(is_blocked_metadata_hostname("v1.metadata.goog"));
+    assert!(is_blocked_metadata_hostname("metadata.azure.internal"));
+    assert!(is_blocked_metadata_hostname("metadata.aws.internal"));
+    assert!(!is_blocked_metadata_hostname("notmetadata.goog"));
+}
+
+#[test]
+fn truncate_body_for_log_handles_newlines_limits_and_multibyte_utf8() {
+    assert_eq!(
+        truncate_body_for_log("hello\r\nworld\n", 50),
+        "hello  world "
+    );
+    assert_eq!(truncate_body_for_log("exact", 5), "exact");
+    assert_eq!(truncate_body_for_log("exceed", 5), "excee...(truncated)");
+    assert_eq!(truncate_body_for_log("", 0), "");
+    assert_eq!(truncate_body_for_log("a", 0), "...(truncated)");
+    assert_eq!(
+        truncate_body_for_log("中文内容\n测试🎬完成", 6),
+        "中文内容 测...(truncated)"
+    );
+}
+
+#[test]
+fn check_ip_and_url_validation_cover_strict_localhost_metadata_and_proxy_obfuscation() {
+    let default_policy = OutboundPolicy::default();
+
+    // Metadata hostname is rejected even when paired with a public IP.
+    assert!(default_policy
+        .check_ip("8.8.8.8".parse().unwrap(), Some("metadata.aws.internal"))
+        .is_err());
+
+    // Uppercase schemes and control characters.
+    assert!(default_policy
+        .validate_url("HTTP://93.184.216.34/hook")
+        .is_ok());
+    assert!(default_policy
+        .validate_url("HTTPS://api.example.com/hook")
+        .is_ok());
+    assert!(default_policy
+        .validate_url("http://example.com/\tbad")
+        .is_err());
+    assert!(default_policy.validate_url("http://").is_err());
+    assert!(default_policy.validate_url(r"http://\evil").is_err());
+    assert!(default_policy
+        .validate_url("http://v1.metadata.goog/computeMetadata/v1/")
+        .is_err());
+
+    // Proxy URL scheme casing, control chars, missing authority, and decimal/hex IPv4 obfuscation.
+    assert!(default_policy
+        .validate_proxy_url("SOCKS5://192.168.1.50:1080")
+        .is_ok());
+    assert!(default_policy
+        .validate_proxy_url("SOCKS5H://proxy.example.com:1080")
+        .is_ok());
+    assert!(default_policy
+        .validate_proxy_url("socks5://[::1]:1080")
+        .is_ok());
+    for bad_proxy in [
+        "socks5://",
+        "socks5:///no-host",
+        "socks5://proxy.example.com\n:1080",
+        "socks5h://0xa9fea9fe:80",
+        "socks5://2852039166:80",
+        "http://metadata.aws.internal:80",
+        "http://metadata.azure.internal:80",
+    ] {
+        assert!(
+            default_policy.validate_proxy_url(bad_proxy).is_err(),
+            "expected proxy URL to be rejected: {}",
+            bad_proxy
+        );
+    }
+
+    // Strict mode: wildcard *.localhost does NOT allow loopback; only exact `localhost` does.
+    let wildcard_localhost = OutboundPolicy::from_options(true, &["*.localhost".to_string()]);
+    assert!(wildcard_localhost
+        .check_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), Some("sub.localhost"))
+        .is_err());
+    assert!(wildcard_localhost
+        .check_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), Some("localhost"))
+        .is_err());
+
+    let exact_localhost = OutboundPolicy::from_options(true, &["localhost".to_string()]);
+    assert!(exact_localhost
+        .check_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), Some("localhost"))
+        .is_ok());
+    assert!(exact_localhost
+        .check_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), Some("sub.localhost"))
+        .is_err());
+
+    // Strict mode: IPv4-mapped IPv6 matches allowlisted IPv4 CIDR after canonicalization.
+    let v4_cidr_policy = OutboundPolicy::from_options(true, &["192.168.1.0/24".to_string()]);
+    assert!(v4_cidr_policy
+        .check_ip("::ffff:192.168.1.42".parse().unwrap(), None)
+        .is_ok());
+    assert!(v4_cidr_policy
+        .validate_proxy_url("socks5://2130706433:1080")
+        .is_err());
+}
+
+#[tokio::test]
+async fn validating_dns_resolver_handles_errors_empty_results_and_mixed_addresses() {
+    use reqwest::dns::Resolve;
+
+    let strict_policy = Arc::new(RwLock::new(OutboundPolicy::from_options(true, &[])));
+
+    // Underlying lookup IO error propagates.
+    let err_resolver = ValidatingDnsResolver::with_lookup(strict_policy.clone(), |_host| async {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "nxdomain",
+        ))
+    });
+    let name: reqwest::dns::Name = "missing.example".parse().unwrap();
+    let io_err = err_resolver.resolve(name).await.err().unwrap();
+    assert!(io_err.to_string().contains("nxdomain"));
+
+    // Empty address list is rejected with AddrNotAvailable message.
+    let empty_resolver =
+        ValidatingDnsResolver::with_lookup(strict_policy.clone(), |_host| async { Ok(Vec::new()) });
+    let name: reqwest::dns::Name = "empty.example".parse().unwrap();
+    let empty_err = empty_resolver.resolve(name).await.err().unwrap();
+    assert!(empty_err.to_string().contains("DNS 解析未返回"));
+
+    // Mixed public + blocked private IP rejects the entire resolution.
+    let mixed_resolver = ValidatingDnsResolver::with_lookup(strict_policy.clone(), |_host| async {
+        Ok(vec![
+            SocketAddr::new("93.184.216.34".parse().unwrap(), 0),
+            SocketAddr::new("10.0.0.5".parse().unwrap(), 0),
+        ])
+    });
+    let name: reqwest::dns::Name = "mixed.example".parse().unwrap();
+    let mixed_err = mixed_resolver.resolve(name).await.err().unwrap();
+    assert!(mixed_err.to_string().contains("禁止访问"));
+
+    // All-public address list succeeds and preserves order.
+    let ok_resolver = ValidatingDnsResolver::with_lookup(strict_policy, |_host| async {
+        Ok(vec![
+            SocketAddr::new("93.184.216.34".parse().unwrap(), 0),
+            SocketAddr::new("1.1.1.1".parse().unwrap(), 0),
+        ])
+    });
+    let name: reqwest::dns::Name = "public.example".parse().unwrap();
+    let resolved: Vec<SocketAddr> = ok_resolver.resolve(name).await.unwrap().collect();
+    assert_eq!(resolved.len(), 2);
+    assert_eq!(resolved[0].ip(), "93.184.216.34".parse::<IpAddr>().unwrap());
+    assert_eq!(resolved[1].ip(), "1.1.1.1".parse::<IpAddr>().unwrap());
+}
+
+#[tokio::test]
+async fn build_redirect_policy_blocks_ssrf_and_excessive_hops_while_allowing_safe_hops() {
+    use tokio::io::AsyncReadExt;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let base_for_server = base.clone();
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let base_url = base_for_server.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let resp = match path {
+                    "/to-meta" => "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\n\r\n".to_string(),
+                    "/to-cred" => format!("HTTP/1.1 302 Found\r\nLocation: http://user:pass@127.0.0.1:{}/hop-2\r\nContent-Length: 0\r\n\r\n", addr.port()),
+                    "/to-file" => "HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\nContent-Length: 0\r\n\r\n".to_string(),
+                    "/hop-1" => format!("HTTP/1.1 302 Found\r\nLocation: {}/hop-2\r\nContent-Length: 0\r\n\r\n", base_url),
+                    "/hop-2" => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK".to_string(),
+                    p if p.starts_with("/loop/") => {
+                        let idx: usize = p.trim_start_matches("/loop/").parse().unwrap_or(0);
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {}/loop/{}\r\nContent-Length: 0\r\n\r\n",
+                            base_url,
+                            idx + 1
+                        )
+                    }
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let policy = Arc::new(RwLock::new(OutboundPolicy::default()));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(build_redirect_policy(policy))
+        .build()
+        .unwrap();
+
+    // Redirect to metadata IP is blocked.
+    let meta_err = client
+        .get(format!("{}/to-meta", base))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(format!("{:#}", anyhow::Error::from(meta_err)).contains("禁止访问"));
+
+    // Redirect to URL with embedded credentials is blocked by policy.
+    let cred_err = client
+        .get(format!("{}/to-cred", base))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(format!("{:#}", anyhow::Error::from(cred_err)).contains("内嵌凭据"));
+
+    // Non-HTTP redirect scheme is never followed by reqwest.
+    let file_resp = client
+        .get(format!("{}/to-file", base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(file_resp.status(), reqwest::StatusCode::FOUND);
+
+    // Redirect chain exceeding MAX_REDIRECT_HOPS is blocked.
+    let loop_err = client
+        .get(format!("{}/loop/0", base))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(format!("{:#}", anyhow::Error::from(loop_err)).contains("重定向次数超过上限"));
+
+    // Safe redirect within hop limit succeeds.
+    let ok_resp = client.get(format!("{}/hop-1", base)).send().await.unwrap();
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(ok_resp.text().await.unwrap(), "OK");
+
+    server.abort();
+}

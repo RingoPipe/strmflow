@@ -15,8 +15,7 @@ pub(super) fn make_span<B>(request: &Request<B>) -> Span {
     let request_id = request
         .extensions()
         .get::<RequestIdExt>()
-        .map(|r| r.0.as_str())
-        .unwrap_or("-");
+        .map_or("-", |r| r.0.as_str());
     tracing::info_span!(
         "http_request",
         method = %method,

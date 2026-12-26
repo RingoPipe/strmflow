@@ -3,6 +3,7 @@ use super::super::template::strip_template_tokens_preserving_positions;
 use super::super::{offset_to_line_col, TemplateDiagnostic};
 use super::scanner::{parse_tag, scan_tag_end};
 use super::state::{HtmlValidationState, OpenTagEntry};
+use std::borrow::Cow;
 
 pub(super) fn validate_html_impl(
     src: &str,
@@ -17,10 +18,10 @@ pub(super) fn validate_html_impl(
         return (state.errors, state.warnings);
     }
 
-    let scan_src = if is_template_draft {
-        strip_template_tokens_preserving_positions(src)
+    let scan_src: Cow<'_, str> = if is_template_draft {
+        Cow::Owned(strip_template_tokens_preserving_positions(src))
     } else {
-        src.to_string()
+        Cow::Borrowed(src)
     };
 
     let bytes = scan_src.as_bytes();
