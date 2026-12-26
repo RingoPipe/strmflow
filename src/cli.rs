@@ -77,8 +77,19 @@ pub struct CliArgs {
 mod tests {
     use super::CliArgs;
     use crate::logging::LogFormat;
-    use clap::{CommandFactory, Parser};
+    use clap::{builder::Resettable, error::ErrorKind, CommandFactory, FromArgMatches, Parser};
+    use std::ffi::OsStr;
     use std::path::PathBuf;
+
+    fn parse_without_env<I, T>(argv: I) -> Result<CliArgs, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let cmd = CliArgs::command().mut_args(|arg| arg.env(Resettable::Reset));
+        let matches = cmd.try_get_matches_from(argv)?;
+        CliArgs::from_arg_matches(&matches)
+    }
 
     #[test]
     fn cli_command_invariants_pass_debug_assert() {
@@ -285,5 +296,159 @@ mod tests {
         assert!(!help.contains("test-gdrive-api-base"));
         assert!(!help.contains("test-gdrive-oauth-base"));
         assert!(!help.contains("test-github-api-base"));
+    }
+
+    #[test]
+    fn cli_equals_syntax_ipv6_and_empty_optional_values() {
+        let args = parse_without_env([
+            "strmflow",
+            "--listen=[::1]:8686",
+            "--data-dir=/tmp/strmflow data",
+            "--log-level=",
+            "--log-format=text",
+            "--metrics-enabled=false",
+            "--metrics-token=",
+            "--metrics-loopback-only=true",
+            "--allowed-local-roots=/srv/my movies,/srv/my shows",
+            "--container-id=cid-42",
+            "--image=ghcr.io/ringopipe/strmflow:0.3.3",
+        ])
+        .expect("equals-syntax flags with IPv6 and spaces should parse");
+
+        assert_eq!(args.listen, "[::1]:8686");
+        assert_eq!(args.data_dir, PathBuf::from("/tmp/strmflow data"));
+        assert_eq!(args.log_level.as_deref(), Some(""));
+        assert_eq!(args.log_format, LogFormat::Text);
+        assert_eq!(args.metrics_enabled, Some(false));
+        assert_eq!(args.metrics_token.as_deref(), Some(""));
+        assert_eq!(args.metrics_loopback_only, Some(true));
+        assert_eq!(
+            args.allowed_local_roots,
+            vec![
+                PathBuf::from("/srv/my movies"),
+                PathBuf::from("/srv/my shows"),
+            ]
+        );
+        assert_eq!(args.container_id.as_deref(), Some("cid-42"));
+        assert_eq!(
+            args.image.as_deref(),
+            Some("ghcr.io/ringopipe/strmflow:0.3.3")
+        );
+    }
+
+    #[test]
+    fn cli_validation_boundaries_reject_malformed_and_unexpected_inputs() {
+        let invalid_cases: &[&[&str]] = &[
+            // Strict enum matching for --log-format.
+            &["strmflow", "--log-format", "TEXT"],
+            &["strmflow", "--log-format", "JSON"],
+            &["strmflow", "--log-format", ""],
+            &["strmflow", "--log-format"],
+            // Strict bool matching for Option<bool> flags (requires explicit true/false).
+            &["strmflow", "--metrics-enabled"],
+            &["strmflow", "--metrics-enabled", "1"],
+            &["strmflow", "--metrics-enabled", "0"],
+            &["strmflow", "--metrics-enabled", "yes"],
+            &["strmflow", "--metrics-enabled", ""],
+            &["strmflow", "--metrics-loopback-only"],
+            &["strmflow", "--metrics-loopback-only", "no"],
+            &["strmflow", "--metrics-loopback-only", ""],
+            // Missing values for remaining value-taking flags.
+            &["strmflow", "--metrics-token"],
+            &["strmflow", "--allowed-local-roots"],
+            &["strmflow", "--container-id"],
+            &["strmflow", "--image"],
+            // Pure boolean flags must not accept explicit values.
+            &["strmflow", "--healthcheck=true"],
+            &["strmflow", "--docker-self-update=true"],
+            // Unexpected positional arguments must be rejected.
+            &["strmflow", "serve"],
+            &["strmflow", "--healthcheck", "extra"],
+        ];
+
+        for argv in invalid_cases {
+            let err = parse_without_env(*argv)
+                .expect_err(&format!("expected argv {:?} to fail parsing", argv));
+            assert_ne!(
+                err.kind(),
+                ErrorKind::DisplayHelp,
+                "invalid argv {:?} should not produce help",
+                argv
+            );
+            assert_ne!(
+                err.kind(),
+                ErrorKind::DisplayVersion,
+                "invalid argv {:?} should not produce version",
+                argv
+            );
+        }
+
+        // --help and --version return structured clap display error kinds.
+        assert_eq!(
+            parse_without_env(["strmflow", "--help"])
+                .unwrap_err()
+                .kind(),
+            ErrorKind::DisplayHelp
+        );
+        assert_eq!(
+            parse_without_env(["strmflow", "--version"])
+                .unwrap_err()
+                .kind(),
+            ErrorKind::DisplayVersion
+        );
+    }
+
+    #[test]
+    fn cli_metadata_env_exclusion_delimiters_and_visibility_boundaries() {
+        let cmd = CliArgs::command();
+        assert_eq!(cmd.get_name(), "strmflow");
+        assert!(cmd.get_version().is_some());
+
+        // Flag-only and internal updater options must not bind to environment variables.
+        for no_env_id in ["healthcheck", "docker_self_update", "container_id", "image"] {
+            let arg = cmd
+                .get_arguments()
+                .find(|a| a.get_id() == no_env_id)
+                .unwrap_or_else(|| panic!("missing CLI arg '{}'", no_env_id));
+            assert_eq!(
+                arg.get_env(),
+                None,
+                "CLI arg '{}' must not bind an environment variable",
+                no_env_id
+            );
+        }
+
+        #[cfg(debug_assertions)]
+        for debug_arg_id in [
+            "test_gdrive_api_base",
+            "test_gdrive_oauth_base",
+            "test_github_api_base",
+        ] {
+            let arg = cmd
+                .get_arguments()
+                .find(|a| a.get_id() == debug_arg_id)
+                .unwrap_or_else(|| panic!("missing debug CLI arg '{}'", debug_arg_id));
+            assert_eq!(arg.get_env(), None);
+            assert!(arg.is_hide_set());
+        }
+
+        let allowed_roots = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "allowed_local_roots")
+            .expect("allowed_local_roots arg must exist");
+        assert_eq!(allowed_roots.get_value_delimiter(), Some(','));
+        assert!(!allowed_roots.is_hide_set());
+
+        let log_format = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "log_format")
+            .expect("log_format arg must exist");
+        let possible: Vec<String> = log_format
+            .get_possible_values()
+            .into_iter()
+            .map(|v| v.get_name().to_string())
+            .collect();
+        assert_eq!(possible, vec!["text", "json"]);
+        assert_eq!(log_format.get_default_values(), vec![OsStr::new("text")]);
     }
 }

@@ -206,7 +206,13 @@ fn test_build_healthcheck_url_maps_unspecified_addresses() {
         build_healthcheck_url("127.0.0.1:9090").unwrap(),
         "http://127.0.0.1:9090/readyz"
     );
+    assert_eq!(
+        build_healthcheck_url("[::1]:9090").unwrap(),
+        "http://[::1]:9090/readyz"
+    );
     assert!(build_healthcheck_url("not-a-socket-addr").is_err());
+    assert!(build_healthcheck_url("").is_err());
+    assert!(build_healthcheck_url("127.0.0.1").is_err());
 }
 
 #[tokio::test]
@@ -1344,6 +1350,21 @@ fn test_compute_runtime_teardown_grace_bounds_within_window() {
     assert_eq!(
         compute_runtime_teardown_grace(None, base, drain_timeout, buffer),
         buffer
+    );
+
+    // Saturates cleanly when now precedes shutdown_started_at or budgets are zero.
+    assert_eq!(
+        compute_runtime_teardown_grace(
+            Some(base + Duration::from_secs(5)),
+            base,
+            drain_timeout,
+            buffer
+        ),
+        drain_timeout + buffer
+    );
+    assert_eq!(
+        compute_runtime_teardown_grace(Some(base), base, Duration::ZERO, Duration::ZERO),
+        Duration::ZERO
     );
 }
 

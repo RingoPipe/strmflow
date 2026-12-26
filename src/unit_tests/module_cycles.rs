@@ -209,7 +209,7 @@ fn eval_cfg_without_test(tokens: &[Token]) -> CfgVal {
         return CfgVal::Unknown;
     }
     if tokens.len() == 1 {
-        return if tokens[0] == Token::Ident("test".to_string()) {
+        return if matches!(&tokens[0], Token::Ident(name) if name == "test") {
             CfgVal::False
         } else {
             CfgVal::Unknown
@@ -293,7 +293,7 @@ fn is_cfg_test_attribute(tokens: &[Token], hash_idx: usize) -> Option<usize> {
     // Match `#[cfg(test)]` and composite test-only predicates such as `#[cfg(all(test, unix))]`,
     // while keeping `#[cfg(not(test))]` and `#[cfg(any(test, unix))]` treated as production.
     let is_cfg_test = attr_slice.len() >= 4
-        && attr_slice.first() == Some(&Token::Ident("cfg".to_string()))
+        && matches!(attr_slice.first(), Some(Token::Ident(name)) if name == "cfg")
         && attr_slice.get(1) == Some(&Token::LParen)
         && attr_slice.last() == Some(&Token::RParen)
         && eval_cfg_without_test(&attr_slice[2..attr_slice.len() - 1]) == CfgVal::False;
@@ -353,7 +353,7 @@ fn extract_crate_deps_from_source(src: &str, known_modules: &BTreeSet<String>) -
             continue;
         }
 
-        if tokens[i] == Token::Ident("crate".to_string())
+        if matches!(&tokens[i], Token::Ident(name) if name == "crate")
             && tokens.get(i + 1) == Some(&Token::ColonColon)
         {
             match tokens.get(i + 2) {
@@ -633,6 +633,69 @@ fn test_no_top_level_module_cycles() {
             graph["path_confinement"]
         );
     }
+
+    // Verify pure leaf modules have zero internal crate dependencies.
+    for leaf in [
+        "cron_expr",
+        "drive_role",
+        "job_control",
+        "metrics",
+        "models",
+        "outbound",
+    ] {
+        assert!(
+            graph[leaf].is_empty(),
+            "leaf module '{}' must not depend on any internal crate module (deps: {:?})",
+            leaf,
+            graph[leaf]
+        );
+    }
+
+    // Verify cli stays decoupled from server/engine/storage layers (only logging).
+    let expected_cli_deps: BTreeSet<String> = ["logging".to_string()].into_iter().collect();
+    assert_eq!(
+        graph["cli"], expected_cli_deps,
+        "module 'cli' should only depend on 'logging' (deps: {:?})",
+        graph["cli"]
+    );
+
+    // Verify engine stays decoupled from workflow (wired via lib.rs event sink) and api.
+    for forbidden in ["workflow", "api"] {
+        assert!(
+            !graph["engine"].contains(forbidden),
+            "module 'engine' must not depend on '{}' (deps: {:?})",
+            forbidden,
+            graph["engine"]
+        );
+    }
+
+    // Verify low-level persistence and transport/format layers do not depend on upper layers.
+    for forbidden in [
+        "api",
+        "engine",
+        "filemanager",
+        "gdrive",
+        "integrations",
+        "workflow",
+    ] {
+        assert!(
+            !graph["db"].contains(forbidden),
+            "module 'db' must not depend on '{}' (deps: {:?})",
+            forbidden,
+            graph["db"]
+        );
+    }
+    for layer in ["gdrive", "integrations", "strm"] {
+        for forbidden in ["api", "engine", "filemanager", "workflow"] {
+            assert!(
+                !graph[layer].contains(forbidden),
+                "module '{}' must not depend on '{}' (deps: {:?})",
+                layer,
+                forbidden,
+                graph[layer]
+            );
+        }
+    }
 }
 
 #[test]
@@ -779,4 +842,104 @@ fn test_is_test_source_file_excludes_test_helpers_and_keeps_production() {
             prod_file
         );
     }
+}
+
+#[test]
+fn test_eval_cfg_without_test_and_tokenizer_edge_cases() {
+    let known: BTreeSet<String> = ["alpha", "beta", "gamma", "delta", "epsilon"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+    // Verify nested block comments, raw strings, escaped strings, char literals, lifetimes,
+    // grouped crate imports, and composite #[cfg(...)] predicates.
+    let src = r####"
+        /* outer comment /* nested comment */ crate::alpha::ignored_in_block_comment(); */
+        const RAW_ONE: &str = r#"crate::alpha::ignored_in_raw_string()"#;
+        const RAW_BYTES: &[u8] = br"crate::alpha::ignored_in_raw_bytes()";
+        const ESCAPED: &str = "\"crate::alpha::ignored_in_escaped_string()\"";
+        const QUOTE_CHAR: char = '"';
+        const ESC_CHAR: char = '\'';
+
+        fn with_lifetime<'a>(x: &'a str) -> &'a str {
+            let _ = crate::beta::used_after_lifetime();
+            x
+        }
+
+        use crate::{gamma::first, delta::{nested_a, nested_b}, self};
+
+        #[cfg(any(test, unix))]
+        fn kept_as_production() {
+            let _ = crate::epsilon::kept_for_unix();
+        }
+
+        #[cfg(any(test))]
+        fn excluded_any_test() {
+            let _ = crate::alpha::excluded_any();
+        }
+
+        #[cfg(all(test, not(windows)))]
+        fn excluded_all_test() {
+            let _ = crate::alpha::excluded_all();
+        }
+
+        #[cfg(not(not(test)))]
+        fn excluded_double_negation() {
+            let _ = crate::alpha::excluded_double_not();
+        }
+    "####;
+
+    let deps = extract_crate_deps_from_source(src, &known);
+    let expected: BTreeSet<String> = ["beta", "gamma", "delta", "epsilon"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(deps, expected);
+
+    // Direct cfg evaluator boundary checks for empty all()/any().
+    assert_eq!(
+        eval_cfg_without_test(&tokenize_rust_without_comments_or_strings("all()")),
+        CfgVal::True
+    );
+    assert_eq!(
+        eval_cfg_without_test(&tokenize_rust_without_comments_or_strings("any()")),
+        CfgVal::False
+    );
+    assert_eq!(
+        eval_cfg_without_test(&tokenize_rust_without_comments_or_strings(
+            "any(test, unix)"
+        )),
+        CfgVal::Unknown
+    );
+}
+
+#[test]
+fn test_cycle_detector_catches_self_loop_and_accepts_dag() {
+    let mut self_loop_graph = BTreeMap::new();
+    self_loop_graph.insert(
+        "solo".to_string(),
+        ["solo".to_string()].into_iter().collect(),
+    );
+    assert_eq!(
+        find_dependency_cycles(&self_loop_graph),
+        vec![vec!["solo".to_string()]]
+    );
+
+    let mut dag = BTreeMap::new();
+    dag.insert(
+        "top".to_string(),
+        ["mid_a".to_string(), "mid_b".to_string()]
+            .into_iter()
+            .collect(),
+    );
+    dag.insert(
+        "mid_a".to_string(),
+        ["leaf".to_string()].into_iter().collect(),
+    );
+    dag.insert(
+        "mid_b".to_string(),
+        ["leaf".to_string()].into_iter().collect(),
+    );
+    dag.insert("leaf".to_string(), BTreeSet::new());
+    assert!(find_dependency_cycles(&dag).is_empty());
 }

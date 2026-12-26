@@ -1,6 +1,5 @@
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Datelike, Local, Timelike};
-use std::collections::HashSet;
 
 fn parse_cron_step(part: &str) -> Result<(&str, u32)> {
     let Some((l, r)) = part.split_once('/') else {
@@ -75,8 +74,9 @@ fn parse_cron_range(
     Ok(if step == 1 { (v, v) } else { (v, max_val) })
 }
 
-fn parse_cron_field(expr: &str, min_val: u32, max_val: u32, is_dow: bool) -> Result<Vec<u32>> {
-    let mut vals: HashSet<u32> = HashSet::new();
+fn parse_cron_field_mask(expr: &str, min_val: u32, max_val: u32, is_dow: bool) -> Result<u64> {
+    debug_assert!(max_val < u64::BITS);
+    let mut mask = 0u64;
     for raw_part in expr.split(',') {
         let part = raw_part.trim();
         if part.is_empty() {
@@ -87,29 +87,42 @@ fn parse_cron_field(expr: &str, min_val: u32, max_val: u32, is_dow: bool) -> Res
 
         let mut cur = start;
         while cur <= end {
-            vals.insert(cur);
+            mask |= 1u64 << cur;
             match cur.checked_add(step) {
                 Some(next) if next <= end => cur = next,
                 _ => break,
             }
         }
     }
-    let mut out: Vec<u32> = vals.into_iter().collect();
-    out.sort_unstable();
-    Ok(out)
+    Ok(mask)
 }
 
-fn parse_cron_fields(expr: &str) -> Result<[Vec<u32>; 5]> {
-    let parts: Vec<&str> = expr.split_whitespace().collect();
-    if parts.len() != 5 {
+#[cfg(test)]
+fn parse_cron_field(expr: &str, min_val: u32, max_val: u32, is_dow: bool) -> Result<Vec<u32>> {
+    let mask = parse_cron_field_mask(expr, min_val, max_val, is_dow)?;
+    Ok((min_val..=max_val)
+        .filter(|&v| (mask & (1u64 << v)) != 0)
+        .collect())
+}
+
+fn parse_cron_fields(expr: &str) -> Result<[u64; 5]> {
+    let mut parts = expr.split_whitespace();
+    let (Some(p0), Some(p1), Some(p2), Some(p3), Some(p4), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
         bail!("Cron 表达式必须是 5 段（分 时 日 月 周），例如 '0 3 * * *'");
-    }
+    };
     Ok([
-        parse_cron_field(parts[0], 0, 59, false)?,
-        parse_cron_field(parts[1], 0, 23, false)?,
-        parse_cron_field(parts[2], 1, 31, false)?,
-        parse_cron_field(parts[3], 1, 12, false)?,
-        parse_cron_field(parts[4], 0, 6, true)?,
+        parse_cron_field_mask(p0, 0, 59, false)?,
+        parse_cron_field_mask(p1, 0, 23, false)?,
+        parse_cron_field_mask(p2, 1, 31, false)?,
+        parse_cron_field_mask(p3, 1, 12, false)?,
+        parse_cron_field_mask(p4, 0, 6, true)?,
     ])
 }
 
@@ -127,11 +140,11 @@ pub fn cron_matches_local(expr: &str, dt: &DateTime<Local>) -> Result<bool> {
     let mon = dt.month();
     let dow = dt.weekday().num_days_from_sunday();
 
-    Ok(mins.contains(&m)
-        && hours.contains(&h)
-        && doms.contains(&dom)
-        && months.contains(&mon)
-        && dows.contains(&dow))
+    Ok((mins & (1u64 << m)) != 0
+        && (hours & (1u64 << h)) != 0
+        && (doms & (1u64 << dom)) != 0
+        && (months & (1u64 << mon)) != 0
+        && (dows & (1u64 << dow)) != 0)
 }
 
 #[cfg(test)]
@@ -390,5 +403,100 @@ mod tests {
         let apr_30 = Local.with_ymd_and_hms(2026, 4, 30, 14, 45, 0).unwrap();
         assert!(cron_matches_local("15/15 8-18/2 30 4 4", &apr_30).unwrap());
         assert!(!cron_matches_local("15/15 8-18/2 31 4 *", &apr_30).unwrap());
+    }
+
+    #[test]
+    fn test_cron_invalid_steps_overflow_and_degenerate_ranges() {
+        let dt = Local.with_ymd_and_hms(2026, 6, 15, 10, 30, 0).unwrap();
+
+        // Missing range before step delimiter and u32 overflow inputs.
+        assert!(validate_cron_expr("/5 * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 数值格式无效"));
+        assert!(validate_cron_expr("*/4294967296 * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 步长格式无效"));
+        assert!(validate_cron_expr("4294967296 * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 数值格式无效"));
+        assert!(validate_cron_expr("0-4294967296 * * * *")
+            .unwrap_err()
+            .to_string()
+            .contains("Cron 范围结束值无效"));
+
+        // Invalid ranges/steps propagate errors through cron_matches_local as well.
+        assert!(cron_matches_local("*/0 * * * *", &dt).is_err());
+        assert!(cron_matches_local("10-5 * * * *", &dt).is_err());
+        assert!(cron_matches_local("1,,2 * * * *", &dt).is_err());
+
+        // Degenerate single-point ranges, steps wider than the range, and non-zero minimums.
+        assert_eq!(parse_cron_field("5-5", 0, 59, false).unwrap(), vec![5]);
+        assert_eq!(parse_cron_field("5-5/3", 0, 59, false).unwrap(), vec![5]);
+        assert_eq!(
+            parse_cron_field("10-20/100", 0, 59, false).unwrap(),
+            vec![10]
+        );
+        assert_eq!(parse_cron_field("59/10", 0, 59, false).unwrap(), vec![59]);
+        assert_eq!(
+            parse_cron_field("1/15", 1, 31, false).unwrap(),
+            vec![1, 16, 31]
+        );
+        assert_eq!(
+            parse_cron_field("1/3", 1, 12, false).unwrap(),
+            vec![1, 4, 7, 10]
+        );
+        assert_eq!(parse_cron_field("7-0", 0, 6, true).unwrap(), vec![0]);
+        assert_eq!(parse_cron_field("6-7", 0, 6, true).unwrap(), vec![6]);
+    }
+
+    #[test]
+    fn test_cron_century_leap_years_and_boundary_wraparound() {
+        // Century leap year 2000 (divisible by 400) vs next leap year 2028.
+        let leap_2000 = Local.with_ymd_and_hms(2000, 2, 29, 0, 0, 0).unwrap();
+        assert!(cron_matches_local("0 0 29 2 2", &leap_2000).unwrap());
+        let leap_2028 = Local.with_ymd_and_hms(2028, 2, 29, 23, 59, 0).unwrap();
+        assert!(cron_matches_local("59 23 29 2 2", &leap_2028).unwrap());
+
+        // Non-leap century year 2100 (divisible by 100 but not 400) skips Feb 29.
+        let feb28_2100 = Local.with_ymd_and_hms(2100, 2, 28, 23, 59, 0).unwrap();
+        let mar1_2100 = Local.with_ymd_and_hms(2100, 3, 1, 0, 0, 0).unwrap();
+        assert!(!cron_matches_local("59 23 29 2 *", &feb28_2100).unwrap());
+        assert!(!cron_matches_local("0 0 29 2 *", &mar1_2100).unwrap());
+        assert!(cron_matches_local("59 23 28 2 *", &feb28_2100).unwrap());
+        assert!(cron_matches_local("0 0 1 3 *", &mar1_2100).unwrap());
+
+        // Leap year Feb 28 -> Feb 29 -> Mar 1 wraparound.
+        let feb28_2024 = Local.with_ymd_and_hms(2024, 2, 28, 23, 59, 0).unwrap();
+        let feb29_2024 = Local.with_ymd_and_hms(2024, 2, 29, 0, 0, 0).unwrap();
+        let mar1_2024 = Local.with_ymd_and_hms(2024, 3, 1, 0, 0, 0).unwrap();
+        assert!(cron_matches_local("59 23 28 2 3", &feb28_2024).unwrap());
+        assert!(cron_matches_local("0 0 29 2 4", &feb29_2024).unwrap());
+        assert!(cron_matches_local("0 0 1 3 5", &mar1_2024).unwrap());
+
+        // Year-end to year-start wraparound: 2025-12-31 23:59 -> 2026-01-01 00:00.
+        let year_end = Local.with_ymd_and_hms(2025, 12, 31, 23, 59, 0).unwrap();
+        let year_start = Local.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        assert!(cron_matches_local("59 23 31 12 3", &year_end).unwrap());
+        assert!(!cron_matches_local("59 23 31 12 *", &year_start).unwrap());
+        assert!(cron_matches_local("0 0 1 1 4", &year_start).unwrap());
+
+        // Day-of-week wraparound: Sat 23:59 (6) -> Sun 00:00 (0 / 7) -> Mon 00:00 (1).
+        let sat_end = Local.with_ymd_and_hms(2026, 12, 5, 23, 59, 0).unwrap();
+        let sun_start = Local.with_ymd_and_hms(2026, 12, 6, 0, 0, 0).unwrap();
+        let mon_start = Local.with_ymd_and_hms(2026, 12, 7, 0, 0, 0).unwrap();
+        assert!(cron_matches_local("59 23 * * 6", &sat_end).unwrap());
+        assert!(cron_matches_local("0 0 * * 0", &sun_start).unwrap());
+        assert!(cron_matches_local("0 0 * * 7", &sun_start).unwrap());
+        assert!(!cron_matches_local("0 0 * * 6", &sun_start).unwrap());
+        assert!(cron_matches_local("0 0 * * 1", &mon_start).unwrap());
+
+        // Seconds component does not affect 5-field minute-resolution cron matching.
+        let sec_zero = Local.with_ymd_and_hms(2026, 6, 15, 3, 0, 0).unwrap();
+        let sec_last = Local.with_ymd_and_hms(2026, 6, 15, 3, 0, 59).unwrap();
+        assert!(cron_matches_local("0 3 * * *", &sec_zero).unwrap());
+        assert!(cron_matches_local("0 3 * * *", &sec_last).unwrap());
     }
 }
