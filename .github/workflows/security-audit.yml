@@ -37,6 +37,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   rust-audit:
     name: rust-audit
@@ -45,6 +49,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
@@ -67,6 +73,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -79,9 +87,11 @@ jobs:
           node-version: 22
 
       - name: Audit frontend dependencies
+        shell: bash
         env:
           FRONTEND_PROD_ONLY: ${{ inputs.frontend_prod_only == true }}
         run: |
+          set -euo pipefail
           if [ "$FRONTEND_PROD_ONLY" = "true" ]; then
             pnpm audit --prod --audit-level=high --ignore-registry-errors
           else
