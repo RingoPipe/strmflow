@@ -61,8 +61,8 @@ impl<'a> WatchWebhookConfig<'a> {
     pub(in crate::engine::watch) fn callback_url(&self) -> String {
         format!(
             "{}/{}",
-            self.public_url.trim_end_matches('/'),
-            self.gd_webhook_path.trim_start_matches('/')
+            self.public_url.trim().trim_end_matches('/'),
+            self.gd_webhook_path.trim().trim_start_matches('/')
         )
     }
 
@@ -72,9 +72,24 @@ impl<'a> WatchWebhookConfig<'a> {
     ) -> WatchDriveFingerprint {
         WatchDriveFingerprint::from_state(
             drive,
-            self.public_url,
-            self.gd_webhook_path,
+            self.public_url.trim(),
+            self.gd_webhook_path.trim(),
             self.gd_webhook_secret,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WatchWebhookConfig;
+
+    #[test]
+    fn callback_url_trims_whitespace_and_slashes() {
+        let cfg = WatchWebhookConfig {
+            public_url: "  https://example.com///  ",
+            gd_webhook_path: "  /api/webhook/gd  ",
+            gd_webhook_secret: "sec",
+        };
+        assert_eq!(cfg.callback_url(), "https://example.com/api/webhook/gd");
     }
 }

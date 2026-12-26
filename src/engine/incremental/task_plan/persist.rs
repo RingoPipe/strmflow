@@ -14,9 +14,23 @@ pub(in super::super) async fn persist_incremental_task_updates(
         .db
         .run_blocking_write(move |db| {
             for (task, rep) in &task_updates {
-                let _ = db.update_task_run_status(&task.id, task.last_run_at, &task.last_status);
+                if let Err(err) =
+                    db.update_task_run_status(&task.id, task.last_run_at, &task.last_status)
+                {
+                    tracing::warn!(
+                        task_id = %task.id,
+                        error = %err,
+                        "Failed to update incremental task run status"
+                    );
+                }
                 if !skip_history {
-                    let _ = db.append_history(rep);
+                    if let Err(err) = db.append_history(rep) {
+                        tracing::warn!(
+                            task_id = %task.id,
+                            error = %err,
+                            "Failed to append incremental sync history"
+                        );
+                    }
                 }
             }
             Ok(())

@@ -119,24 +119,57 @@ impl StagedTreeOverlay {
     pub(crate) fn upsert_backfilled_ancestor(&mut self, node: CloudNode) {
         self.deleted_id_set.remove(&node.id);
         let id = node.id.clone();
+        let replaced_resolved = self.has_resolved_path(&id);
         if let Some(old) = self.upserted.remove(&id) {
             self.unindex_upserted_node(&old);
         }
         self.index_upserted_node(&node);
         self.upserted.insert(id, node);
-        if !self.unresolved_path_ids.is_empty() {
+        if replaced_resolved {
+            self.resolved_paths.clear();
+            self.unresolved_path_ids.clear();
+            self.resolved_children.clear();
+        } else if !self.unresolved_path_ids.is_empty() {
             for unresolved_id in self.unresolved_path_ids.drain() {
                 self.resolved_paths.remove(&unresolved_id);
             }
         }
     }
 
-    pub(crate) fn mark_deleted_file(&mut self, file_id: String) {
-        if let Some(old) = self.upserted.remove(&file_id) {
-            self.unindex_upserted_node(&old);
+    fn evict_resolved_subtree(&mut self, folder_id: &str) {
+        if self.resolved_paths.is_empty() {
+            return;
         }
-        self.resolved_paths.remove(&file_id);
-        self.unresolved_path_ids.remove(&file_id);
+        self.unresolved_path_ids.remove(folder_id);
+        if let Some(Some(_)) = self.resolved_paths.remove(folder_id) {
+            let mut stack = vec![folder_id.to_string()];
+            while let Some(cur) = stack.pop() {
+                if let Some(children) = self.resolved_children.remove(&cur) {
+                    for child_id in children {
+                        self.unresolved_path_ids.remove(&child_id);
+                        if self.resolved_paths.remove(&child_id).is_some() {
+                            stack.push(child_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn mark_deleted_file(&mut self, file_id: String) {
+        let was_dir = if let Some(old) = self.upserted.remove(&file_id) {
+            let is_dir = old.is_dir;
+            self.unindex_upserted_node(&old);
+            is_dir
+        } else {
+            false
+        };
+        if was_dir {
+            self.evict_resolved_subtree(&file_id);
+        } else {
+            self.resolved_paths.remove(&file_id);
+            self.unresolved_path_ids.remove(&file_id);
+        }
         self.deleted_id_set.insert(file_id.clone());
         self.deleted_file_ids.push(file_id);
     }
@@ -145,22 +178,7 @@ impl StagedTreeOverlay {
         if let Some(old) = self.upserted.remove(&folder_id) {
             self.unindex_upserted_node(&old);
         }
-        if !self.resolved_paths.is_empty() {
-            self.unresolved_path_ids.remove(&folder_id);
-            if let Some(Some(_)) = self.resolved_paths.remove(&folder_id) {
-                let mut stack = vec![folder_id.clone()];
-                while let Some(cur) = stack.pop() {
-                    if let Some(children) = self.resolved_children.remove(&cur) {
-                        for child_id in children {
-                            self.unresolved_path_ids.remove(&child_id);
-                            if self.resolved_paths.remove(&child_id).is_some() {
-                                stack.push(child_id);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        self.evict_resolved_subtree(&folder_id);
         self.deleted_id_set.insert(folder_id.clone());
         self.deleted_dir_ids.push(folder_id);
     }
@@ -291,5 +309,16 @@ mod tests {
         // Trashed upserted node returns None from get_effective_node
         ov.upsert(make_node("f_trashed", "drv1", "t.mkv", false, true));
         assert!(ov.get_effective_node(&bdb, "f_trashed").unwrap().is_none());
+
+        // Deleting a node previously upserted as a dir via mark_deleted_file still evicts descendants
+        ov.upsert(make_node("d_mistyped", "drv1", "Mistyped", true, false));
+        ov.upsert(make_node("f_child", "d_mistyped", "c.mkv", false, false));
+        assert_eq!(
+            ov.resolve_node_path_cached(&bdb, "f_child").unwrap(),
+            Some("/Root/Mistyped/c.mkv".to_string())
+        );
+        ov.mark_deleted_file("d_mistyped".to_string());
+        assert!(!ov.has_resolved_path("d_mistyped"));
+        assert!(!ov.has_resolved_path("f_child"));
     }
 }

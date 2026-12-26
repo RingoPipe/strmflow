@@ -191,6 +191,11 @@ impl HealthMonitor {
         guard
             .mount_probes
             .retain(|rule_id, _| active_rule_ids.contains(rule_id));
+        guard.resources.retain(|key, _| {
+            key.strip_prefix("mount:")
+                .map(|rule_id| active_rule_ids.contains(rule_id))
+                .unwrap_or(true)
+        });
     }
 
     pub fn failed_mount_probes(&self) -> Vec<MountProbeStatus> {
@@ -262,7 +267,7 @@ impl HealthMonitor {
             if let Some(fail) = failures.get(&drive.drive_id) {
                 let remaining_hours = drive
                     .watch_expiration
-                    .map(|exp| (exp - now_epoch_ms) / 3_600_000);
+                    .map(|exp| exp.saturating_sub(now_epoch_ms) / 3_600_000);
                 alerts.push(WatchHealthSummary {
                     drive_id: drive.drive_id.clone(),
                     drive_name: drive.drive_name.clone(),
@@ -278,7 +283,7 @@ impl HealthMonitor {
                 continue;
             }
             if let Some(exp_ms) = drive.watch_expiration {
-                let remaining_ms = exp_ms - now_epoch_ms;
+                let remaining_ms = exp_ms.saturating_sub(now_epoch_ms);
                 if remaining_ms <= 0 {
                     alerts.push(WatchHealthSummary {
                         drive_id: drive.drive_id.clone(),
@@ -295,7 +300,7 @@ impl HealthMonitor {
                         drive_name: drive.drive_name.clone(),
                         status: "expiring_soon".to_string(),
                         expires_at: Some(exp_ms),
-                        remaining_hours: Some((remaining_ms + 3_599_999) / 3_600_000),
+                        remaining_hours: Some(remaining_ms.saturating_add(3_599_999) / 3_600_000),
                         error: None,
                     });
                     seen.insert(drive.drive_id.clone());
@@ -406,7 +411,9 @@ impl SyncCoordinator {
         kind: PoolErrorKind,
         raw_err: &str,
     ) {
-        if !matches!(kind, PoolErrorKind::AuthDead | PoolErrorKind::DailyQuota) {
+        if self.is_shutting_down()
+            || !matches!(kind, PoolErrorKind::AuthDead | PoolErrorKind::DailyQuota)
+        {
             return;
         }
         let Ok(cfg) = self.db.load_config() else {
@@ -500,7 +507,7 @@ impl SyncCoordinator {
             return;
         }
         let threshold = cfg.health_monitor.pool_healthy_ratio_threshold;
-        if threshold <= 0.0 {
+        if !threshold.is_finite() || threshold <= 0.0 {
             return;
         }
         let cooldown = cooldown_from_config(cfg);
@@ -615,6 +622,9 @@ impl SyncCoordinator {
     }
 
     pub async fn evaluate_pool_recovery(&self, cfg: &AppConfig) {
+        if self.is_shutting_down() {
+            return;
+        }
         let unhealthy_accounts = self.health_monitor.unhealthy_keys_with_prefix("account:");
         let unhealthy_pools = self.health_monitor.unhealthy_keys_with_prefix("pool:");
         if unhealthy_accounts.is_empty() && unhealthy_pools.is_empty() {
@@ -623,6 +633,7 @@ impl SyncCoordinator {
         let Ok(accounts) = self.db.list_accounts().await else {
             return;
         };
+        let account_ids: HashSet<&str> = accounts.iter().map(|a| a.id.as_str()).collect();
         let snapshots = self.gdrive.pool().get_account_health_snapshots(&accounts);
         let status_by_id: HashMap<&str, &str> = snapshots
             .iter()
@@ -632,7 +643,14 @@ impl SyncCoordinator {
         let cooldown = cooldown_from_config(cfg);
 
         for key in unhealthy_accounts {
+            if self.is_shutting_down() {
+                return;
+            }
             let acc_id = key.strip_prefix("account:").unwrap_or(&key);
+            if !account_ids.contains(acc_id) {
+                self.health_monitor.inner.lock().resources.remove(&key);
+                continue;
+            }
             if status_by_id.get(acc_id).copied() == Some("healthy")
                 && self
                     .health_monitor
@@ -655,9 +673,15 @@ impl SyncCoordinator {
         }
 
         if !unhealthy_pools.is_empty() {
-            let pools = self.db.list_pools().await.unwrap_or_default();
+            let Ok(pools) = self.db.list_pools().await else {
+                return;
+            };
             let threshold = cfg.health_monitor.pool_healthy_ratio_threshold;
+            let threshold_valid = threshold.is_finite();
             for key in unhealthy_pools {
+                if self.is_shutting_down() {
+                    return;
+                }
                 let pool_id = key.strip_prefix("pool:").unwrap_or(&key);
                 let (healthy, total_enabled) = if pool_id == "default" && pools.is_empty() {
                     count_pool_health(&accounts, None, &status_by_id)
@@ -665,9 +689,11 @@ impl SyncCoordinator {
                     let ids: HashSet<&str> = pool.account_ids.iter().map(String::as_str).collect();
                     count_pool_health(&accounts, Some(&ids), &status_by_id)
                 } else {
+                    self.health_monitor.inner.lock().resources.remove(&key);
                     continue;
                 };
-                if total_enabled > 0
+                if threshold_valid
+                    && total_enabled > 0
                     && (healthy as f64 / total_enabled as f64) >= threshold
                     && self
                         .health_monitor
@@ -972,7 +998,7 @@ impl SyncCoordinator {
         drives: &[DriveWatchSnapshot],
         warn_hours: u64,
     ) -> Vec<WatchHealthSummary> {
-        let now_epoch_ms = Utc::now().timestamp() * 1000;
+        let now_epoch_ms = Utc::now().timestamp_millis();
         self.health_monitor
             .collect_watch_alerts(drives, warn_hours, now_epoch_ms)
     }
@@ -1570,10 +1596,46 @@ mod tests {
         assert_eq!(monitor.failed_mount_probes().len(), 2);
 
         let active: HashSet<String> = ["r-keep".to_string()].into_iter().collect();
+        let t0 = Instant::now();
+        let cooldown = Duration::from_secs(900);
+        assert_eq!(
+            monitor.evaluate_transition("mount:r-drop", true, Some("missing".into()), t0, cooldown),
+            HealthTransition::Triggered
+        );
         monitor.prune_mount_probes(&active);
         let remaining = monitor.failed_mount_probes();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].rule_id, "r-keep");
+        // Pruned mount resource state must be cleared so a recreated rule can trigger immediately.
+        assert_eq!(
+            monitor.evaluate_transition("mount:r-drop", true, Some("missing".into()), t0, cooldown),
+            HealthTransition::Triggered
+        );
+    }
+
+    #[test]
+    fn test_collect_watch_alerts_saturates_extreme_timestamps_without_overflow() {
+        let monitor = HealthMonitor::new();
+        let snapshots = vec![
+            DriveWatchSnapshot {
+                drive_id: "drv-max".to_string(),
+                drive_name: "Max".to_string(),
+                watch_channel_id: "ch-max".to_string(),
+                watch_expiration: Some(i64::MAX),
+            },
+            DriveWatchSnapshot {
+                drive_id: "drv-min".to_string(),
+                drive_name: "Min".to_string(),
+                watch_channel_id: "ch-min".to_string(),
+                watch_expiration: Some(i64::MIN),
+            },
+        ];
+        let alerts = monitor.collect_watch_alerts(&snapshots, u64::MAX, -1000);
+        assert_eq!(alerts.len(), 2);
+        let max_alert = alerts.iter().find(|a| a.drive_id == "drv-max").unwrap();
+        assert_eq!(max_alert.status, "expiring_soon");
+        let min_alert = alerts.iter().find(|a| a.drive_id == "drv-min").unwrap();
+        assert_eq!(min_alert.status, "expired");
     }
 
     #[tokio::test]

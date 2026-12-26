@@ -91,7 +91,7 @@ async fn run_drive_incremental_sync_with_job_inner(
             });
         }
     }
-    let (_inc_job, inc_job_id, effective_ctrl) = fetch_stage::setup_incremental_job(
+    let (_inc_job, _sd_guard, inc_job_id, effective_ctrl) = fetch_stage::setup_incremental_job(
         coord,
         &initial_drive,
         trigger_source,
@@ -122,6 +122,9 @@ async fn run_drive_incremental_sync_with_job_inner(
 
     const MAX_CAS_ATTEMPTS: usize = 3;
     for _attempt in 0..MAX_CAS_ATTEMPTS {
+        if effective_ctrl_ref.is_some_and(JobControl::is_cancelled) {
+            bail!("任务已取消");
+        }
         let window =
             match fetch_stage::fetch_and_stage_incremental_window(coord, &run_ctx, &lock).await? {
                 IncrementalWindowOutcome::Retry => continue,
