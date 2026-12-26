@@ -1517,4 +1517,76 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
       expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/config')).toHaveLength(4);
     });
   }, 20000);
+
+  it('auto-defaults cloud_link_type and poll_interval_seconds when creating a task from an OpenList drive tree', async () => {
+    const user = userEvent.setup();
+    const savedTasks: Array<Record<string, unknown>> = [];
+    const openListDrive = makeDrive({
+      drive_id: 'ol-drv-1',
+      remark: 'OpenList Media',
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify({
+        host: 'https://ol.example.com',
+        root_path: '/Media',
+      }),
+    });
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () =>
+          makeConfig({
+            auth: { enabled: false, username: 'admin', password: '', api_token: '' },
+          }),
+        'GET /api/drives': () => [openListDrive],
+        'GET /api/tasks': () => [],
+        'GET /api/drives/ol-drv-1/browse': () => ({
+          parent_id: '',
+          current_path: '/',
+          items: [
+            {
+              id: 'ol:folder-movies',
+              parent_id: '',
+              name: 'Movies',
+              is_dir: true,
+              size: 0,
+              modified_time: '',
+            },
+          ],
+        }),
+        'POST /api/tasks': (req: { body: Record<string, unknown> }) => {
+          savedTasks.push(req.body);
+          return { ...req.body, id: 'task-ol-1' };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    await user.click(
+      await screen.findByRole('button', { name: /网盘与目录树/ }, { timeout: 10000 })
+    );
+    await user.click(
+      await screen.findByRole('tab', { name: /目录树浏览与选目录/ }, { timeout: 10000 })
+    );
+    expect(await screen.findByRole('button', { name: 'Movies' }, { timeout: 10000 })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '创建任务' }));
+
+    const saveBtn = await screen.findByRole('button', { name: /保存任务/ }, { timeout: 10000 });
+    await user.click(saveBtn);
+
+    await waitFor(() => {
+      expect(savedTasks).toHaveLength(1);
+    });
+    expect(savedTasks[0]).toMatchObject({
+      drive_id: 'ol-drv-1',
+      cloud_link_type: 'alist',
+      cloud_base_url: 'https://ol.example.com',
+      poll_interval_seconds: 0,
+      realtime_webhook_enabled: false,
+    });
+  }, 20000);
 });
