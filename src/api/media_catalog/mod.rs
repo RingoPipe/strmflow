@@ -4,10 +4,10 @@ use crate::api::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::cron_expr::validate_cron_expr;
 use crate::media_catalog::{
     execute_catalog_migration, get_media_catalog_entry_detail, list_task_media_catalog,
-    merge_version_filenames, resolve_catalog_poster_bytes, run_media_migration_rule,
-    save_media_series_override, CatalogPosterLookup, MediaCatalogEntryDetail, MediaCatalogListResp,
-    MediaCatalogMigrateReq, MediaCatalogMigrateResp, MediaSeriesOverrideReq, MergeVersionsReq,
-    MergeVersionsResp, RuleEvalReport,
+    merge_version_filenames, normalize_poster_target_width, resolve_catalog_poster_bytes,
+    run_media_migration_rule, save_media_series_override, CatalogPosterLookup,
+    MediaCatalogEntryDetail, MediaCatalogListResp, MediaCatalogMigrateReq, MediaCatalogMigrateResp,
+    MediaSeriesOverrideReq, MergeVersionsReq, MergeVersionsResp, RuleEvalReport,
 };
 use crate::models::MediaMigrationRule;
 use axum::{
@@ -69,6 +69,8 @@ struct PosterQuery {
     year: Option<u32>,
     #[serde(default)]
     media_kind: String,
+    #[serde(default)]
+    w: Option<u32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -161,6 +163,7 @@ async fn get_poster(State(st): State<ApiState>, Query(q): Query<PosterQuery>) ->
             title: q.title.trim(),
             year: q.year,
             media_kind: q.media_kind.trim(),
+            target_width: normalize_poster_target_width(q.w),
         },
     )
     .await

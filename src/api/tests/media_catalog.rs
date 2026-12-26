@@ -420,3 +420,154 @@ async fn test_http_media_catalog_rules_crud_and_validation() {
         0
     );
 }
+
+#[tokio::test]
+async fn test_http_media_catalog_poster_thumbnail_width_param_and_fallback() {
+    use crate::models::SyncTask;
+    use axum::body::to_bytes;
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage};
+    use std::time::{Duration, SystemTime};
+
+    let (tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let strm_root = tmp.path().join("strm_posters");
+    let show_a = strm_root.join("ShowA");
+    let show_b = strm_root.join("ShowB");
+    std::fs::create_dir_all(&show_a).unwrap();
+    std::fs::create_dir_all(&show_b).unwrap();
+
+    let make_png = |w: u32, h: u32, color: [u8; 3]| -> Vec<u8> {
+        let img = RgbImage::from_pixel(w, h, Rgb(color));
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(img.as_raw(), w, h, ExtendedColorType::Rgb8)
+            .unwrap();
+        out
+    };
+
+    let orig_png = make_png(1000, 1500, [210, 120, 60]);
+    let poster_a = show_a.join("poster.png");
+    std::fs::write(&poster_a, &orig_png).unwrap();
+    std::fs::write(show_b.join("poster.jpg"), b"raw-non-image-fallback").unwrap();
+
+    let task = SyncTask {
+        id: "t-poster-thumb".to_string(),
+        name: "Poster Test".to_string(),
+        strm_output_dir: strm_root.to_string_lossy().to_string(),
+        ..SyncTask::default()
+    };
+    db.upsert_task(&task).await.unwrap();
+
+    // Default request downscales 1000x1500 PNG to 400x600 JPEG
+    let resp_default = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/media-catalog/poster?task_id=t-poster-thumb&rel_path=ShowA")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_default.status(), StatusCode::OK);
+    assert_eq!(
+        resp_default.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/jpeg"
+    );
+    let body_default = to_bytes(resp_default.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let img_default = image::load_from_memory(&body_default).unwrap();
+    assert_eq!((img_default.width(), img_default.height()), (400, 600));
+
+    // Explicit ?w=240 downscales to 240x360
+    let resp_240 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/media-catalog/poster?task_id=t-poster-thumb&rel_path=ShowA&w=240")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_240.status(), StatusCode::OK);
+    let body_240 = to_bytes(resp_240.into_body(), usize::MAX).await.unwrap();
+    let img_240 = image::load_from_memory(&body_240).unwrap();
+    assert_eq!((img_240.width(), img_240.height()), (240, 360));
+
+    // Explicit ?w=0 bypasses thumbnailing and serves original PNG bytes verbatim
+    let resp_raw = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/media-catalog/poster?task_id=t-poster-thumb&rel_path=ShowA&w=0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_raw.status(), StatusCode::OK);
+    assert_eq!(
+        resp_raw.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/png"
+    );
+    let body_raw = to_bytes(resp_raw.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(body_raw.as_ref(), orig_png.as_slice());
+
+    // Updating local poster invalidates thumbnail cache automatically
+    let updated_png = make_png(900, 1350, [20, 80, 190]);
+    std::fs::write(&poster_a, &updated_png).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&poster_a)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_900_000_000))
+        .unwrap();
+    let resp_updated = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/media-catalog/poster?task_id=t-poster-thumb&rel_path=ShowA")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_updated.status(), StatusCode::OK);
+    let body_updated = to_bytes(resp_updated.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_ne!(body_updated.as_ref(), body_default.as_ref());
+    let img_updated = image::load_from_memory(&body_updated).unwrap();
+    assert_eq!((img_updated.width(), img_updated.height()), (400, 600));
+
+    // Non-image local file falls back cleanly to raw bytes
+    let resp_fallback = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/media-catalog/poster?task_id=t-poster-thumb&rel_path=ShowB")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_fallback.status(), StatusCode::OK);
+    assert_eq!(
+        resp_fallback.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/jpeg"
+    );
+    let body_fallback = to_bytes(resp_fallback.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body_fallback.as_ref(), b"raw-non-image-fallback");
+}
