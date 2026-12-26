@@ -33,7 +33,9 @@ function renderNotifyPanel(options?: {
   onSaveConfig?: (next: AppConfig) => Promise<void>;
 }) {
   const initialConfig = options?.config ?? makeConfig();
-  const onSaveConfig = options?.onSaveConfig ?? vi.fn(async () => {});
+  const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(
+    options?.onSaveConfig ?? (async () => {})
+  );
 
   setAppDomainsStateForTest({ config: initialConfig });
   vi.spyOn(authApi, 'saveConfig').mockImplementation(async (next) => {
@@ -163,7 +165,7 @@ describe('NotifyPipelinesPanel', () => {
     // Switch format to custom_template and insert {{TASK_NAME}} variable
     await user.selectOptions(within(dialog).getByLabelText('报文格式'), 'custom_template');
     await user.click(within(dialog).getByRole('button', { name: '{{TASK_NAME}}' }));
-    expect((within(dialog).getByLabelText('Body 模板') as HTMLTextAreaElement).value).toContain(
+    expect(within(dialog).getByLabelText<HTMLTextAreaElement>('Body 模板').value).toContain(
       '{{TASK_NAME}}'
     );
 
@@ -227,7 +229,7 @@ describe('NotifyPipelinesPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    const saved = onSaveConfig.mock.calls[0][0];
     expect(saved.outbound_webhooks[0].clear_secret).toBe(true);
   });
 
@@ -250,8 +252,8 @@ describe('NotifyPipelinesPanel', () => {
       telegram: { ...makeConfig().telegram, chat_id: 'live-chat-id' },
       outbound_webhooks: [makeWebhook({ id: 'wh-1', name: 'Hook One', enabled: true })],
     });
-    const onSaveConfig = vi.fn(async () => {});
-    renderNotifyPanel({ config: initialConfig, onSaveConfig });
+    const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
+    const { unmount } = renderNotifyPanel({ config: initialConfig, onSaveConfig });
 
     // Edit Telegram Chat ID without saving
     const chatIdInput = await screen.findByRole('textbox', { name: /Chat ID/ });
@@ -265,7 +267,7 @@ describe('NotifyPipelinesPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    const togglePayload = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    const togglePayload = onSaveConfig.mock.calls[0][0];
     expect(togglePayload.outbound_webhooks[0].enabled).toBe(false);
     expect(togglePayload.telegram.chat_id).toBe('live-chat-id');
     expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
@@ -280,7 +282,7 @@ describe('NotifyPipelinesPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(2);
     });
-    const editPayload = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[1][0] as AppConfig;
+    const editPayload = onSaveConfig.mock.calls[1][0];
     expect(editPayload.outbound_webhooks[0].name).toBe('Hook Renamed');
     expect(editPayload.telegram.chat_id).toBe('live-chat-id');
     expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
@@ -291,7 +293,7 @@ describe('NotifyPipelinesPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(3);
     });
-    const deletePayload = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[2][0] as AppConfig;
+    const deletePayload = onSaveConfig.mock.calls[2][0];
     expect(deletePayload.outbound_webhooks).toEqual([]);
     expect(deletePayload.telegram.chat_id).toBe('live-chat-id');
     expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
@@ -307,10 +309,10 @@ describe('NotifyPipelinesPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(4);
     });
-    const channelSavePayload = (onSaveConfig as ReturnType<typeof vi.fn>).mock
-      .calls[3][0] as AppConfig;
+    const channelSavePayload = onSaveConfig.mock.calls[3][0];
     expect(channelSavePayload.telegram.chat_id).toBe('unsaved-draft-chat');
     expect(channelSavePayload.outbound_webhooks).toEqual([]);
+    unmount();
 
     // Webhook toggle error reports toast via runMutation
     onSaveConfig.mockRejectedValueOnce(new Error('Webhook 保存失败'));
@@ -318,8 +320,7 @@ describe('NotifyPipelinesPanel', () => {
       config: makeConfig({ outbound_webhooks: [makeWebhook({ name: 'Fail Hook' })] }),
       onSaveConfig,
     });
-    const webhookTabs = failingPanel.getAllByRole('tab', { name: /下游业务 Webhook/ });
-    await user.click(webhookTabs[webhookTabs.length - 1]);
+    await user.click(failingPanel.getByRole('tab', { name: /下游业务 Webhook/ }));
     await user.click(screen.getByRole('switch', { name: '启用 Webhook Fail Hook' }));
     await waitFor(() => {
       expect(getToasts()).toContainEqual(
@@ -344,9 +345,9 @@ describe('NotifyPipelinesPanel', () => {
     // Switch preset to detailed and open Template Studio modal
     await user.click(await screen.findByRole('button', { name: /完整详情/ }, { timeout: 5000 }));
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
-    const tplBox = (await screen.findByLabelText(/HTML 源码/, undefined, {
+    const tplBox = await screen.findByLabelText<HTMLTextAreaElement>(/HTML 源码/, undefined, {
       timeout: 5000,
-    })) as HTMLTextAreaElement;
+    });
     fireEvent.change(tplBox, {
       target: { value: `${tplBox.value}\n<p>custom-marker</p>` },
     });
@@ -366,7 +367,7 @@ describe('NotifyPipelinesPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    const saved = onSaveConfig.mock.calls[0][0];
     expect(saved.telegram.template_preset).toBe('detailed');
     const savedCustom =
       saved.telegram.custom_rich_templates?.realtime_strm ||
@@ -441,7 +442,7 @@ describe('NotifyPipelinesPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    const saved = onSaveConfig.mock.calls[0][0];
     expect(saved.telegram.emby_poster_style).toBe('poster');
     expect(saved.telegram.clear_tmdb_api_key).toBe(true);
     expect(saved.telegram.custom_inline_buttons?.emby_event?.length).toBe(3);

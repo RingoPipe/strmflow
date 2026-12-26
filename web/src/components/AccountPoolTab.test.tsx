@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
 import type { AccountDriveRole, AccountHealthSnapshot } from '../types/accounts';
 import { getToasts } from '../stores/toastStore';
@@ -235,13 +236,19 @@ describe('AccountPoolTab', () => {
     expect(screen.getByText('未检测 3')).toBeInTheDocument();
 
     // Collapse all pools, verify persistence, then expand all
-    await user.click(screen.getByRole('button', { name: /全部折叠/ }));
-    expect(screen.getByRole('button', { name: /全部展开/ })).toBeInTheDocument();
+    const collapseAllBtn = screen.getByRole('button', { name: /全部折叠/ });
+    expect(collapseAllBtn).toHaveAttribute('aria-expanded', 'true');
+    await user.click(collapseAllBtn);
+    const expandAllBtn = screen.getByRole('button', { name: /全部展开/ });
+    expect(expandAllBtn).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getAllByText('已折叠')).toHaveLength(2);
     expect(localStorage.getItem('strmflow_collapsed_pools')).toContain('"pool-1":true');
 
-    await user.click(screen.getByRole('button', { name: /全部展开/ }));
-    expect(screen.getByRole('button', { name: /全部折叠/ })).toBeInTheDocument();
+    await user.click(expandAllBtn);
+    expect(screen.getByRole('button', { name: /全部折叠/ })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
     expect(screen.queryByText('已折叠')).not.toBeInTheDocument();
   });
 
@@ -278,7 +285,7 @@ describe('AccountPoolTab', () => {
 
     render(<AccountPoolTab accounts={[acc1, sa1]} pools={[existingPool]} healthList={[]} />);
 
-    // 1. Create new pool
+    // Create new pool
     await user.click(screen.getByRole('button', { name: /新建号池/ }));
     const createDialog = screen.getByRole('dialog');
     const nameInput = within(createDialog).getByPlaceholderText('例如：动漫只读并发池');
@@ -312,7 +319,7 @@ describe('AccountPoolTab', () => {
       expect(calls.some((c) => c.method === 'GET' && c.url === '/api/pools')).toBe(true);
     });
 
-    // 2. Edit existing pool
+    // Edit existing pool
     await user.click(screen.getByRole('button', { name: '更多号池操作：旧号池' }));
     await user.click(await screen.findByRole('menuitem', { name: '编辑号池' }));
     const editDialog = screen.getByRole('dialog');
@@ -334,7 +341,7 @@ describe('AccountPoolTab', () => {
       expect.objectContaining({ type: 'success', text: '号池「主力号池 v2」已保存' })
     );
 
-    // 3. Delete pool with local SA deletion option enabled
+    // Delete pool with local SA deletion option enabled
     await user.click(screen.getByRole('button', { name: '更多号池操作：旧号池' }));
     await user.click(await screen.findByRole('menuitem', { name: '删除号池' }));
     const deleteDialog = screen.getByRole('dialog');
@@ -609,5 +616,29 @@ describe('AccountPoolTab', () => {
     await waitFor(() => {
       expect(screen.queryByText('无效账号巡检与清理 · 号池「运维号池」')).not.toBeInTheDocument();
     });
+  });
+
+  it('passes axe accessibility checks in populated state', async () => {
+    const account = makeAccount({ id: 'acc-1', name: 'Primary OAuth' });
+    const pool = makePool({ id: 'pool-a11y', name: '无障碍号池', account_ids: ['acc-1'] });
+    const { container } = render(
+      <ConfirmProvider>
+        <main>
+          <h1>账号授权</h1>
+          <AccountPoolTab
+            accounts={[account]}
+            pools={[pool]}
+            healthList={[makeHealth({ account_id: 'acc-1' })]}
+            driveRoles={[makeDriveRole({ account_id: 'acc-1', drive_id: 'drv-1' })]}
+            drives={[makeDrive({ drive_id: 'drv-1', pool_id: 'pool-a11y' })]}
+          />
+        </main>
+      </ConfirmProvider>
+    );
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

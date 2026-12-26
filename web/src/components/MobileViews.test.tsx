@@ -10,9 +10,11 @@ import {
   makeFmEntry,
   makeMedium,
   makeOverview,
+  makePool,
   makeTask,
 } from '../test/fixtures';
 import type { ActiveJob } from '../types/common';
+import { AccountPoolTab } from './AccountPoolTab';
 import { ConfirmProvider } from './ui/ConfirmDialog';
 import { DrivesListTable } from './drives/list/DrivesListTable';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
@@ -1016,5 +1018,126 @@ describe('Mobile responsive card views', () => {
 
     fireEvent.click(within(card).getByRole('button', { name: /执行明细/ }));
     expect(onSelectDetail).toHaveBeenCalledTimes(3);
+  });
+
+  it('enforces 44px mobile touch targets, aria-expanded toggle, and wrapping toolbar on AccountPoolTab', () => {
+    const account = makeAccount();
+    const pool = makePool({ id: 'pool-mob', name: 'Mobile Pool', account_ids: [account.id] });
+
+    render(
+      <ConfirmProvider>
+        <AccountPoolTab accounts={[account]} pools={[pool]} healthList={[]} />
+      </ConfirmProvider>
+    );
+
+    const collapseBtn = screen.getByRole('button', { name: /全部折叠/ });
+    const refreshBtn = screen.getByRole('button', { name: /刷新状态/ });
+    const createBtn = screen.getByRole('button', { name: /新建号池/ });
+
+    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(collapseBtn.parentElement).toHaveClass('flex-wrap');
+
+    for (const btn of [collapseBtn, refreshBtn, createBtn]) {
+      expect(btn.className).toContain('max-lg:min-h-[44px]');
+      expect(btn.className).toContain('max-lg:min-w-[44px]');
+    }
+
+    fireEvent.click(collapseBtn);
+    expect(screen.getByRole('button', { name: /全部展开/ })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+  });
+
+  it('closes App mobile navigation drawer via Escape and renders empty states for drives and tasks on mobile', async () => {
+    installFetchRouter({
+      'GET /api/overview': () => makeOverview(),
+      'GET /api/config': () =>
+        makeConfig({ auth: { enabled: false, username: 'admin', password: '', api_token: '' } }),
+      'GET /api/accounts': () => [],
+      'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+      'GET /api/drives': () => [],
+      'GET /api/tasks': () => [],
+      'GET /api/approvals': () => [],
+      'GET /api/logs': () => [],
+      'GET /api/jobs/active': () => [],
+      'GET /api/dashboard/media': () => ({
+        emby_summaries: [],
+        recent_added: [],
+        recent_deleted: [],
+        generated_at: '2026-01-01T00:00:00Z',
+      }),
+    });
+
+    const appView = render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    const openMenuBtn = await screen.findByRole('button', { name: '打开导航菜单' });
+    expect(openMenuBtn).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(openMenuBtn);
+    expect(document.getElementById('mobile-nav-drawer')).toBeInTheDocument();
+    expect(openMenuBtn).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => {
+      expect(document.getElementById('mobile-nav-drawer')).not.toBeInTheDocument();
+    });
+    expect(openMenuBtn).toHaveAttribute('aria-expanded', 'false');
+    appView.unmount();
+
+    render(
+      <ConfirmProvider>
+        <DrivesListTable
+          drives={[]}
+          accounts={[]}
+          pools={[]}
+          driveJobById={new Map()}
+          pendingJobs={{}}
+          jobsFetchedAt={Date.now()}
+          actions={{
+            onBrowse: vi.fn(),
+            onFullTreePull: vi.fn().mockResolvedValue(undefined),
+            onIncrementalSync: vi.fn().mockResolvedValue(undefined),
+            onToggleWatch: vi.fn().mockResolvedValue(undefined),
+            onLoadDuplicates: vi.fn(),
+            onEditDrive: vi.fn(),
+            onDeleteDrive: vi.fn().mockResolvedValue(undefined),
+            onControlJob: vi.fn().mockResolvedValue(undefined),
+          }}
+        />
+        <TasksListProvider
+          value={{
+            tasks: [],
+            filtered: [],
+            drives: [],
+            pools: [],
+            accounts: [],
+            activeJobs: [],
+            kw: '',
+            statusFilter: 'all',
+            driveFilter: '',
+            runningTaskId: '',
+            runningLabel: '',
+            syncingAll: false,
+            onKwChange: vi.fn(),
+            onStatusFilterChange: vi.fn(),
+            onDriveFilterChange: vi.fn(),
+            onCreateNew: vi.fn(),
+            onEditTask: vi.fn(),
+            onCloneTask: vi.fn(),
+            onRunTask: vi.fn(),
+          }}
+        >
+          <TasksListTable />
+        </TasksListProvider>
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByText('暂未添加网盘')).toBeInTheDocument();
+    expect(screen.getByText('暂无匹配的同步任务')).toBeInTheDocument();
   });
 });

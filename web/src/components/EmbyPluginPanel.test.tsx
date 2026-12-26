@@ -40,7 +40,9 @@ function renderEmbyPanel(options?: {
 }) {
   const initialConfig = options?.config ?? makeConfig();
   const tasks = options?.tasks ?? [makeTask()];
-  const onSaveConfig = options?.onSaveConfig ?? vi.fn(async () => {});
+  const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(
+    options?.onSaveConfig ?? (async () => {})
+  );
 
   setAppDomainsStateForTest({ config: initialConfig, tasks });
   vi.spyOn(authApi, 'saveConfig').mockImplementation(async (next) => {
@@ -230,12 +232,12 @@ describe('EmbyPluginPanel', () => {
 
     await user.click(screen.getByRole('tab', { name: 'Webhook 回调与同步删除' }));
 
-    const urlInput = screen.getByLabelText('Emby 回调 URL');
+    const urlInput = screen.getByLabelText<HTMLInputElement>('Emby 回调 URL');
     expect(urlInput).toHaveAttribute('readonly');
     expect(urlInput).toHaveValue(
       'https://strm.example.com/api/webhook/emby?token=<已隐藏，留空保持不变，点击重置生成新密钥>'
     );
-    const jellyfinUrlInput = screen.getByLabelText('Jellyfin 回调 URL');
+    const jellyfinUrlInput = screen.getByLabelText<HTMLInputElement>('Jellyfin 回调 URL');
     expect(jellyfinUrlInput).toHaveAttribute('readonly');
     expect(jellyfinUrlInput).toHaveValue(
       'https://strm.example.com/api/webhook/jellyfin?token=<已隐藏，留空保持不变，点击重置生成新密钥>'
@@ -243,10 +245,10 @@ describe('EmbyPluginPanel', () => {
 
     // Reset secret reveals token in URL and enables save
     await user.click(screen.getByRole('button', { name: '重置密钥' }));
-    expect((urlInput as HTMLInputElement).value).toMatch(
+    expect(urlInput.value).toMatch(
       /^https:\/\/strm\.example\.com\/api\/webhook\/emby\?token=[0-9a-f]{32}$/
     );
-    expect((jellyfinUrlInput as HTMLInputElement).value).toMatch(
+    expect(jellyfinUrlInput.value).toMatch(
       /^https:\/\/strm\.example\.com\/api\/webhook\/jellyfin\?token=[0-9a-f]{32}$/
     );
 
@@ -263,7 +265,7 @@ describe('EmbyPluginPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    const saved = onSaveConfig.mock.calls[0][0];
     expect(saved.emby_webhook.sync_delete_enabled).toBe(true);
     expect(saved.emby_webhook.sync_delete_exclude_dirs).toBe('收藏;纪录片');
     expect(saved.emby_webhook.callback_secret).toMatch(/^[0-9a-f]{32}$/);
@@ -310,7 +312,7 @@ describe('EmbyPluginPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    const saved = onSaveConfig.mock.calls[0][0];
     expect(saved.moviepilot?.host).toBe('http://mp.lan:3000');
     expect(saved.emby_webhook.callback_secret).toMatch(/^[0-9a-f]{32}$/);
     expect(getToasts()).toContainEqual(

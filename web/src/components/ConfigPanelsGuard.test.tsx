@@ -115,11 +115,12 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
         outbound_allowlist: ['172.16.0.0/12', 'plex'],
       },
     });
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(fileInput).not.toBeNull();
     const file = new File([JSON.stringify(restoredConfig)], 'backup.json', {
       type: 'application/json',
     });
-    await user.upload(fileInput, file);
+    await user.upload(fileInput!, file);
 
     await waitFor(() => {
       expect(getToasts()).toContainEqual(
@@ -142,7 +143,7 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     const cfg = makeConfig();
     setAppDomainsStateForTest({ config: cfg, tasks: [] });
 
-    // 1. NotifyPipelinesPanel
+    // NotifyPipelinesPanel dirty tracking and discard
     const notifyView = render(
       <ConfirmProvider>
         <NotifyPipelinesPanel />
@@ -159,7 +160,7 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     expect(notifySaveBtn).toBeDisabled();
     notifyView.unmount();
 
-    // 2. StoragePanel (shared_regex)
+    // StoragePanel (shared_regex) dirty tracking and discard
     const storageView = render(
       <ConfirmProvider>
         <StoragePanel />
@@ -175,7 +176,7 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     expect(storageSaveBtn).toBeDisabled();
     storageView.unmount();
 
-    // 3. EmbyPluginPanel (webhook)
+    // EmbyPluginPanel (webhook) dirty tracking and discard
     const embyView = render(
       <ConfirmProvider>
         <EmbyPluginPanel />
@@ -253,5 +254,41 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     const cleanUnload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(cleanUnload);
     expect(cleanUnload.defaultPrevented).toBe(false);
+  });
+
+  it('allows clean-state tab switches without prompt and confirms popstate leave on dirty StoragePanel', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+    installFetchRouter(buildAppRoutes());
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    // Clean-state switch to StoragePanel produces no dialog and no beforeunload block
+    await user.click(await screen.findByRole('button', { name: /挂载与缓存/ }));
+    expect(await screen.findByRole('tab', { name: /Rclone 全局正则映射/ })).toBeInTheDocument();
+    expect(screen.queryByText('离开当前页面？')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-unsaved-dot')).not.toBeInTheDocument();
+
+    // Dirty shared regex rules inside StoragePanel
+    await user.click(screen.getByRole('tab', { name: /Rclone 全局正则映射/ }));
+    await user.click(screen.getByRole('button', { name: /添加正则规则/ }));
+    expect(screen.getByTestId('sidebar-unsaved-dot')).toBeInTheDocument();
+
+    // Browser Back (popstate) prompts and confirming navigates away cleanly
+    window.history.replaceState({}, '', '/');
+    fireEvent(window, new PopStateEvent('popstate'));
+    expect(await screen.findByText('离开当前页面？')).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: '放弃修改并离开' }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('sidebar-unsaved-dot')).not.toBeInTheDocument();
+    });
+    const afterLeaveUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(afterLeaveUnload);
+    expect(afterLeaveUnload.defaultPrevented).toBe(false);
   });
 });
