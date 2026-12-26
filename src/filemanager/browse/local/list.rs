@@ -39,7 +39,7 @@ fn resolve_local_list_target(
 
 fn build_local_dir_entry(
     confinement: &LocalConfinementContext,
-    ent: std::fs::DirEntry,
+    ent: &std::fs::DirEntry,
     cur_norm: &str,
 ) -> Option<FmEntry> {
     let p = ent.path();
@@ -104,7 +104,7 @@ pub(super) fn list_local_directory_blocking(
     for rd in std::fs::read_dir(&target)? {
         check_blocking_fs_cancelled(cancel, "本地目录浏览")?;
         let Ok(ent) = rd else { continue };
-        if let Some(item) = build_local_dir_entry(&confinement, ent, &cur_norm) {
+        if let Some(item) = build_local_dir_entry(&confinement, &ent, &cur_norm) {
             entries.push(item);
         }
     }

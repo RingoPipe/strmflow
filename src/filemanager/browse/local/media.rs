@@ -12,7 +12,7 @@ fn push_local_medium(
     id: String,
     group: &str,
     label: String,
-    path_s: String,
+    path_s: &str,
     removable: bool,
 ) {
     let norm = path_s.trim().trim_end_matches(['/', '\\']).to_string();
@@ -70,7 +70,7 @@ pub(in crate::filemanager::browse) async fn collect_local_storage_media(
                     r.id.clone(),
                     "local",
                     r.name.clone(),
-                    r.path.clone(),
+                    &r.path,
                     true,
                 );
             }
@@ -82,7 +82,7 @@ pub(in crate::filemanager::browse) async fn collect_local_storage_media(
                     "auto-media".into(),
                     "local",
                     "媒体根目录 (/Media)".into(),
-                    "/Media".into(),
+                    "/Media",
                     false,
                 );
             }
@@ -95,7 +95,7 @@ pub(in crate::filemanager::browse) async fn collect_local_storage_media(
                         format!("task-strm-{}", t.id),
                         "local",
                         format!("STRM · {}", t.name),
-                        t.strm_output_dir.clone(),
+                        &t.strm_output_dir,
                         false,
                     );
                 }
@@ -106,7 +106,7 @@ pub(in crate::filemanager::browse) async fn collect_local_storage_media(
                         format!("task-mnt-{}", t.id),
                         "mount",
                         format!("挂载 · {}", t.name),
-                        t.local_mount_root.clone(),
+                        &t.local_mount_root,
                         false,
                     );
                 }
@@ -119,7 +119,7 @@ pub(in crate::filemanager::browse) async fn collect_local_storage_media(
                     "default-strm".into(),
                     "local",
                     "默认 STRM 输出目录".into(),
-                    cfg.strm_defaults.default_strm_output_root.clone(),
+                    &cfg.strm_defaults.default_strm_output_root,
                     false,
                 );
             }
