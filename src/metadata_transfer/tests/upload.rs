@@ -472,3 +472,258 @@ async fn test_upload_batch_resumable_upload_succeeds_without_db_upsert() {
         "node must not be upserted when upsert_node_immediately is false"
     );
 }
+
+#[test]
+fn test_upload_preload_budget_exact_remaining_batch_cap_smaller_than_file_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f1 = tmp.path().join("f1.nfo");
+    let f2_over = tmp.path().join("f2_over.nfo");
+    let f2_exact = tmp.path().join("f2_exact.nfo");
+    std::fs::write(&f1, vec![b'1'; 20]).unwrap();
+    std::fs::write(&f2_over, vec![b'2'; 13]).unwrap();
+    std::fs::write(&f2_exact, vec![b'3'; 12]).unwrap();
+
+    // max_file_bytes (64) > remaining_batch_bytes (12 after first file).
+    let mut budget = UploadPreloadBudget::new(64, 32);
+    assert_eq!(budget.try_preload_file(&f1).unwrap().len(), 20);
+    assert_eq!(budget.remaining_bytes(), 12);
+    assert!(budget.try_preload_file(&f2_over).is_none());
+    assert_eq!(budget.remaining_bytes(), 12);
+    assert_eq!(budget.try_preload_file(&f2_exact).unwrap().len(), 12);
+    assert_eq!(budget.remaining_bytes(), 0);
+}
+
+#[tokio::test]
+async fn test_upload_batch_pauses_resumes_and_drop_aborts_inflight() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_srv = Arc::clone(&entered);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let release_srv = Arc::clone(&release);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let router = Router::new().route(
+        "/upload/drive/v3/files",
+        post(move || {
+            let entered = Arc::clone(&entered_srv);
+            let release = Arc::clone(&release_srv);
+            let hits = Arc::clone(&hits_srv);
+            async move {
+                let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 2 {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                let json = format!(
+                    r#"{{"id":"up_pr_{n}","name":"f_{n}.nfo","parents":["p1"],"mimeType":"application/xml","size":"4"}}"#
+                );
+                (StatusCode::OK, json)
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("meta_up_pause.db")).unwrap();
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    let mut acc = test_google_account("meta-up-pause");
+    acc.read_only_lock = false;
+    hub.seed_test_access_token(&acc.id, "tok-up-pause");
+
+    let write_pool = MetaWritePool {
+        accounts: Arc::new(vec![acc]),
+        pool_key: "pool_up_pause".into(),
+        strategy: PoolScheduleStrategy::Failover,
+        cooldown_base_secs: 60,
+    };
+    let pipeline = MetadataTransferPipeline::new(hub, db);
+
+    // Pause before dispatching; verify upload_batch stays parked until resumed.
+    let ctrl = Arc::new(JobControl::new());
+    ctrl.pause();
+    let ctrl_resume = Arc::clone(&ctrl);
+
+    let mut paused_fut = Box::pin(pipeline.upload_batch(
+        vec![MetaUploadItem {
+            drive_id: "drv_test".into(),
+            parent_id: "p1".into(),
+            existing_file_id: None,
+            file_name: "paused.nfo".into(),
+            rel_path: "Show/paused.nfo".into(),
+            src: tmp.path().join("unused.nfo"),
+            preloaded_bytes: Some(b"data".to_vec()),
+        }],
+        &write_pool,
+        MetaUploadOptions {
+            concurrency: 1,
+            use_resumable: false,
+            upsert_node_immediately: false,
+            control: Some(ctrl),
+        },
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), &mut paused_fut)
+            .await
+            .is_err(),
+        "upload_batch must remain parked while paused"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    ctrl_resume.resume();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), paused_fut)
+        .await
+        .expect("upload_batch should complete promptly after resume");
+    assert!(!outcome.was_cancelled);
+    assert_eq!(outcome.uploaded_items.len(), 1);
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+
+    // Dropping upload_batch mid-transfer aborts the in-flight request cleanly.
+    let mut drop_fut = Box::pin(pipeline.upload_batch(
+        vec![MetaUploadItem {
+            drive_id: "drv_test".into(),
+            parent_id: "p1".into(),
+            existing_file_id: None,
+            file_name: "drop.nfo".into(),
+            rel_path: "Show/drop.nfo".into(),
+            src: tmp.path().join("unused2.nfo"),
+            preloaded_bytes: Some(b"data".to_vec()),
+        }],
+        &write_pool,
+        MetaUploadOptions {
+            concurrency: 1,
+            use_resumable: false,
+            upsert_node_immediately: false,
+            control: None,
+        },
+    ));
+    tokio::select! {
+        _ = &mut drop_fut => panic!("drop_fut should wait on blocked handler"),
+        _ = entered.notified() => {}
+    }
+    drop(drop_fut);
+    release.notify_waiters();
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn test_upload_batch_resumable_update_upsert_and_error_paths() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{}", addr);
+    let session_url = format!("{}/upload-session/res-upd", base_url);
+
+    let router = Router::new()
+        .route(
+            "/upload/drive/v3/files/:id",
+            axum::routing::patch(move || {
+                let loc = session_url.clone();
+                async move {
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::LOCATION, loc)],
+                        "",
+                    )
+                }
+            }),
+        )
+        .route(
+            "/upload/drive/v3/files",
+            post(|| async {
+                (
+                    StatusCode::BAD_REQUEST,
+                    r#"{"error":{"message":"bad resumable init"}}"#,
+                )
+            }),
+        )
+        .route(
+            "/upload-session/res-upd",
+            axum::routing::put(|| async {
+                (
+                    StatusCode::OK,
+                    r#"{"id":"res_existing_9","name":"upd.sup","parents":["p1"],"mimeType":"application/octet-stream","size":"16"}"#,
+                )
+            }),
+        );
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("meta_up_res_err.db")).unwrap();
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_retry_backoff_ms(10);
+    let mut acc = test_google_account("meta-up-res-err");
+    acc.read_only_lock = false;
+    hub.seed_test_access_token(&acc.id, "tok-up-res-err");
+
+    let ok_src = tmp.path().join("upd.sup");
+    let fail_src = tmp.path().join("fail.sup");
+    std::fs::write(&ok_src, vec![0x11u8; 16]).unwrap();
+    std::fs::write(&fail_src, vec![0x22u8; 16]).unwrap();
+
+    let write_pool = MetaWritePool {
+        accounts: Arc::new(vec![acc]),
+        pool_key: "pool_up_res_err".into(),
+        strategy: PoolScheduleStrategy::Failover,
+        cooldown_base_secs: 60,
+    };
+    let pipeline = MetadataTransferPipeline::new(hub, db.clone());
+
+    let outcome = pipeline
+        .upload_batch(
+            vec![
+                MetaUploadItem {
+                    drive_id: "drv_test".into(),
+                    parent_id: "p1".into(),
+                    existing_file_id: Some("res_existing_9".into()),
+                    file_name: "upd.sup".into(),
+                    rel_path: "Show/upd.sup".into(),
+                    src: ok_src,
+                    preloaded_bytes: None,
+                },
+                MetaUploadItem {
+                    drive_id: "drv_test".into(),
+                    parent_id: "p1".into(),
+                    existing_file_id: None,
+                    file_name: "fail.sup".into(),
+                    rel_path: "Show/fail.sup".into(),
+                    src: fail_src,
+                    preloaded_bytes: None,
+                },
+                MetaUploadItem {
+                    drive_id: "drv_test".into(),
+                    parent_id: "p1".into(),
+                    existing_file_id: None,
+                    file_name: "missing.sup".into(),
+                    rel_path: "Show/missing.sup".into(),
+                    src: tmp.path().join("nonexistent.sup"),
+                    preloaded_bytes: None,
+                },
+            ],
+            &write_pool,
+            MetaUploadOptions {
+                concurrency: 2,
+                use_resumable: true,
+                upsert_node_immediately: true,
+                control: None,
+            },
+        )
+        .await;
+
+    assert!(!outcome.was_cancelled);
+    assert_eq!(outcome.uploaded_items.len(), 1);
+    assert_eq!(outcome.uploaded_items[0].0, "Show/upd.sup");
+    assert_eq!(outcome.uploaded_items[0].1.id, "res_existing_9");
+    assert_eq!(outcome.errors.len(), 2);
+    assert!(
+        db.get_node("res_existing_9").await.unwrap().is_some(),
+        "resumable update must upsert node when upsert_node_immediately is true"
+    );
+}

@@ -115,3 +115,97 @@ fn test_cancel_on_drop_cancels_when_armed_and_noop_when_disarmed() {
     }
     assert!(!disarmed_ctrl.is_cancelled());
 }
+
+#[tokio::test]
+async fn test_adaptive_slot_limiter_pauses_resumes_and_cancels_while_paused() {
+    let limiter = AdaptiveSlotLimiter::new(2);
+    let ctrl = Arc::new(JobControl::new());
+    ctrl.pause();
+
+    let limiter_w = limiter.clone();
+    let ctrl_w = Arc::clone(&ctrl);
+    let acquired = Arc::new(tokio::sync::Notify::new());
+    let acquired_w = Arc::clone(&acquired);
+    let waiter = tokio::spawn(async move {
+        let guard = limiter_w.acquire(&ctrl_w).await;
+        acquired_w.notify_one();
+        guard
+    });
+
+    // While paused, acquire must not take a slot even though capacity is free.
+    assert_eq!(limiter.inflight(), 0);
+    ctrl.resume();
+
+    tokio::time::timeout(Duration::from_secs(2), acquired.notified())
+        .await
+        .expect("resumed waiter should acquire slot promptly");
+    let guard = waiter
+        .await
+        .unwrap()
+        .expect("resumed waiter should receive slot");
+    assert_eq!(limiter.inflight(), 1);
+    drop(guard);
+    assert_eq!(limiter.inflight(), 0);
+
+    // Cancelling while paused wakes the waiter and returns None without leaking inflight.
+    let cancel_ctrl = Arc::new(JobControl::new());
+    cancel_ctrl.pause();
+    let limiter_c = limiter.clone();
+    let cancel_ctrl_w = Arc::clone(&cancel_ctrl);
+    let cancel_waiter = tokio::spawn(async move { limiter_c.acquire(&cancel_ctrl_w).await });
+    cancel_ctrl.cancel();
+
+    let res = tokio::time::timeout(Duration::from_secs(2), cancel_waiter)
+        .await
+        .expect("cancelled paused waiter should wake promptly")
+        .unwrap();
+    assert!(res.is_none());
+    assert_eq!(limiter.inflight(), 0);
+}
+
+#[tokio::test]
+async fn test_adaptive_slot_limiter_waits_until_inflight_drops_below_reduced_cap() {
+    let limiter = AdaptiveSlotLimiter::new(4);
+    let ctrl = Arc::new(JobControl::new());
+
+    let g1 = limiter.acquire(&ctrl).await.unwrap();
+    let g2 = limiter.acquire(&ctrl).await.unwrap();
+    let g3 = limiter.acquire(&ctrl).await.unwrap();
+    assert_eq!(limiter.inflight(), 3);
+
+    // Reduce cap from 4 -> 2 while 3 slots are inflight.
+    assert_eq!(limiter.record_rate_limit(), None);
+    assert_eq!(limiter.record_rate_limit(), Some((4, 2)));
+    assert_eq!(limiter.current_cap(), 2);
+
+    let limiter_w = limiter.clone();
+    let ctrl_w = Arc::clone(&ctrl);
+    let acquired = Arc::new(tokio::sync::Notify::new());
+    let acquired_w = Arc::clone(&acquired);
+    let waiter = tokio::spawn(async move {
+        let guard = limiter_w.acquire(&ctrl_w).await;
+        acquired_w.notify_one();
+        guard
+    });
+
+    // Dropping a single guard leaves inflight == 2 == reduced cap, so waiter must still park.
+    drop(g1);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), acquired.notified())
+            .await
+            .is_err(),
+        "waiter must remain parked while inflight == reduced cap"
+    );
+
+    // Dropping a second guard brings inflight to 1 < 2, allowing the waiter to proceed.
+    drop(g2);
+    tokio::time::timeout(Duration::from_secs(2), acquired.notified())
+        .await
+        .expect("waiter should acquire once inflight drops below reduced cap");
+    let g4 = waiter.await.unwrap().expect("waiter should receive slot");
+    assert_eq!(limiter.inflight(), 2);
+
+    drop(g3);
+    drop(g4);
+    assert_eq!(limiter.inflight(), 0);
+}

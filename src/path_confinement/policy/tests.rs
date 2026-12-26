@@ -256,3 +256,121 @@ fn test_policy_rejects_symlinks_for_log_dir_and_escaping_mount_sign_file() {
             .expect_err("dangling sign file symlink must be rejected");
     assert!(is_access_denied_error(&dang_err.to_string()));
 }
+
+#[test]
+fn test_nonexistent_ancestor_traversal_and_default_log_dir_exact_carveout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let allowed = tmp.path().join("allowed");
+    let default_logs = tmp.path().join("default_logs");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&default_logs).unwrap();
+
+    // Non-existent suffix containing `..` traversal must be rejected.
+    let trav = format!("{}/missing_dir/../../outside", allowed.display());
+    let trav_err = resolve_nonexistent_path_from_ancestor_inner(&trav, false)
+        .expect_err("non-existent traversal suffix must fail");
+    assert!(is_access_denied_error(&trav_err.to_string()));
+
+    // Relative path with no existing ancestor must be rejected.
+    let rel_err = resolve_nonexistent_path_from_ancestor_inner("no_such_rel_root_xyz/child", false)
+        .expect_err("relative path without existing ancestor must fail");
+    assert!(is_access_denied_error(&rel_err.to_string()));
+
+    // default_log_dir carve-out permits the exact canonical path but not its children or siblings.
+    let canon_default = canonicalize_clean(&default_logs).unwrap();
+    let policy = LocalConfinementPolicy::new(Some(data_dir.clone()), vec![allowed]);
+    assert_eq!(
+        validate_log_dir_with_policy(
+            &policy,
+            &default_logs.to_string_lossy(),
+            Some(&canon_default)
+        )
+        .unwrap(),
+        canon_default
+    );
+    let child_err = validate_log_dir_with_policy(
+        &policy,
+        &default_logs.join("child").to_string_lossy(),
+        Some(&canon_default),
+    )
+    .expect_err("child of default_log_dir must not inherit exact carve-out");
+    assert!(is_access_denied_error(&child_err.to_string()));
+
+    // Control characters in mount sign file are rejected lexically.
+    let sign_policy = MountSignFilePolicy::new(Some(data_dir), None, Vec::new());
+    for ctrl_path in ["/media/a\tb", "/media/a\rb", "/media/a\x1bb"] {
+        let err = validate_mount_sign_file_lexical(&sign_policy, ctrl_path)
+            .expect_err("control char in sign_file must be rejected");
+        assert!(is_access_denied_error(&err.to_string()));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_policy_rejects_local_root_and_mount_sign_symlinks_to_protected_or_data_dir() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_parent = tmp.path().join("app");
+    let data_dir = data_parent.join("data");
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let link_etc = allowed.join("link_etc");
+    let link_data = allowed.join("link_data");
+    let link_data_parent = allowed.join("link_data_parent");
+    let link_outside = allowed.join("link_outside");
+    let link_dangling = allowed.join("link_dangling");
+    symlink("/etc", &link_etc).unwrap();
+    symlink(&data_dir, &link_data).unwrap();
+    symlink(&data_parent, &link_data_parent).unwrap();
+    symlink(&outside, &link_outside).unwrap();
+    symlink(allowed.join("missing_dir"), &link_dangling).unwrap();
+
+    let policy = LocalConfinementPolicy::new(Some(data_dir.clone()), vec![allowed.clone()]);
+    for bad_root in [
+        link_etc.to_string_lossy().into_owned(),
+        link_data.to_string_lossy().into_owned(),
+        link_data_parent.to_string_lossy().into_owned(),
+        link_outside.to_string_lossy().into_owned(),
+        link_dangling.to_string_lossy().into_owned(),
+        link_outside
+            .join("future_sub")
+            .to_string_lossy()
+            .into_owned(),
+    ] {
+        let err = validate_local_root_with_policy(&policy, &bad_root, false)
+            .expect_err("unsafe symlink local root must be rejected");
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "expected access-denied for {:?}, got: {}",
+            bad_root,
+            err
+        );
+    }
+
+    let sign_policy = MountSignFilePolicy::new(Some(data_dir), None, vec![allowed]);
+    for bad_sign in [
+        link_etc.join("hosts").to_string_lossy().into_owned(),
+        link_etc.join("future.sign").to_string_lossy().into_owned(),
+        link_data.join("future.sign").to_string_lossy().into_owned(),
+        link_outside
+            .join("future.sign")
+            .to_string_lossy()
+            .into_owned(),
+    ] {
+        let err = validate_mount_sign_file_with_policy(&sign_policy, &bad_sign)
+            .expect_err("unsafe symlink mount sign file must be rejected");
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "expected access-denied for {:?}, got: {}",
+            bad_sign,
+            err
+        );
+    }
+}

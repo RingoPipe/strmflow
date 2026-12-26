@@ -271,3 +271,84 @@ fn test_protected_system_paths_and_data_dir_edge_cases() {
     assert!(!overlaps_data_dir_path(Some(Path::new("")), &safe_dir));
     assert!(!overlaps_data_dir_path(Some(&safe_dir), Path::new("")));
 }
+
+#[test]
+fn test_windows_unc_traversal_and_data_dir_sibling_prefix_boundaries() {
+    for blocked in [
+        r"\\?\UNC\server\share",
+        r"C:\Media\..\Windows\System32",
+        "C:/Media/..",
+        r"C:\windows\system32",
+        r"C:\PROGRAM FILES\App",
+        "C:/ProgramData.../sub",
+        "C:/Windows   /sub",
+    ] {
+        assert!(
+            is_protected_system_path_lexical(Path::new(blocked)),
+            "expected {:?} to be protected",
+            blocked
+        );
+    }
+
+    for allowed in [
+        r"\\?\UNC\server\share\media",
+        "C:/Windows/../Media",
+        "///triple/slash/media",
+    ] {
+        assert!(
+            !is_protected_system_path_lexical(Path::new(allowed)),
+            "expected {:?} to be allowed",
+            allowed
+        );
+    }
+
+    // Sibling prefix collision (/data vs /data2) must not falsely match data_dir checks.
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let data_sibling = tmp.path().join("data2");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&data_sibling).unwrap();
+
+    assert!(!is_in_data_dir_lexical(Some(&data_dir), &data_sibling));
+    assert!(!is_in_data_dir_path(Some(&data_dir), &data_sibling));
+    assert!(!is_ancestor_of_data_dir_path(
+        Some(&data_dir),
+        &data_sibling
+    ));
+    assert!(!overlaps_data_dir_path(Some(&data_dir), &data_sibling));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_symlinks_to_protected_paths_and_data_dir_detected_canonically() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let etc_link = tmp.path().join("etc_link");
+    symlink("/etc", &etc_link).unwrap();
+
+    // Lexical check does not touch the filesystem, while canonical check resolves the symlink.
+    assert!(!is_protected_system_path_lexical(&etc_link));
+    assert!(is_protected_system_path(&etc_link));
+    assert!(is_protected_system_path(&etc_link.join("nonexistent_sub")));
+
+    let data_parent = tmp.path().join("app");
+    let data_dir = data_parent.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let link_to_data = tmp.path().join("link_to_data");
+    let link_to_parent = tmp.path().join("link_to_parent");
+    symlink(&data_dir, &link_to_data).unwrap();
+    symlink(&data_parent, &link_to_parent).unwrap();
+
+    assert!(overlaps_data_dir_path(Some(&data_dir), &link_to_data));
+    assert!(overlaps_data_dir_path(
+        Some(&data_dir),
+        &link_to_data.join("future.db")
+    ));
+    assert!(is_ancestor_of_data_dir_path(
+        Some(&data_dir),
+        &link_to_parent
+    ));
+    assert!(overlaps_data_dir_path(Some(&data_dir), &link_to_parent));
+}

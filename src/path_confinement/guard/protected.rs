@@ -123,24 +123,20 @@ fn is_protected_windows_path_str(display_slash: &str) -> bool {
     false
 }
 
-pub fn is_protected_system_path_lexical(p: &Path) -> bool {
+fn is_protected_display_str(p: &Path) -> bool {
     let s = path_to_display_slash(p);
     let norm_str = s.trim().trim_end_matches('/');
-    if norm_str.is_empty() || norm_str == "/" {
-        return true;
-    }
-    if is_protected_windows_path_str(&s) {
+    norm_str.is_empty() || norm_str == "/" || is_protected_windows_path_str(&s)
+}
+
+pub fn is_protected_system_path_lexical(p: &Path) -> bool {
+    if is_protected_display_str(p) {
         return true;
     }
 
     let clean_p = strip_windows_verbatim_prefix(p);
     let lex = lexical_normalize(&clean_p);
-    let cs = path_to_display_slash(&lex);
-    let ctrim = cs.trim().trim_end_matches('/');
-    if ctrim.is_empty() || ctrim == "/" {
-        return true;
-    }
-    if is_protected_windows_path_str(&cs) {
+    if is_protected_display_str(&lex) {
         return true;
     }
     #[cfg(target_os = "macos")]
@@ -153,12 +149,7 @@ pub fn is_protected_system_path_lexical(p: &Path) -> bool {
 }
 
 fn is_protected_candidate_path(candidate: &Path) -> bool {
-    let cs = path_to_display_slash(candidate);
-    let ctrim = cs.trim().trim_end_matches('/');
-    if ctrim.is_empty() || ctrim == "/" {
-        return true;
-    }
-    if is_protected_windows_path_str(&cs) {
+    if is_protected_display_str(candidate) {
         return true;
     }
     #[cfg(target_os = "macos")]
@@ -171,12 +162,7 @@ fn is_protected_candidate_path(candidate: &Path) -> bool {
 }
 
 pub(in crate::path_confinement) fn is_protected_canonical_path(p: &Path) -> bool {
-    let s = path_to_display_slash(p);
-    let norm_str = s.trim().trim_end_matches('/');
-    if norm_str.is_empty() || norm_str == "/" {
-        return true;
-    }
-    if is_protected_windows_path_str(&s) {
+    if is_protected_display_str(p) {
         return true;
     }
     let clean_p = strip_windows_verbatim_prefix(p);
@@ -185,12 +171,7 @@ pub(in crate::path_confinement) fn is_protected_canonical_path(p: &Path) -> bool
 }
 
 pub fn is_protected_system_path(p: &Path) -> bool {
-    let s = path_to_display_slash(p);
-    let norm_str = s.trim().trim_end_matches('/');
-    if norm_str.is_empty() || norm_str == "/" {
-        return true;
-    }
-    if is_protected_windows_path_str(&s) {
+    if is_protected_display_str(p) {
         return true;
     }
 

@@ -35,3 +35,53 @@ pub(super) fn resolve_request_id(headers: &HeaderMap) -> String {
 pub(super) fn is_health_probe_path(path: &str) -> bool {
     matches!(path, "/healthz" | "/readyz" | "/metrics")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn test_resolve_request_id_handles_missing_valid_invalid_and_non_utf8_headers() {
+        let empty = HeaderMap::new();
+        assert!(uuid::Uuid::parse_str(&resolve_request_id(&empty)).is_ok());
+
+        let mut valid = HeaderMap::new();
+        valid.insert(
+            REQUEST_ID_HEADER,
+            HeaderValue::from_static("req-42:node_1.ok"),
+        );
+        assert_eq!(resolve_request_id(&valid), "req-42:node_1.ok");
+
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.insert(
+            REQUEST_ID_HEADER,
+            HeaderValue::from_bytes(b"\xff\xfe").unwrap(),
+        );
+        assert!(uuid::Uuid::parse_str(&resolve_request_id(&non_utf8)).is_ok());
+
+        let mut too_long = HeaderMap::new();
+        too_long.insert(
+            REQUEST_ID_HEADER,
+            HeaderValue::from_str(&"x".repeat(MAX_REQUEST_ID_LEN + 1)).unwrap(),
+        );
+        assert!(uuid::Uuid::parse_str(&resolve_request_id(&too_long)).is_ok());
+    }
+
+    #[test]
+    fn test_is_health_probe_path_exact_matches_only() {
+        for probe in ["/healthz", "/readyz", "/metrics"] {
+            assert!(is_health_probe_path(probe));
+        }
+        for non_probe in [
+            "/",
+            "/healthz/",
+            "/healthz/live",
+            "/api/healthz",
+            "/readyz2",
+            "/metrics/prom",
+        ] {
+            assert!(!is_health_probe_path(non_probe), "path: {}", non_probe);
+        }
+    }
+}

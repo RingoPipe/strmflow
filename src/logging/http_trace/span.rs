@@ -54,3 +54,100 @@ pub(super) fn on_response(response: &Response<axum::body::Body>, latency: Durati
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::logging::build_http_trace_layer;
+    use axum::http::StatusCode;
+    use axum::{routing::get, Router};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Clone, Default)]
+    struct CaptureBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CaptureBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureBuf {
+        type Writer = CaptureBuf;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_make_span_fallback_and_3xx_info_204_probe_debug() {
+        let buf = CaptureBuf::default();
+        let sub = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("debug"))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_writer(buf.clone()),
+            );
+        let _guard = tracing::subscriber::set_default(sub);
+
+        // Request without RequestIdExt falls back to "-" in the span.
+        let bare_req = Request::builder()
+            .uri("/bare?secret=1")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let span = make_span(&bare_req);
+        let _entered = span.enter();
+        let resp_302 = Response::builder()
+            .status(StatusCode::FOUND)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        on_response(&resp_302, Duration::from_millis(7), &span);
+        drop(_entered);
+
+        let out = String::from_utf8(buf.0.lock().clone()).unwrap();
+        let lines: Vec<serde_json::Value> = out
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["level"].as_str(), Some("INFO"));
+        assert_eq!(lines[0]["fields"]["status"].as_u64(), Some(302));
+        assert_eq!(lines[0]["span"]["request_id"].as_str(), Some("-"));
+        assert_eq!(lines[0]["span"]["path"].as_str(), Some("/bare"));
+
+        // Cloned HttpTraceLayer logs 204 on /healthz at DEBUG level.
+        buf.0.lock().clear();
+        let layer = build_http_trace_layer().clone();
+        let app = Router::new()
+            .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+            .layer(layer);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        let probe_out = String::from_utf8(buf.0.lock().clone()).unwrap();
+        let probe_lines: Vec<serde_json::Value> = probe_out
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(probe_lines.len(), 1);
+        assert_eq!(probe_lines[0]["level"].as_str(), Some("DEBUG"));
+        assert_eq!(probe_lines[0]["fields"]["status"].as_u64(), Some(204));
+    }
+}

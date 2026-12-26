@@ -732,3 +732,164 @@ async fn test_download_batch_overwrite_unicode_partial_failure_and_local_429_no_
         "<nfo>updated</nfo>"
     );
 }
+
+#[tokio::test]
+async fn test_download_batch_local_missing_source_and_overwrite_dedup_first_wins() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("meta_missing_dedup.db")).unwrap();
+    let hub = GoogleDriveHub::new("", 20.0).unwrap();
+    let pipeline = MetadataTransferPipeline::new(hub, db);
+
+    let mount_root = tmp.path().join("mount");
+    let dst_root = tmp.path().join("dst");
+    std::fs::create_dir_all(&mount_root).unwrap();
+    std::fs::write(mount_root.join("shared.nfo"), b"<nfo>v2</nfo>").unwrap();
+
+    let dst_shared = dst_root.join("shared.nfo");
+    let dst_missing = dst_root.join("missing.nfo");
+    let items = vec![
+        MetaDownloadItem {
+            node: sample_node("f_first", "shared.nfo"),
+            full_cp: "/Drive/shared.nfo".into(),
+            rel_path: "shared.nfo".into(),
+            dst: dst_shared.clone(),
+            dst_display: dst_shared.to_string_lossy().into_owned(),
+            local_mount_root: mount_root.to_string_lossy().into_owned(),
+            use_local_mount: true,
+            is_overwrite: true,
+        },
+        MetaDownloadItem {
+            node: sample_node("f_dup", "shared.nfo"),
+            full_cp: "/Drive/shared_dup.nfo".into(),
+            rel_path: "shared.nfo".into(),
+            dst: dst_shared.clone(),
+            dst_display: dst_shared.to_string_lossy().into_owned(),
+            local_mount_root: mount_root.to_string_lossy().into_owned(),
+            use_local_mount: true,
+            is_overwrite: false,
+        },
+        MetaDownloadItem {
+            node: sample_node("f_miss", "missing.nfo"),
+            full_cp: "/Drive/missing.nfo".into(),
+            rel_path: "missing.nfo".into(),
+            dst: dst_missing.clone(),
+            dst_display: dst_missing.to_string_lossy().into_owned(),
+            local_mount_root: mount_root.to_string_lossy().into_owned(),
+            use_local_mount: true,
+            is_overwrite: false,
+        },
+    ];
+
+    let progress_calls: Arc<Mutex<Vec<(usize, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+    let progress_cb = Arc::clone(&progress_calls);
+    let read_pool = MetaReadPool {
+        accounts: Arc::new(Vec::new()),
+        pool_key: "pool_missing_dedup".into(),
+        strategy: PoolScheduleStrategy::RoundRobin,
+        cooldown_base_secs: 5,
+    };
+
+    let outcome = pipeline
+        .download_batch(
+            items,
+            &read_pool,
+            MetaDownloadOptions {
+                drive_id: "drv_test".into(),
+                concurrency: 2,
+                control: None,
+                stream_to_path: false,
+                local_mount_resolver: None,
+                on_rate_limit_backoff: None,
+                on_progress: Some(Arc::new(move |done, total, _cap| {
+                    progress_cb.lock().push((done, total));
+                })),
+            },
+        )
+        .await;
+
+    assert!(!outcome.was_cancelled);
+    assert_eq!(outcome.downloaded, 1);
+    assert_eq!(outcome.errors.len(), 1);
+    assert_eq!(outcome.errors[0].0, "missing.nfo");
+    assert_eq!(outcome.events.len(), 3);
+    assert_eq!(
+        outcome.events[0].as_ref().map(|ev| ev.action.as_str()),
+        Some("update_meta")
+    );
+    assert!(outcome.events[1].is_none());
+    assert!(outcome.events[2].is_none());
+    assert_eq!(outcome.succeeded_items.len(), 1);
+    assert_eq!(outcome.succeeded_items[0].0, 0);
+    assert!(!dst_missing.exists());
+    let recorded_progress = progress_calls.lock();
+    assert_eq!(recorded_progress.len(), 2);
+    assert!(recorded_progress.iter().all(|(_, total)| *total == 2));
+}
+
+#[tokio::test]
+async fn test_download_batch_pauses_and_resumes_via_job_control() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("meta_pause.db")).unwrap();
+    let hub = GoogleDriveHub::new("", 20.0).unwrap();
+    let pipeline = MetadataTransferPipeline::new(hub, db);
+
+    let mount_root = tmp.path().join("mount");
+    let dst_root = tmp.path().join("dst");
+    std::fs::create_dir_all(&mount_root).unwrap();
+    std::fs::write(mount_root.join("p.nfo"), b"<nfo>paused</nfo>").unwrap();
+
+    let dst = dst_root.join("p.nfo");
+    let item = MetaDownloadItem {
+        node: sample_node("f_pause", "p.nfo"),
+        full_cp: "/Drive/p.nfo".into(),
+        rel_path: "p.nfo".into(),
+        dst: dst.clone(),
+        dst_display: dst.to_string_lossy().into_owned(),
+        local_mount_root: mount_root.to_string_lossy().into_owned(),
+        use_local_mount: true,
+        is_overwrite: false,
+    };
+
+    let ctrl = Arc::new(JobControl::new());
+    ctrl.pause();
+    let ctrl_resume = Arc::clone(&ctrl);
+
+    let read_pool = MetaReadPool {
+        accounts: Arc::new(Vec::new()),
+        pool_key: "pool_pause".into(),
+        strategy: PoolScheduleStrategy::RoundRobin,
+        cooldown_base_secs: 5,
+    };
+
+    let mut batch_fut = Box::pin(pipeline.download_batch(
+        vec![item],
+        &read_pool,
+        MetaDownloadOptions {
+            drive_id: "drv_test".into(),
+            concurrency: 1,
+            control: Some(ctrl),
+            stream_to_path: false,
+            local_mount_resolver: None,
+            on_rate_limit_backoff: None,
+            on_progress: None,
+        },
+    ));
+
+    // Must remain parked while paused, then complete once resumed.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), &mut batch_fut)
+            .await
+            .is_err(),
+        "download_batch must not finish while JobControl is paused"
+    );
+    assert!(!dst.exists());
+
+    ctrl_resume.resume();
+    let outcome = tokio::time::timeout(Duration::from_secs(2), batch_fut)
+        .await
+        .expect("download_batch should finish promptly after resume");
+    assert!(!outcome.was_cancelled);
+    assert_eq!(outcome.downloaded, 1);
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(std::fs::read_to_string(&dst).unwrap(), "<nfo>paused</nfo>");
+}
