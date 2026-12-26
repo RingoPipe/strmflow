@@ -56,4 +56,63 @@ mod tests {
         assert_eq!(override_lvl, None);
         assert_eq!(filter.to_string(), "info");
     }
+
+    #[test]
+    fn test_resolve_startup_log_level_override_invalid_rust_log_falls_back() {
+        // Malformed RUST_LOG directive falls back to CLI --log-level when present.
+        let (override_lvl, filter) =
+            resolve_startup_log_level_override(Some("strmflow=[invalid"), Some("debug"));
+        assert_eq!(override_lvl.as_deref(), Some("debug"));
+        assert_eq!(filter.to_string(), "debug");
+
+        // Malformed RUST_LOG directive with no CLI level falls back to default info without override.
+        let (override_lvl, filter) =
+            resolve_startup_log_level_override(Some("strmflow=[invalid"), None);
+        assert_eq!(override_lvl, None);
+        assert_eq!(filter.to_string(), "info");
+
+        // Malformed RUST_LOG directive with blank CLI level also falls back to default info.
+        let (override_lvl, filter) =
+            resolve_startup_log_level_override(Some("strmflow=[invalid"), Some("   "));
+        assert_eq!(override_lvl, None);
+        assert_eq!(filter.to_string(), "info");
+    }
+
+    #[test]
+    fn test_resolve_startup_log_level_override_complex_directives_and_cli_levels() {
+        let (override_lvl, filter) = resolve_startup_log_level_override(
+            Some("  strmflow=debug,tower_http=warn  "),
+            Some("error"),
+        );
+        assert_eq!(
+            override_lvl.as_deref(),
+            Some("strmflow=debug,tower_http=warn")
+        );
+        let mut directives: Vec<String> = filter
+            .to_string()
+            .split(',')
+            .map(ToString::to_string)
+            .collect();
+        directives.sort();
+        assert_eq!(directives, vec!["strmflow=debug", "tower_http=warn"]);
+
+        for (cli_level, expected_filter) in [
+            ("trace", "trace"),
+            ("debug", "debug"),
+            ("info", "info"),
+            ("warn", "warn"),
+            ("error", "error"),
+            ("quiet", "warn"),
+            ("  DEBUG ", "debug"),
+            ("unknown_level", "info"),
+        ] {
+            let (override_lvl, filter) = resolve_startup_log_level_override(None, Some(cli_level));
+            assert_eq!(override_lvl.as_deref(), Some(cli_level.trim()));
+            assert_eq!(
+                filter.to_string(),
+                expected_filter,
+                "unexpected filter for cli_level {cli_level:?}"
+            );
+        }
+    }
 }
