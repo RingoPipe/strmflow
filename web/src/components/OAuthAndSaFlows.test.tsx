@@ -53,9 +53,12 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
 
     // Generate OAuth URL -> opens Google auth page in new window
-    fireEvent.change(await screen.findByPlaceholderText('xxx.apps.googleusercontent.com'), {
-      target: { value: 'client-id-flow' },
-    });
+    fireEvent.change(
+      await screen.findByPlaceholderText('xxx.apps.googleusercontent.com', {}, { timeout: 5000 }),
+      {
+        target: { value: 'client-id-flow' },
+      }
+    );
     fireEvent.change(screen.getByLabelText(/Client Secret/), {
       target: { value: 'client-secret-flow' },
     });
@@ -127,7 +130,9 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
 
     // Open Add Account modal and switch to Rclone import tab
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
-    await user.click(await screen.findByRole('tab', { name: /导入 rclone\.conf/ }));
+    await user.click(
+      await screen.findByRole('tab', { name: /导入 rclone\.conf/ }, { timeout: 5000 })
+    );
     const confArea = screen.getByPlaceholderText(/\[gd\]/);
     fireEvent.change(confArea, {
       target: { value: '[gdrive]\ntype = drive\ntoken = {}' },
@@ -207,6 +212,65 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
     expect(
       await screen.findByText(/批量导入 Google Service Account \(SA\) JSON/, {}, { timeout: 5000 })
     ).toBeInTheDocument();
+  });
+
+  it('surfaces error toast when OAuth callback code exchange fails without crashing the modal', async () => {
+    const user = userEvent.setup();
+
+    installFetchRouter({
+      'GET /api/config': () => makeConfig(),
+      'GET /api/accounts': () => [makeAccount()],
+      'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+      'GET /api/drives': () => [makeDrive()],
+      'POST /api/oauth/url': () => ({
+        url: 'https://accounts.google.com/o/oauth2/v2/auth?state=err-state',
+        state: 'err-state',
+      }),
+      'POST /api/oauth/exchange': () => {
+        throw new Error('invalid_grant: code expired');
+      },
+    });
+
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      accounts: [makeAccount()],
+      pools: [],
+      accountHealth: [],
+      accountDriveRoles: [],
+      drives: [makeDrive()],
+    });
+
+    render(
+      <ConfirmProvider>
+        <OAuthStudioPanel />
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
+    fireEvent.change(
+      await screen.findByPlaceholderText('xxx.apps.googleusercontent.com', {}, { timeout: 5000 }),
+      { target: { value: 'client-id-err' } }
+    );
+    fireEvent.change(screen.getByLabelText(/Client Secret/), {
+      target: { value: 'client-secret-err' },
+    });
+    await user.click(screen.getByRole('button', { name: /打开 Google 授权页/ }));
+
+    const codeInput = await screen.findByPlaceholderText(/粘贴回调 URL/, {}, { timeout: 5000 });
+    fireEvent.change(codeInput, {
+      target: { value: 'http://localhost:8686/api/oauth/callback?code=expired' },
+    });
+    await user.click(screen.getByRole('button', { name: '换取 Token' }));
+
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: expect.stringContaining('invalid_grant'),
+        })
+      );
+    });
+    expect(screen.getByRole('button', { name: '换取 Token' })).toBeEnabled();
   });
 });
 
@@ -434,10 +498,11 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
     const driveAdminSelect = screen
       .getAllByRole('combobox')
       .find((el) => el.textContent?.includes('共享盘管理员'));
-    if (driveAdminSelect) {
-      await user.selectOptions(driveAdminSelect, 'acc-gcp');
-    }
-    await user.click(await screen.findByRole('button', { name: /预检共享盘成员水位/ }));
+    expect(driveAdminSelect).toBeDefined();
+    await user.selectOptions(driveAdminSelect!, 'acc-gcp');
+    await user.click(
+      await screen.findByRole('button', { name: /预检共享盘成员水位/ }, { timeout: 5000 })
+    );
     await waitFor(() => {
       const checkCall = calls.find((c) => c.url === '/api/sa-provision/check-drives');
       expect(checkCall?.body).toMatchObject({
@@ -478,5 +543,68 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
     expect(liveStatus).toHaveTextContent('新签发 SA 5 个');
     expect(liveStatus).toHaveTextContent('目标 SA 共 1 个');
     expect(document.activeElement).not.toBe(liveStatus);
+  });
+
+  it('recovers button state and shows error toast when SA provisioning request rejects', async () => {
+    const user = userEvent.setup();
+
+    const gcpAdmin = makeAccount({
+      id: 'acc-gcp-fail',
+      name: 'GCP Owner',
+      email: 'owner@example.com',
+      auth_type: 'oauth',
+      oauth_scopes:
+        'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/cloud-platform',
+    });
+    const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Movies TD', is_team_drive: true });
+
+    const calls = installFetchRouter({
+      'GET /api/sa-provision/free-groups': () => [],
+      'GET /api/sa-provision/gcp-projects': () => [
+        {
+          project_id: 'strmflow-proj-fail',
+          name: 'Fail Proj',
+          project_number: '654321',
+          existing_sa_count: 0,
+        },
+      ],
+      'POST /api/sa-provision/run': () => {
+        throw new Error('IAM quota exceeded');
+      },
+    });
+
+    render(
+      <SaAutoProvisionTab
+        accounts={[gcpAdmin]}
+        pools={[]}
+        drives={[drive]}
+        onOpenAddOAuth={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /读取 GCP 项目/ }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.startsWith('/api/sa-provision/gcp-projects'))).toBe(true);
+    });
+
+    await user.click(screen.getByLabelText(/管理员直加共享盘/));
+    const driveAdminSelect = screen
+      .getAllByRole('combobox')
+      .find((el) => el.textContent?.includes('共享盘管理员'));
+    expect(driveAdminSelect).toBeDefined();
+    await user.selectOptions(driveAdminSelect!, 'acc-gcp-fail');
+
+    const runBtn = screen.getByRole('button', { name: /签发.*SA/ });
+    await user.click(runBtn);
+
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: expect.stringContaining('IAM quota exceeded'),
+        })
+      );
+    });
+    expect(screen.getByRole('button', { name: /签发.*SA/ })).toBeEnabled();
   });
 });

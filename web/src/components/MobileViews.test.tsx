@@ -502,6 +502,7 @@ describe('Mobile responsive card views', () => {
       ).toBeInTheDocument();
     } finally {
       cancelSpy.mockRestore();
+      registerJobPollTrigger(() => {});
     }
   });
 
@@ -910,6 +911,7 @@ describe('Mobile responsive card views', () => {
       can_cancel: true,
     };
 
+    const onControlJob = vi.fn().mockResolvedValue(undefined);
     render(
       <DrivesListTable
         drives={[drive]}
@@ -926,7 +928,7 @@ describe('Mobile responsive card views', () => {
           onLoadDuplicates: vi.fn(),
           onEditDrive: vi.fn(),
           onDeleteDrive: vi.fn().mockResolvedValue(undefined),
-          onControlJob: vi.fn().mockResolvedValue(undefined),
+          onControlJob,
         }}
       />
     );
@@ -934,8 +936,15 @@ describe('Mobile responsive card views', () => {
     const card = screen.getByTestId('drive-mobile-card-drv-watch');
     expect(within(card).getByText('Push：Webhook Watcher')).toBeInTheDocument();
     expect(within(card).getByText(/SA Fleet/)).toBeInTheDocument();
-    expect(within(card).getByRole('button', { name: /暂停/ })).toBeInTheDocument();
-    expect(within(card).getByRole('button', { name: /停止/ })).toBeInTheDocument();
+    const pauseBtn = within(card).getByRole('button', { name: /暂停/ });
+    const cancelBtn = within(card).getByRole('button', { name: /停止/ });
+    expect(pauseBtn).toBeInTheDocument();
+    expect(cancelBtn).toBeInTheDocument();
+
+    fireEvent.click(pauseBtn);
+    expect(onControlJob).toHaveBeenCalledWith(activeJob, 'pause');
+    fireEvent.click(cancelBtn);
+    expect(onControlJob).toHaveBeenCalledWith(activeJob, 'cancel');
   });
 
   it('renders mobile loading skeletons and supports single-trigger card/button detail open in ExecutionBatchesTab', () => {
@@ -1139,5 +1148,52 @@ describe('Mobile responsive card views', () => {
 
     expect(screen.getByText('暂未添加网盘')).toBeInTheDocument();
     expect(screen.getByText('暂无匹配的同步任务')).toBeInTheDocument();
+  });
+
+  it('renders dead status reason and oauth personal-drive actions on AccountMobileCard', () => {
+    const onAddPersonalDrive = vi.fn().mockResolvedValue(undefined);
+    const oauthAccount = makeAccount({
+      id: 'acc-oauth-dead',
+      name: 'Expired OAuth',
+      auth_type: 'oauth',
+    });
+
+    const onResetHealth = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ConfirmProvider>
+        <AccountMobileCard
+          account={oauthAccount}
+          health={{
+            account_id: oauthAccount.id,
+            status: 'dead',
+            inflight: 0,
+            total_requests: 12,
+            total_errors: 4,
+            avg_latency_ms: 120,
+            consecutive_failures: 4,
+            cooldown_remaining_secs: 0,
+            dead_reason: 'invalid_grant: token revoked',
+            denied_drives: [],
+          }}
+          saChecked={false}
+          isScanning={false}
+          onToggleSa={vi.fn()}
+          onResetHealth={onResetHealth}
+          onScanDrives={vi.fn().mockResolvedValue(undefined)}
+          onRemovePersonalDrive={vi.fn().mockResolvedValue(undefined)}
+          onAddPersonalDrive={onAddPersonalDrive}
+          onEdit={vi.fn()}
+          onDirectCleanup={vi.fn()}
+          onDelete={vi.fn().mockResolvedValue(undefined)}
+        />
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByText('Expired OAuth')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    const deadBadge = screen.getByText('授权失效');
+    expect(deadBadge).toHaveAttribute('title', 'invalid_grant: token revoked');
+    fireEvent.click(screen.getByLabelText('重置冷却/异常状态'));
+    expect(onResetHealth).toHaveBeenCalledWith(oauthAccount);
   });
 });

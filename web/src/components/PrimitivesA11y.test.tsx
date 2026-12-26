@@ -11,6 +11,7 @@ import { CopyButton } from './ui/CopyButton';
 import { FloatingActionDock } from './ui/PrecisionPrimitives';
 import { Panel, Toolbar } from './ui/Layout';
 import { SecretInput } from './ui/SecretInput';
+import { LiveStatus } from './ui/Status';
 import { TabPanel, UnderlineTabs } from './ui/UnderlineTabs';
 import { Tooltip, TooltipProvider } from './ui/Tooltip';
 import { compactTargetCls } from './ui/styles';
@@ -120,7 +121,9 @@ describe('UI primitives ARIA semantics', () => {
     expect(panel1).toHaveTextContent('面板一内容');
 
     // ArrowRight moves focus and selection to tab 2
-    tab1.focus();
+    act(() => {
+      tab1.focus();
+    });
     await user.keyboard('{ArrowRight}');
     expect(tab2).toHaveFocus();
     expect(tab2).toHaveAttribute('aria-selected', 'true');
@@ -629,5 +632,82 @@ describe('CopyButton and SecretInput HTTP-safe clipboard and timer cleanup', () 
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('blocks interactions on disabled Switch and Checkbox and supports keyboard Space toggle on enabled Checkbox', async () => {
+    const user = userEvent.setup();
+    const onSwitchChange = vi.fn();
+    const onCheckboxChange = vi.fn();
+    const onEnabledCheckboxChange = vi.fn();
+
+    render(
+      <div>
+        <Switch checked={true} disabled onChange={onSwitchChange} label="只读开关" />
+        <Checkbox aria-label="禁用勾选" checked={false} disabled onChange={onCheckboxChange} />
+        <Checkbox
+          aria-label="键盘勾选"
+          checked={false}
+          onChange={(e) => onEnabledCheckboxChange(e.target.checked)}
+        />
+      </div>
+    );
+
+    const disabledSwitch = screen.getByRole('switch', { name: '只读开关' });
+    expect(disabledSwitch).toBeDisabled();
+    await user.click(disabledSwitch);
+    expect(onSwitchChange).not.toHaveBeenCalled();
+
+    const disabledCheckbox = screen.getByRole('checkbox', { name: '禁用勾选' });
+    expect(disabledCheckbox).toBeDisabled();
+    await user.click(disabledCheckbox);
+    expect(onCheckboxChange).not.toHaveBeenCalled();
+
+    const enabledCheckbox = screen.getByRole('checkbox', { name: '键盘勾选' });
+    act(() => {
+      enabledCheckbox.focus();
+    });
+    await user.keyboard(' ');
+    expect(onEnabledCheckboxChange).toHaveBeenCalledWith(true);
+  });
+
+  it('clears value from SecretInput clear button and omits FloatingActionDock when hidden', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(
+      <div>
+        <SecretInput value="secret-val" onChange={onChange} ariaLabel="令牌" />
+        <FloatingActionDock visible={false} label="隐藏批量栏">
+          <button type="button">删除</button>
+        </FloatingActionDock>
+      </div>
+    );
+
+    await user.click(screen.getByRole('button', { name: '清空' }));
+    expect(onChange).toHaveBeenCalledWith('');
+    expect(screen.queryByRole('region', { name: '隐藏批量栏' })).not.toBeInTheDocument();
+  });
+
+  it('debounces LiveStatus updates, suppresses announcements when ready is false, and supports role=log', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<LiveStatus message="初始" debounceMs={150} ready={false} />);
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status).toHaveAttribute('aria-atomic', 'true');
+    expect(status).toHaveTextContent('');
+
+    rerender(<LiveStatus message="已就绪" debounceMs={150} ready={true} />);
+    expect(status).toHaveTextContent('');
+
+    rerender(<LiveStatus message="同步完成" debounceMs={150} ready={true} />);
+    expect(status).toHaveTextContent('');
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(status).toHaveTextContent('同步完成');
+
+    rerender(<LiveStatus role="log" message="日志行 1" />);
+    const logRegion = screen.getByRole('log');
+    expect(logRegion).toHaveAttribute('aria-atomic', 'false');
   });
 });

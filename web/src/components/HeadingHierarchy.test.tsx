@@ -1,5 +1,5 @@
 import { createRef } from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
@@ -21,8 +21,11 @@ import { DrivesPanel } from './DrivesPanel';
 import { EmbyPluginPanel } from './EmbyPluginPanel';
 import { LogsCenterPanel } from './LogsCenterPanel';
 import { OAuthStudioPanel } from './OAuthStudioPanel';
+import { SaAutoProvisionTab } from './SaAutoProvisionTab';
 import { StoragePanel } from './StoragePanel';
 import { TasksPanel } from './TasksPanel';
+import { NotifyPipelinesPanel } from './notify-pipelines';
+import { SystemSettingsPanel } from './system-settings';
 import { DrivesListTable } from './drives/list/DrivesListTable';
 import { DuplicatesTable } from './drives/DuplicatesTable';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
@@ -88,6 +91,26 @@ describe('Heading hierarchy across primary views', () => {
       <AccountPoolTab accounts={[makeAccount()]} pools={[makePool()]} healthList={[]} />
     );
     await expectValidHeadingHierarchy(container, '账号授权', '号池分组');
+  });
+
+  it('exposes sole h1 and visible h2 panels on SaAutoProvisionTab', async () => {
+    installFetchRouter({
+      'GET /api/sa-provision/free-groups': () => [],
+    });
+    const { container } = renderViewShell(
+      '账号授权',
+      <SaAutoProvisionTab
+        accounts={[makeAccount()]}
+        pools={[makePool()]}
+        drives={[makeDrive()]}
+        onOpenAddOAuth={vi.fn()}
+      />
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await expectValidHeadingHierarchy(container, '账号授权', 'SA 来源配置');
+    expect(screen.getByRole('heading', { level: 2, name: '共享盘授权方式' })).toBeInTheDocument();
   });
 
   it('exposes sole h1 and visible h2 on DrivesListTable and DuplicatesTable', async () => {
@@ -334,6 +357,7 @@ describe('Heading hierarchy across primary views', () => {
       }),
       'GET /api/logs': () => [],
       'GET /api/history': () => [],
+      'GET /api/media/activities': () => [],
     });
 
     setAppDomainsStateForTest({
@@ -408,6 +432,18 @@ describe('Heading hierarchy across primary views', () => {
           />
         ),
       },
+      {
+        name: 'NotifyPipelinesPanel',
+        expectedH1: '消息与 Webhook',
+        expectedH2: '消息模板与预览',
+        element: <NotifyPipelinesPanel />,
+      },
+      {
+        name: 'SystemSettingsPanel',
+        expectedH1: '系统设置',
+        expectedH2: '常规与访问鉴权',
+        element: <SystemSettingsPanel />,
+      },
     ];
 
     for (const tc of cases) {
@@ -416,6 +452,9 @@ describe('Heading hierarchy across primary views', () => {
           <main>{tc.element}</main>
         </ConfirmProvider>
       );
+      await act(async () => {
+        await Promise.resolve();
+      });
       const h1s = screen.getAllByRole('heading', { level: 1 });
       expect(h1s, `${tc.name} should expose a sole h1`).toHaveLength(1);
       expect(h1s[0]).toHaveTextContent(tc.expectedH1);

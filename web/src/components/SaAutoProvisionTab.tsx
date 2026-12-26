@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { LiveStatus } from './ui/Status';
 import { SaProvisionReceipt } from './accounts/SaProvisionReceipt';
 import { SaAuthExecutionPanel } from './accounts/sa-provision/SaAuthExecutionPanel';
@@ -16,16 +17,30 @@ export type { SaAutoProvisionTabProps };
 
 export function SaAutoProvisionTab(props: SaAutoProvisionTabProps) {
   const ctrl = useSaAutoProvision(props);
+  const { setShowHostApiLinks } = ctrl;
+
+  const handleToggleHostApiLinks = useCallback(() => {
+    setShowHostApiLinks((v) => !v);
+  }, [setShowHostApiLinks]);
+
+  const handleDismissHostApiLinks = useCallback(() => {
+    setShowHostApiLinks(false);
+  }, [setShowHostApiLinks]);
+
+  const isBusy = ctrl.running || ctrl.loadingProjects || ctrl.loadingPoolEmails;
+  const liveStatusMessage = ctrl.running
+    ? '正在执行 SA 签发与授权...'
+    : formatSaProvisionReceiptSummary(ctrl.report);
 
   return (
-    <div className="relative space-y-4">
+    <div className="relative space-y-4" aria-busy={isBusy || undefined}>
       <SaProvisionToolbar
         clientId={ctrl.selectedGcpAccount?.client_id || ''}
         highlightOrgGroup={ctrl.authMode === 'org_group'}
         gcpApiError={ctrl.gcpApiError}
         showHostApiLinks={ctrl.showHostApiLinks}
-        onToggleHostApiLinks={() => ctrl.setShowHostApiLinks((v) => !v)}
-        onDismissHostApiLinks={() => ctrl.setShowHostApiLinks(false)}
+        onToggleHostApiLinks={handleToggleHostApiLinks}
+        onDismissHostApiLinks={handleDismissHostApiLinks}
         onOpenAddOAuth={props.onOpenAddOAuth}
       />
 
@@ -35,7 +50,7 @@ export function SaAutoProvisionTab(props: SaAutoProvisionTabProps) {
 
       {ctrl.report && <SaProvisionReceipt report={ctrl.report} />}
 
-      <LiveStatus visuallyHidden message={formatSaProvisionReceiptSummary(ctrl.report)} />
+      <LiveStatus visuallyHidden className="!mt-0" message={liveStatusMessage} />
     </div>
   );
 }

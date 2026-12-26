@@ -205,10 +205,14 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     );
 
     // Navigate to System Settings
-    const settingsNavBtn = await screen.findByRole('button', { name: /系统设置/ });
+    const settingsNavBtn = await screen.findByRole(
+      'button',
+      { name: /系统设置/ },
+      { timeout: 5000 }
+    );
     await user.click(settingsNavBtn);
 
-    const adminInput = await screen.findByLabelText('管理员账号');
+    const adminInput = await screen.findByLabelText('管理员账号', {}, { timeout: 5000 });
     await user.clear(adminInput);
     await user.type(adminInput, 'admin_ops');
 
@@ -268,8 +272,10 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     );
 
     // Clean-state switch to StoragePanel produces no dialog and no beforeunload block
-    await user.click(await screen.findByRole('button', { name: /挂载与缓存/ }));
-    expect(await screen.findByRole('tab', { name: /Rclone 全局正则映射/ })).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: /挂载与缓存/ }, { timeout: 5000 }));
+    expect(
+      await screen.findByRole('tab', { name: /Rclone 全局正则映射/ }, { timeout: 5000 })
+    ).toBeInTheDocument();
     expect(screen.queryByText('离开当前页面？')).not.toBeInTheDocument();
     expect(screen.queryByTestId('sidebar-unsaved-dot')).not.toBeInTheDocument();
 
@@ -290,5 +296,52 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     const afterLeaveUnload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(afterLeaveUnload);
     expect(afterLeaveUnload.defaultPrevented).toBe(false);
+  });
+
+  it('rejects malformed JSON backup without corrupting draft and clears dirty state after successful save', async () => {
+    const user = userEvent.setup();
+    const initialConfig = makeConfig({
+      auth: { enabled: false, username: 'ops_initial', password: '', api_token: '' },
+    });
+    const calls = installFetchRouter({
+      'PUT /api/config': (req: { body: AppConfig }) => structuredClone(req.body),
+    });
+    setAppDomainsStateForTest({ config: initialConfig });
+
+    render(
+      <ConfirmProvider>
+        <SystemSettingsPanel />
+      </ConfirmProvider>
+    );
+
+    // Upload malformed JSON backup -> shows error toast and keeps draft clean
+    await user.click(screen.getByRole('button', { name: /配置备份与恢复/ }));
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    const badFile = new File(['{not-valid-json'], 'broken.json', { type: 'application/json' });
+    await user.upload(fileInput!, badFile);
+
+    await waitFor(() => {
+      expect(getToasts().some((t) => t.type === 'error')).toBe(true);
+    });
+    expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/config')).toBe(false);
+
+    // Edit admin username and save -> clears dirty state and beforeunload guard
+    await user.click(screen.getByRole('button', { name: /常规与访问鉴权/ }));
+    const adminInput = screen.getByLabelText('管理员账号');
+    expect(adminInput).toHaveValue('ops_initial');
+    await user.clear(adminInput);
+    await user.type(adminInput, 'ops_saved');
+
+    const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(stickyBar).getByRole('button', { name: /保存/ }));
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/config')).toBe(true);
+      expect(screen.queryByRole('region', { name: '未保存修改操作栏' })).not.toBeInTheDocument();
+    });
+    const savedUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(savedUnload);
+    expect(savedUnload.defaultPrevented).toBe(false);
   });
 });
