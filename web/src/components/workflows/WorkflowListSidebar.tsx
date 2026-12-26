@@ -30,6 +30,7 @@ export function WorkflowListSidebar({
   onCreateWorkflow: (template?: Partial<WorkflowDefinition>) => void;
 }) {
   const headingId = useId();
+  const templatesId = useId();
   const showSkeleton = loading && workflows.length === 0;
   return (
     <section
@@ -45,6 +46,7 @@ export function WorkflowListSidebar({
             type="button"
             title="从模板创建"
             aria-expanded={showTemplates}
+            aria-controls={showTemplates ? templatesId : undefined}
             onClick={onToggleTemplates}
             className="inline-flex items-center justify-center gap-1 rounded-md border border-border-default px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs lg:text-[11px] text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
           >
@@ -63,7 +65,10 @@ export function WorkflowListSidebar({
       </div>
 
       {showTemplates && (
-        <div className="p-2.5 border-b border-border-subtle bg-surface-subtle/60 space-y-1.5 text-xs">
+        <div
+          id={templatesId}
+          className="p-2.5 border-b border-border-subtle bg-surface-subtle/60 space-y-1.5 text-xs"
+        >
           <div className="text-[11px] font-medium text-ink-secondary">一键导入内置模板：</div>
           <button
             type="button"
@@ -135,7 +140,7 @@ export function WorkflowListSidebar({
                   />
                 </div>
                 <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted">
-                  <span>
+                  <span className="tabular-nums">
                     {w.nodes.length} 节点 · {w.edges.length} 连线
                   </span>
                   <span className="truncate max-w-[110px]">{w.last_status || '未运行'}</span>

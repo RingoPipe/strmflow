@@ -5,4 +5,4 @@ export {
   resetServerBuildTrackerForTest,
   subscribeServerBuildChange,
 } from './client/serverBuild';
-export { type ApiRequestOptions, type ReqInit, req } from './client/transport';
+export { type ApiRequestOptions, type ReqInit, pickRequestOptions, req } from './client/transport';

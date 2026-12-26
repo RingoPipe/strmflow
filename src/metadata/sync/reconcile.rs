@@ -23,7 +23,8 @@ pub fn evaluate_cloud_alive_metadata(
     task: &SyncTask,
     input: CloudAliveMetaInput<'_>,
 ) -> AliveMetaDecision {
-    let Ok(md) = std::fs::metadata(input.local_path) else {
+    let io_path = crate::path_utils::to_windows_io_path(input.local_path);
+    let Ok(md) = std::fs::metadata(io_path.as_ref()) else {
         return evaluate_alive_metadata(
             task,
             AliveMetaInput {

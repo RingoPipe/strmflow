@@ -2,7 +2,7 @@ use super::super::ProvisionJobCtx;
 use super::group_grant::GroupDriveGrantSpec;
 use super::PhaseBAuthorizeCtx;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionStepLog};
-use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
 use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 
@@ -29,10 +29,18 @@ impl SaProvisionService {
             bail!("域名组织群组模式必须填写目标群组邮箱（例如 sa-pool@your-domain.com）");
         }
         let org_acc = self
-            .db
-            .get_account(req.org_group_account_id.trim())
-            .await?
-            .ok_or_else(|| anyhow!("请选择域名群组管理员 OAuth 账号"))?;
+            .resolve_oauth_admin_account(
+                &req.org_group_account_id,
+                false,
+                "请选择域名群组管理员 OAuth 账号",
+                "域名群组管理员账号必须是人类 OAuth 账号",
+            )
+            .await?;
+
+        if ctx.ctrl.wait_if_paused_or_cancelled().await {
+            report.cancelled = true;
+            return Ok(false);
+        }
 
         self.update_job_progress(
             ctx.job_id,
@@ -44,7 +52,8 @@ impl SaProvisionService {
             .gdrive
             .admin()
             .org_ensure_group(&org_acc, ge, &req.group_name, req.create_group_if_missing)
-            .await?;
+            .await
+            .map_err(|e| anyhow!("{}", sanitize_error_for_log(&format!("{:#}", e))))?;
         let ci_res = if group_handle.starts_with("groups/") {
             Some(group_handle.as_str())
         } else {
@@ -107,6 +116,7 @@ impl SaProvisionService {
         ctx: &ProvisionJobCtx<'_>,
         report: &mut SaProvisionRunReport,
     ) {
+        let errors_before = report.errors.len();
         let emails = report.target_sa_emails.clone();
         for (idx, email) in emails.iter().enumerate() {
             if ctx.ctrl.wait_if_paused_or_cancelled().await {
@@ -141,15 +151,18 @@ impl SaProvisionService {
                     report.group_members_skipped += 1;
                 }
                 Err(e) => {
-                    report
-                        .errors
-                        .push(format!("拉入组织群组失败 ({}): {}", email, e));
+                    report.errors.push(format!(
+                        "拉入组织群组失败 ({}): {}",
+                        email,
+                        sanitize_error_for_log(&e.to_string())
+                    ));
                 }
             }
         }
+        let stage_ok = report.errors.len() == errors_before;
         report.steps.push(SaProvisionStepLog {
             stage: "org_group_members".into(),
-            ok: true,
+            ok: stage_ok,
             message: format!(
                 "域名群组 {} 成员同步完成：新增 {}，已存在跳过 {}",
                 target.group_email, report.group_members_added, report.group_members_skipped

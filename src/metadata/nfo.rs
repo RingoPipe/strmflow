@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 const MAX_NFO_READ_BYTES: usize = 256 * 1024;
+const MAX_NFO_GENRES: usize = 64;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedNfoMetadata {
@@ -94,17 +95,23 @@ fn unescape_xml_entities(raw: &str) -> String {
         .and_then(|s| s.strip_suffix("]]>"))
         .unwrap_or(raw)
         .trim();
+    // Decode `&amp;` last so double-escaped entities like `&amp;lt;` become `&lt;` rather than `<`.
     trimmed
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }
 
 #[must_use]
 pub fn parse_nfo_str(xml: &str) -> ParsedNfoMetadata {
+    let xml = if xml.len() > MAX_NFO_READ_BYTES {
+        &xml[..xml.floor_char_boundary(MAX_NFO_READ_BYTES)]
+    } else {
+        xml
+    };
     let tmdb_id = re_uniqueid_tmdb()
         .captures(xml)
         .or_else(|| re_tmdbid_tag().captures(xml))
@@ -137,6 +144,9 @@ pub fn parse_nfo_str(xml: &str) -> ParsedNfoMetadata {
         .ok();
     let mut genres = Vec::new();
     for cap in re_genre_tag().captures_iter(xml) {
+        if genres.len() >= MAX_NFO_GENRES {
+            break;
+        }
         let g = unescape_xml_entities(cap[1].trim());
         if !g.is_empty()
             && !genres

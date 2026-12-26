@@ -6,7 +6,11 @@ import {
   type PointerGestureRefs,
   type PointerGestureSession,
 } from './canvasPointerGestureState';
-import { handleCanvasPointerEnd, handleCanvasPointerMove } from './canvasPointerEventHandlers';
+import {
+  handleCanvasPointerBlur,
+  handleCanvasPointerEnd,
+  handleCanvasPointerMove,
+} from './canvasPointerEventHandlers';
 
 type StateCallbacks = Pick<
   PointerGestureCallbacks,
@@ -24,6 +28,7 @@ export function useCanvasPointerListeners(
     pendingCommitRef,
     onMoveNodeRef,
     suppressNextPortClickRef,
+    suppressNextPortClickTimerRef,
     draggingNodeRef,
     panningRef,
     wiringRef,
@@ -65,6 +70,7 @@ export function useCanvasPointerListeners(
   // Single stable window listener group for drag, pan, wiring, and pinch zoom
   useEffect(() => {
     const pendingCommit = pendingCommitRef.current;
+    const activePointers = activePointersRef.current;
     const session: PointerGestureSession = {
       refs: {
         containerRef,
@@ -73,6 +79,7 @@ export function useCanvasPointerListeners(
         pendingCommitRef,
         onMoveNodeRef,
         suppressNextPortClickRef,
+        suppressNextPortClickTimerRef,
         draggingNodeRef,
         panningRef,
         wiringRef,
@@ -93,17 +100,30 @@ export function useCanvasPointerListeners(
     const onMove = (e: PointerEvent) => handleCanvasPointerMove(e, session);
     const onUp = (e: PointerEvent) => handleCanvasPointerEnd(e, true, session);
     const onCancel = (e: PointerEvent) => handleCanvasPointerEnd(e, false, session);
+    const onBlur = () => handleCanvasPointerBlur(session);
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onBlur);
     return () => {
       cancelScheduledFrame();
+      if (suppressNextPortClickTimerRef.current !== null) {
+        clearTimeout(suppressNextPortClickTimerRef.current);
+        suppressNextPortClickTimerRef.current = null;
+      }
+      suppressNextPortClickRef.current = false;
       resetPendingCommits(pendingCommit);
+      activePointers.clear();
+      draggingNodeRef.current = null;
+      panningRef.current = null;
+      wiringRef.current = null;
+      pinchRef.current = null;
       gestureRectRef.current = null;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onBlur);
     };
   }, [
     activePointersRef,
@@ -122,6 +142,7 @@ export function useCanvasPointerListeners(
     setWiring,
     setZoom,
     suppressNextPortClickRef,
+    suppressNextPortClickTimerRef,
     wiringRef,
     zoomRef,
   ]);

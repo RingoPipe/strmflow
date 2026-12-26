@@ -1,4 +1,4 @@
-use super::assembly::{assemble_catalog_card, build_movie_version_rows, CardAssemblyContext};
+use super::assembly::{assemble_catalog_card, CardAssemblyContext};
 use super::season::{
     build_season_detail, resolve_bangumi_season_episodes, resolve_non_default_season_episodes,
 };
@@ -11,6 +11,7 @@ use crate::integrations::media_meta::{
     TmdbEpisodeGroupBrief, TmdbEpisodeGroupDetail, TmdbEpisodeInfo, TmdbMovieSummary,
     TmdbTvSummary,
 };
+use crate::media_catalog::parser::build_version_key;
 use crate::media_catalog::scanner::ScannedMediaEntry;
 use crate::media_catalog::types::{MediaCatalogCard, SeasonCatalogDetail};
 use crate::models::{MediaMetaCacheRecord, MediaSeriesOverrideRecord};
@@ -362,7 +363,12 @@ pub(crate) fn build_card_from_cached_meta(
     );
 
     let movie_version_count = if entry.is_movie {
-        build_movie_version_rows(entry).len()
+        entry
+            .movie_versions
+            .iter()
+            .map(|mv| build_version_key(&mv.release_group, &mv.quality))
+            .collect::<HashSet<_>>()
+            .len()
     } else {
         0
     };

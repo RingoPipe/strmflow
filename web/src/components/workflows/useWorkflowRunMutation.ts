@@ -49,6 +49,7 @@ export function useWorkflowRunMutation({
   onShowRuns,
 }: UseWorkflowRunMutationOptions) {
   const [running, setRunning] = useState(false);
+  const runningRef = useRef(false);
   const runRefreshAbortRef = useRef<AbortController | null>(null);
 
   const abortRunRefresh = useCallback(() => {
@@ -57,17 +58,20 @@ export function useWorkflowRunMutation({
   }, []);
 
   const runCurrentWorkflow = async () => {
-    if (!draft) return;
+    if (!draft || runningRef.current) return;
+    runningRef.current = true;
     const sessionEpoch = getActiveJobsSessionEpoch();
     const targetId = draft.id;
     const targetName = draft.name;
-    if (dirty) {
-      const ok = await saveDraft();
-      if (!ok || !isSessionActive(sessionEpoch)) return;
-    }
-    setRunning(true);
-    scheduleJobPoll(sessionEpoch);
+    let startedRun = false;
     try {
+      if (dirty) {
+        const ok = await saveDraft();
+        if (!ok || !isSessionActive(sessionEpoch) || activeIdRef.current !== targetId) return;
+      }
+      startedRun = true;
+      setRunning(true);
+      scheduleJobPoll(sessionEpoch);
       const rec = await workflowsApi.runWorkflow(targetId);
       if (!isSessionActive(sessionEpoch)) return;
       if (rec.status === 'running') {
@@ -108,12 +112,15 @@ export function useWorkflowRunMutation({
       if (isAbortError(e) || !isSessionActive(sessionEpoch)) return;
       notify('error', getErrorMessage(e));
     } finally {
-      clearJobPollTimer();
-      if (mountedRef.current) {
-        setRunning(false);
-      }
-      if (isSessionActive(sessionEpoch)) {
-        triggerJobPoll();
+      runningRef.current = false;
+      if (startedRun) {
+        clearJobPollTimer();
+        if (mountedRef.current) {
+          setRunning(false);
+        }
+        if (isSessionActive(sessionEpoch)) {
+          triggerJobPoll();
+        }
       }
     }
   };

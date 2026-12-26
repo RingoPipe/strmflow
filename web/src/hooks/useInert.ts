@@ -4,9 +4,16 @@ function applyInert(node: HTMLElement, inert: boolean): void {
   node.inert = inert;
   if (inert) {
     node.setAttribute('inert', '');
-    const active = document.activeElement;
-    if (active && node.contains(active) && 'blur' in active && typeof active.blur === 'function') {
-      active.blur();
+    if (typeof document !== 'undefined') {
+      const active = document.activeElement;
+      if (
+        active &&
+        node.contains(active) &&
+        'blur' in active &&
+        typeof active.blur === 'function'
+      ) {
+        active.blur();
+      }
     }
   } else {
     node.removeAttribute('inert');
@@ -23,6 +30,15 @@ export function useInert(inert: boolean): (node: HTMLElement | null) => void {
     if (!node) return;
     applyInert(node, inert);
   }, [inert]);
+
+  useLayoutEffect(() => {
+    return () => {
+      const node = nodeRef.current;
+      if (node) {
+        applyInert(node, false);
+      }
+    };
+  }, []);
 
   return useCallback((node: HTMLElement | null) => {
     const prevNode = nodeRef.current;

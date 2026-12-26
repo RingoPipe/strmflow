@@ -31,7 +31,7 @@ export const CanvasPendingConnectionBanner = memo(function CanvasPendingConnecti
       <button
         type="button"
         onClick={onCancel}
-        className="rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary"
+        className="inline-flex items-center justify-center min-h-6 min-w-6 rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary"
       >
         取消
       </button>

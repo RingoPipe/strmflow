@@ -486,16 +486,21 @@ async fn test_http_error_summary_pacing_body_format_and_abort_ctx() {
     let ctrl2 = crate::job_control::JobControl::new();
     let peer_flag = Arc::new(AtomicBool::new(false));
     let peer_notify = Arc::new(tokio::sync::Notify::new());
-    let flag_clone = peer_flag.clone();
-    let notify_clone = peer_notify.clone();
-    tokio::spawn(async move {
-        tokio::task::yield_now().await;
-        flag_clone.store(true, Ordering::SeqCst);
-        notify_clone.notify_waiters();
-    });
     let peer_ctx = RequestAbortCtx::new(Some(&ctrl2), Some(&peer_flag), Some(&peer_notify));
+    let fut = peer_ctx.sleep_interruptible(Duration::from_secs(10));
+    tokio::pin!(fut);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(15), &mut fut)
+            .await
+            .is_err(),
+        "sleep_interruptible must remain parked before peer abort is signalled"
+    );
+    peer_flag.store(true, Ordering::SeqCst);
+    peer_notify.notify_one();
     assert_eq!(
-        peer_ctx.sleep_interruptible(Duration::from_secs(10)).await,
+        tokio::time::timeout(Duration::from_secs(2), fut)
+            .await
+            .expect("peer abort wakeup must resolve promptly"),
         Some(AbortReason::PeerAborted)
     );
 }

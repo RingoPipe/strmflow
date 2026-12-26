@@ -38,12 +38,15 @@ pub(in crate::models) fn contains_season_episode_token(text: &str) -> bool {
 }
 
 pub(super) fn is_season_folder(seg: &str) -> bool {
-    let low = seg.to_lowercase();
+    let trimmed = seg.trim();
+    let low = trimmed.to_lowercase();
     low.starts_with("season")
         || low.starts_with("special")
         || low == "sp"
         || low == "ova"
-        || (seg.starts_with('S') && seg.len() <= 3 && seg[1..].chars().all(|c| c.is_ascii_digit()))
+        || (trimmed.starts_with('S')
+            && (2..=3).contains(&trimmed.len())
+            && trimmed[1..].chars().all(|c| c.is_ascii_digit()))
 }
 
 pub(super) fn is_year_only_folder(seg: &str) -> bool {
@@ -56,7 +59,11 @@ pub(super) fn is_year_only_folder(seg: &str) -> bool {
 #[must_use]
 pub fn parse_media_title_and_episode(rel_path: &str) -> (String, String, String) {
     let norm = rel_path.replace('\\', "/");
-    let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = norm
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
     if parts.is_empty() {
         return (String::new(), String::new(), String::new());
     }

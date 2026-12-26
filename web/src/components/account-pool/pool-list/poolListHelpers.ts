@@ -35,9 +35,17 @@ export function resolvePoolMembers(
   pool: AccountPool,
   accountMap: Map<string, GoogleAccount>
 ): GoogleAccount[] {
-  return pool.account_ids
-    .map((aid) => accountMap.get(aid))
-    .filter((account): account is GoogleAccount => Boolean(account));
+  const seen = new Set<string>();
+  const members: GoogleAccount[] = [];
+  for (const aid of pool.account_ids) {
+    if (seen.has(aid)) continue;
+    seen.add(aid);
+    const account = accountMap.get(aid);
+    if (account) {
+      members.push(account);
+    }
+  }
+  return members;
 }
 
 export function countHealthyMembers(
@@ -68,7 +76,13 @@ export function resolvePoolDrives(
   const selectableDrives = boundDrives.length > 0 ? boundDrives : drives;
   const activeRoleDriveId = selectedDriveId || selectableDrives[0]?.drive_id || '';
   const activeRoleDrive = drives.find((d) => d.drive_id === activeRoleDriveId);
-  const maxBoundNodes = boundDrives.reduce((acc, d) => Math.max(acc, d.total_nodes || 0), 0);
+  const maxBoundNodes = boundDrives.reduce((acc, d) => {
+    const nodes =
+      typeof d.total_nodes === 'number' && Number.isFinite(d.total_nodes) && d.total_nodes > 0
+        ? d.total_nodes
+        : 0;
+    return Math.max(acc, nodes);
+  }, 0);
   const poolRec = maxBoundNodes > 0 ? recommendPoolSizing(maxBoundNodes) : null;
 
   return {

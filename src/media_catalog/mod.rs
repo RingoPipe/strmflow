@@ -63,7 +63,7 @@ fn spawn_background_catalog_enrichment(
     overrides: HashMap<String, MediaSeriesOverrideRecord>,
     force_refresh: bool,
 ) -> bool {
-    if entries.is_empty() {
+    if entries.is_empty() || coord.is_shutting_down() {
         return IN_FLIGHT_ENRICH_TASKS.lock().contains(&task_id);
     }
     {
@@ -72,20 +72,24 @@ fn spawn_background_catalog_enrichment(
             return true;
         }
     }
-    tokio::spawn(async move {
-        let _release = TaskEnrichGuard { task_id };
+    let release = TaskEnrichGuard { task_id };
+    let coord_for_spawn = coord.clone();
+    coord_for_spawn.spawn_background_task(async move {
+        let _release = release;
         let coord_ref = &coord;
         let cfg_ref = &cfg;
         let overrides_ref = &overrides;
         stream::iter(entries)
             .for_each_concurrent(BG_ENRICH_CONCURRENCY, |entry| async move {
+                if coord_ref.is_shutting_down() {
+                    return;
+                }
                 let ov = overrides_ref.get(&entry.series_key);
                 let _ = enrich_scanned_entry(coord_ref, cfg_ref, &entry, ov, false, force_refresh)
                     .await;
             })
             .await;
-    });
-    true
+    })
 }
 
 pub async fn list_task_media_catalog(

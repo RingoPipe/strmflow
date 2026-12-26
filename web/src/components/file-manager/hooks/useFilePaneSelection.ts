@@ -19,13 +19,17 @@ export function useFilePaneSelection({
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
   const ctxMenuTriggerRef = useRef<HTMLElement | null>(null);
+  const lastCtxMenuTriggerRef = useRef<HTMLElement | null>(null);
 
   const closeContextMenu = useCallback((restoreFocus = false) => {
     setCtxMenu(null);
     const trigger = ctxMenuTriggerRef.current;
     ctxMenuTriggerRef.current = null;
     if (restoreFocus && trigger && trigger.isConnected) {
+      lastCtxMenuTriggerRef.current = null;
       trigger.focus();
+    } else if (!restoreFocus && trigger) {
+      lastCtxMenuTriggerRef.current = trigger;
     }
   }, []);
 
@@ -40,14 +44,14 @@ export function useFilePaneSelection({
   }, [ctxMenu, closeContextMenu]);
 
   const toggleSelectAll = useCallback(() => {
-    if (selectedIds.size === displayedEntries.length && displayedEntries.length > 0) {
+    if (displayedEntries.length > 0 && displayedEntries.every((e) => selectedIds.has(e.id))) {
       setSelectedIds(new Set());
       anchorIdxRef.current = null;
     } else {
       setSelectedIds(new Set(displayedEntries.map((e) => e.id)));
       anchorIdxRef.current = displayedEntries.length > 0 ? 0 : null;
     }
-  }, [displayedEntries, selectedIds.size]);
+  }, [displayedEntries, selectedIds]);
 
   // Windows Explorer style row selection (Click / Ctrl+Click / Shift+Click)
   const handleRowSelect = useCallback(
@@ -63,8 +67,13 @@ export function useFilePaneSelection({
       const currentEntries = displayedEntriesRef.current;
 
       if (isShift && anchorIdxRef.current !== null && currentEntries.length > 0) {
-        const start = Math.min(anchorIdxRef.current, idx);
-        const end = Math.max(anchorIdxRef.current, idx);
+        const clampedAnchor = Math.max(
+          0,
+          Math.min(anchorIdxRef.current, currentEntries.length - 1)
+        );
+        const clampedIdx = Math.max(0, Math.min(idx, currentEntries.length - 1));
+        const start = Math.min(clampedAnchor, clampedIdx);
+        const end = Math.max(clampedAnchor, clampedIdx);
         const rangeIds = currentEntries.slice(start, end + 1).map((e) => e.id);
         if (isCtrl || fromCheckbox) {
           setSelectedIds((prev) => {
@@ -169,6 +178,7 @@ export function useFilePaneSelection({
     setCtxMenu,
     closeContextMenu,
     ctxMenuRef,
+    lastCtxMenuTriggerRef,
     toggleSelectAll,
     handleRowSelect,
     openRowContextMenu,

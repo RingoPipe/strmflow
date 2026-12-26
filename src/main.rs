@@ -18,14 +18,18 @@ use app::shutdown::{
 
 fn main() -> Result<()> {
     let args = CliArgs::parse();
+    args.validate()?;
+
+    if args.healthcheck {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        return execute_healthcheck_mode(runtime, &args.listen);
+    }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-
-    if args.healthcheck {
-        return execute_healthcheck_mode(runtime, &args.listen);
-    }
 
     if args.docker_self_update {
         return execute_docker_self_update_mode(runtime, &args);
@@ -43,7 +47,12 @@ fn main() -> Result<()> {
                 SHUTDOWN_DRAIN_TIMEOUT,
                 SHUTDOWN_RUNTIME_TEARDOWN_BUFFER,
             );
-            let _ = shutdown_runtime_bounded(runtime, grace, Some(exit.report));
+            if !shutdown_runtime_bounded(runtime, grace, Some(exit.report)) {
+                eprintln!(
+                    "StrmFlow runtime teardown reached grace cap ({}ms) with stalled tasks; proceeding with exit",
+                    grace.as_millis()
+                );
+            }
             if exit.reason == ShutdownReason::UpdateRestart {
                 match canonical_exe {
                     Ok(exe_path) => {
@@ -66,7 +75,12 @@ fn main() -> Result<()> {
             Ok(())
         }
         Err(err) => {
-            let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
+            if !shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None) {
+                eprintln!(
+                    "StrmFlow runtime teardown reached grace cap ({}ms) after server error",
+                    SHUTDOWN_RUNTIME_TEARDOWN_BUFFER.as_millis()
+                );
+            }
             Err(err)
         }
     }

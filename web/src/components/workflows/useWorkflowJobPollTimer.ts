@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { triggerJobPoll } from '../../stores/appDomainsStore';
 import { JOB_POLL_DEBOUNCE_MS } from './workflowPersistenceHelpers';
 
@@ -11,6 +11,8 @@ export function useWorkflowJobPollTimer(isSessionActive: (sessionEpoch: number) 
       jobPollTimerRef.current = null;
     }
   }, []);
+
+  useEffect(() => clearJobPollTimer, [clearJobPollTimer]);
 
   const scheduleJobPoll = useCallback(
     (sessionEpoch: number, delayMs: number = JOB_POLL_DEBOUNCE_MS) => {

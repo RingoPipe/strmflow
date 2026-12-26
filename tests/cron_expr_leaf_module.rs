@@ -33,6 +33,8 @@ fn cron_expr_leaf_module_validates_and_matches_expressions() {
         ("0 0 * 13 *", "Cron 数值超出允许区间"),
         ("10-5 * * * *", "Cron 范围超出允许区间"),
         ("0,,5 * * * *", "Cron 字段存在空项"),
+        ("+5 * * * *", "Cron 数值格式无效"),
+        ("*/+2 * * * *", "Cron 步长格式无效"),
     ];
     for (expr, expected_substr) in invalid {
         let leaf_err = strmflow::cron_expr::validate_cron_expr(expr)

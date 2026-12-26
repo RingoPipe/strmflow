@@ -62,19 +62,29 @@ pub(in crate::media_catalog) fn has_explicit_tv_episode_tag(file_name: &str) -> 
         && (file_name.contains('集') || file_name.contains('话') || file_name.contains('話'))
 }
 
+const MAX_LOCAL_DIR_SCAN_ENTRIES: usize = 4096;
+
 pub(in crate::media_catalog) fn scan_local_dir_fast(
     dir: &Path,
 ) -> (bool, Option<ParsedNfoMetadata>, bool, bool) {
     let dir_io = to_windows_io_path(dir);
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir_io.as_ref()) else {
+        return (false, None, false, false);
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return (false, None, false, false);
+    }
     let Ok(rd) = std::fs::read_dir(dir_io.as_ref()) else {
         return (false, None, false, false);
     };
     let mut has_poster = false;
     let mut tvshow_nfo: Option<PathBuf> = None;
     let mut movie_nfo: Option<PathBuf> = None;
-    for ent in rd.flatten() {
-        let ent_path = ent.path();
-        if !ent_path.is_file() {
+    for ent in rd.flatten().take(MAX_LOCAL_DIR_SCAN_ENTRIES) {
+        let Ok(ft) = ent.file_type() else {
+            continue;
+        };
+        if !ft.is_file() || ft.is_symlink() {
             continue;
         }
         let fname = ent.file_name();

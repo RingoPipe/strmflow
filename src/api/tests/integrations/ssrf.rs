@@ -338,6 +338,8 @@ async fn test_http_outbound_test_endpoints_reject_invalid_schemes_and_metadata_i
         "file:///etc/passwd",
         "ftp://127.0.0.1:21/test",
         "http://169.254.169.254/latest/meta-data/",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+        "http://[fe80::1]/",
         "http://metadata.google.internal/computeMetadata/v1/",
     ];
 

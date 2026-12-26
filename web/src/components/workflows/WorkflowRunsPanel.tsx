@@ -78,7 +78,7 @@ export function WorkflowRunsPanel({
             className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors ${
               activeRun?.id === r.id
                 ? 'border-ink-primary bg-surface-subtle sf-row-selected'
-                : 'border-border-default hover:border-slate-300'
+                : 'border-border-default hover:border-border-strong'
             }`}
           >
             <div className="flex items-center justify-between gap-1">
@@ -100,7 +100,7 @@ export function WorkflowRunsPanel({
 
       {activeRun && (
         <div className="pt-2 border-t border-border-default space-y-1.5">
-          <div className="font-semibold text-slate-700 dark:text-zinc-200">逐节点执行明细</div>
+          <div className="font-semibold text-ink-primary">逐节点执行明细</div>
           {activeRun.node_runs.map((nr, i) => (
             <button
               key={`${nr.node_id}-${i}`}
@@ -109,7 +109,7 @@ export function WorkflowRunsPanel({
               className="w-full text-left rounded-md border border-border-subtle bg-surface-subtle/50 p-2 hover:border-border-strong transition-colors"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-slate-800 dark:text-zinc-100">{nr.label}</span>
+                <span className="font-medium text-ink-primary">{nr.label}</span>
                 <span
                   className={`rounded px-1.5 py-0.5 font-mono tabular-nums text-[10px] ${
                     nr.status === 'success'

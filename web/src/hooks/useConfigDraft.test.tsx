@@ -303,4 +303,53 @@ describe('useConfigDraft', () => {
     });
     expect(result.current.isDirty).toBe(false);
   });
+
+  it('prevents an earlier overlapping save from resetting draft while a newer save is still in flight', async () => {
+    const onSync = vi.fn();
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    const { result } = renderHook(({ source }) => useConfigDraft(source, { onSync }), {
+      initialProps: { source: baseConfig },
+    });
+
+    act(() => {
+      result.current.setDraft((prev) => ({
+        ...prev,
+        auth: { ...prev.auth, username: 'newer-edit' },
+      }));
+    });
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.runSave(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          })
+      );
+      p2 = result.current.runSave(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+    });
+
+    await act(async () => {
+      resolveFirst();
+      await p1;
+    });
+
+    // Older save completion must not overwrite draft while newer save is still pending
+    expect(result.current.draft.auth.username).toBe('newer-edit');
+    expect(onSync).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveSecond();
+      await p2;
+    });
+    expect(result.current.draft).toEqual(baseConfig);
+    expect(onSync).toHaveBeenCalledTimes(1);
+  });
 });

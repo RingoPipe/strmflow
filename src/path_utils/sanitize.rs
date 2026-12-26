@@ -32,6 +32,12 @@ pub fn sanitize_windows_local_segment(seg: &str) -> String {
     let mut out = String::with_capacity(seg.len());
     for ch in seg.chars() {
         match ch {
+            '\x00'..='\x1F' => {
+                // Map NTFS-illegal ASCII control characters to Rclone-compatible Control Pictures
+                if let Some(mapped) = char::from_u32(0x2400 + u32::from(ch)) {
+                    out.push(mapped);
+                }
+            }
             ':' => out.push('\u{FF1A}'),
             '*' => out.push('\u{FF0A}'),
             '?' => out.push('\u{FF1F}'),
@@ -96,10 +102,12 @@ pub fn sanitize_windows_local_rel_path(rel: &str) -> String {
 /// Returns `true` if `seg` could be the output of Windows local-segment sanitization
 /// and therefore needs fallback matching against unsanitized Drive node names.
 pub fn segment_needs_windows_sanitize_fallback(seg: &str) -> bool {
-    seg.contains([
-        '\u{FF1A}', '\u{FF0A}', '\u{FF1F}', '\u{FF02}', '\u{FF1C}', '\u{FF1E}', '\u{FF5C}',
-        '\u{FF0E}', '\u{2420}',
-    ]) || seg
-        .strip_prefix('_')
-        .is_some_and(is_windows_reserved_device_name)
+    seg.chars().any(|c| ('\u{2400}'..='\u{241F}').contains(&c))
+        || seg.contains([
+            '\u{FF1A}', '\u{FF0A}', '\u{FF1F}', '\u{FF02}', '\u{FF1C}', '\u{FF1E}', '\u{FF5C}',
+            '\u{FF0E}', '\u{2420}',
+        ])
+        || seg
+            .strip_prefix('_')
+            .is_some_and(is_windows_reserved_device_name)
 }

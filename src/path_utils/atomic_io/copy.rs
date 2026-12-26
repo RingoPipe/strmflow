@@ -33,7 +33,11 @@ pub fn atomic_copy_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Re
                     "任务已取消",
                 ));
             }
-            let n = reader.read(&mut buf)?;
+            let n = match reader.read(&mut buf) {
+                Ok(n) => n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
             if n == 0 {
                 break;
             }

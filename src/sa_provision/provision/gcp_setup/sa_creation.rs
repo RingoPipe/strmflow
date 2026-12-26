@@ -1,6 +1,6 @@
 use super::SaCreationBatchCtx;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionStepLog};
-use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
 use crate::sa_provision::SaProvisionService;
 
 impl SaProvisionService {
@@ -50,7 +50,11 @@ impl SaProvisionService {
                     }
                 }
                 Err(e) => {
-                    let msg = format!("创建 SA '{}' 失败: {}", sa_id, e);
+                    let msg = format!(
+                        "创建 SA '{}' 失败: {}",
+                        sa_id,
+                        sanitize_error_for_log(&e.to_string())
+                    );
                     self.emit_log("WARN", "AutoSA", msg.clone());
                     report.errors.push(msg.clone());
                     report.steps.push(SaProvisionStepLog {
@@ -111,7 +115,9 @@ impl SaProvisionService {
             Err(e) => {
                 let msg = format!(
                     "回滚删除未落库 SA '{}' 失败（原因：{}）: {}",
-                    sa_email, reason, e
+                    sa_email,
+                    reason,
+                    sanitize_error_for_log(&e.to_string())
                 );
                 self.emit_log("WARN", "AutoSA", msg.clone());
                 report.errors.push(msg.clone());

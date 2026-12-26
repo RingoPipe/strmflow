@@ -137,7 +137,7 @@ impl SaProvisionService {
                         drive_id = %target.drive_id,
                         account_id = %acc.id,
                         channel_id = %target.watch.channel_id,
-                        error = %err,
+                        error = %crate::sa_provision::helpers::sanitize_error_for_log(&err.to_string()),
                         "Best-effort remote watch channel teardown failed during pool deletion"
                     );
                 }

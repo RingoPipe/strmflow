@@ -272,4 +272,53 @@ describe('BackupRestoreSection', () => {
       clickSpy.mockRestore();
     }
   });
+
+  it('rejects oversized files, rejects invalid backup schemas, and aborts FileReader on unmount', async () => {
+    const user = userEvent.setup();
+    const onRestoreConfig = vi.fn(async () => {});
+
+    const { unmount } = render(
+      <TooltipProvider>
+        <BackupRestoreSection draft={makeConfig()} onRestoreConfig={onRestoreConfig} />
+      </TooltipProvider>
+    );
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+
+    // Oversized file (> 10 MB)
+    const bigFile = new File(['{}'], 'huge.json', { type: 'application/json' });
+    Object.defineProperty(bigFile, 'size', { value: 11 * 1024 * 1024 });
+    await user.upload(fileInput, bigFile);
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '配置文件过大（最大支持 10 MB）' })
+    );
+    expect(onRestoreConfig).not.toHaveBeenCalled();
+
+    // JSON object missing auth/server
+    const incompleteFile = new File([JSON.stringify({ foo: 'bar' })], 'incomplete.json', {
+      type: 'application/json',
+    });
+    await user.upload(fileInput, incompleteFile);
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '配置文件缺少必要的 auth 或 server 字段' })
+      );
+    });
+    expect(onRestoreConfig).not.toHaveBeenCalled();
+
+    // Pending FileReader is aborted cleanly on unmount
+    const abortSpy = vi.spyOn(FileReader.prototype, 'abort');
+    const readAsTextSpy = vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(() => {});
+    try {
+      const pendingFile = new File([JSON.stringify(makeConfig())], 'pending.json', {
+        type: 'application/json',
+      });
+      await user.upload(fileInput, pendingFile);
+      unmount();
+      expect(abortSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readAsTextSpy.mockRestore();
+      abortSpy.mockRestore();
+    }
+  });
 });

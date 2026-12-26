@@ -13,6 +13,10 @@ import { patchDomainState, resetDomainSnapshots } from './state';
 import { DEFAULT_BOOTSTRAP_ERROR, type AppDomainsStatePatch, type BootstrapResult } from './types';
 
 export async function bootstrapAll(signal?: AbortSignal): Promise<BootstrapResult> {
+  if (signal?.aborted) {
+    return { ok: false, error: null, unauthorized: false, aborted: true };
+  }
+
   const { ctrl, cleanup, isBootstrapCurrent, isBootstrapStale, isDomainCurrent } =
     startBootstrapRequest(signal);
 

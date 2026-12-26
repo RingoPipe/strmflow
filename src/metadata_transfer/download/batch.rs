@@ -91,7 +91,29 @@ impl MetadataTransferPipeline {
             });
         }
 
-        while let Some(join_res) = join_set.join_next().await {
+        if was_cancelled {
+            batch_ctrl.cancel();
+            join_set.abort_all();
+        }
+
+        while !join_set.is_empty() {
+            let join_res = if was_cancelled {
+                join_set.join_next().await
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = effective_ctrl.cancelled() => {
+                        was_cancelled = true;
+                        batch_ctrl.cancel();
+                        join_set.abort_all();
+                        continue;
+                    }
+                    res = join_set.join_next() => res,
+                }
+            };
+            let Some(join_res) = join_res else {
+                break;
+            };
             match join_res {
                 Ok(Some((idx, item, res))) => match res {
                     Ok(()) => {
@@ -102,6 +124,7 @@ impl MetadataTransferPipeline {
                     Err(e) => errors.push((item.rel_path, e.to_string())),
                 },
                 Ok(None) => {}
+                Err(join_err) if join_err.is_cancelled() => {}
                 Err(join_err) => {
                     crate::metrics::record_join_error("metadata_download", join_err, None);
                 }

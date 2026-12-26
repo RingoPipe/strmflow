@@ -76,4 +76,37 @@ describe('useMediaQuery', () => {
     expect(result.current).toBe(true);
     expect(() => unmount()).not.toThrow();
   });
+
+  it('returns false safely when matchMedia throws and cleans up previous listeners on query changes', () => {
+    window.matchMedia = vi.fn(() => {
+      throw new Error('matchMedia unavailable');
+    });
+    const { result: errorResult } = renderHook(() => useMediaQuery('(max-width: 767px)'));
+    expect(errorResult.current).toBe(false);
+
+    const removeA = vi.fn();
+    const removeB = vi.fn();
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes('1024'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: query.includes('1024') ? removeB : removeA,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+
+    const { result, rerender, unmount } = renderHook(({ q }) => useMediaQuery(q), {
+      initialProps: { q: '(max-width: 767px)' },
+    });
+    expect(result.current).toBe(false);
+
+    rerender({ q: '(min-width: 1024px)' });
+    expect(result.current).toBe(true);
+    expect(removeA).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(removeB).toHaveBeenCalledTimes(1);
+  });
 });

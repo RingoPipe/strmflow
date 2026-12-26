@@ -1,3 +1,4 @@
+use super::ip::{is_blocked_metadata_hostname, normalize_hostname};
 use super::policy::OutboundPolicy;
 use parking_lot::RwLock;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -5,9 +6,13 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Maximum number of HTTP redirects followed for outbound requests.
 pub const MAX_REDIRECT_HOPS: usize = 5;
+
+/// Upper bound for system DNS resolution in `ValidatingDnsResolver::new`.
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 type AsyncLookupFn = Arc<
     dyn Fn(String) -> Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send>>
@@ -27,7 +32,17 @@ impl ValidatingDnsResolver {
     pub fn new(policy: Arc<RwLock<OutboundPolicy>>) -> Self {
         let lookup: AsyncLookupFn = Arc::new(|host: String| {
             Box::pin(async move {
-                let addrs = tokio::net::lookup_host((host.as_str(), 0)).await?;
+                let addrs = tokio::time::timeout(
+                    DNS_LOOKUP_TIMEOUT,
+                    tokio::net::lookup_host((host.as_str(), 0)),
+                )
+                .await
+                .map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!("DNS 解析 '{}' 超时", host),
+                    )
+                })??;
                 Ok(addrs.collect())
             })
         });
@@ -51,6 +66,17 @@ impl Resolve for ValidatingDnsResolver {
         let lookup = self.lookup.clone();
         Box::pin(async move {
             let host = name.as_str().to_string();
+            let norm_host = normalize_hostname(&host);
+            if is_blocked_metadata_hostname(&norm_host) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "出站请求已拦截：目标主机 '{}' 是禁止访问的云元数据端点",
+                        norm_host
+                    ),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
             let addrs = (lookup)(host.clone())
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;

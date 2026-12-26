@@ -65,6 +65,29 @@ export const FilePaneRow = memo(function FilePaneRow({
         } else if (e.key === ' ') {
           e.preventDefault();
           onRowSelect(idx, entry, e, true);
+        } else if (
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'Home' ||
+          e.key === 'End'
+        ) {
+          const tbody = e.currentTarget.parentElement;
+          if (!tbody) return;
+          const rows = Array.from(tbody.querySelectorAll<HTMLTableRowElement>('tr[data-index]'));
+          const pos = rows.indexOf(e.currentTarget);
+          if (pos === -1 || rows.length === 0) return;
+          const nextRow =
+            e.key === 'ArrowDown'
+              ? rows[Math.min(pos + 1, rows.length - 1)]
+              : e.key === 'ArrowUp'
+                ? rows[Math.max(pos - 1, 0)]
+                : e.key === 'Home'
+                  ? rows[0]
+                  : rows[rows.length - 1];
+          if (nextRow && nextRow !== e.currentTarget) {
+            e.preventDefault();
+            nextRow.focus();
+          }
         }
       }}
       onDragStart={(e) => onRowDragStart(e, idx, entry)}

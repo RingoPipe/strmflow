@@ -152,6 +152,9 @@ pub async fn run_media_migration_rule(
     let rule_ref = &rule;
     let per_entry_matches: Vec<Vec<RuleMatchCandidate>> = stream::iter(scanned)
         .map(|entry| async move {
+            if coord.is_shutting_down() {
+                return Vec::new();
+            }
             let ov = overrides_ref.get(&entry.series_key);
             let detail = enrich_scanned_entry(coord, cfg_ref, &entry, ov, true, false).await;
             evaluate_entry_against_rule(&detail, rule_ref, now_ts)
@@ -159,6 +162,9 @@ pub async fn run_media_migration_rule(
         .buffer_unordered(RULE_EVAL_CONCURRENCY)
         .collect()
         .await;
+    if coord.is_shutting_down() {
+        anyhow::bail!("服务正在关闭，已中止归档规则评估");
+    }
     let mut candidates: Vec<RuleMatchCandidate> = per_entry_matches.into_iter().flatten().collect();
     candidates.sort_by(|a, b| a.item_key.cmp(&b.item_key));
 

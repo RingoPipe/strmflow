@@ -32,7 +32,8 @@ function SortArrow({
 export function TableDesktopHeader() {
   const { compact } = useFilePaneMeta();
   const { displayedEntries, sortKey, sortAsc, toggleSort } = useFilePaneSearch();
-  const { selectedIds, toggleSelectAll } = useFilePaneSelectionContext();
+  const { selectedIds, selectedItems, toggleSelectAll } = useFilePaneSelectionContext();
+  const selectedVisibleCount = selectedItems ? selectedItems.length : selectedIds.size;
   const ariaSortFor = (key: 'name' | 'size' | 'modified_time') =>
     sortKey === key ? (sortAsc ? 'ascending' : 'descending') : 'none';
 
@@ -42,7 +43,7 @@ export function TableDesktopHeader() {
         <th scope="col" className="w-11 lg:w-10 px-0 lg:px-2 py-0 lg:py-1.5 text-center">
           <Checkbox
             aria-label="全选当前目录"
-            checked={isAllEntriesSelected(displayedEntries.length, selectedIds.size)}
+            checked={isAllEntriesSelected(displayedEntries.length, selectedVisibleCount)}
             onChange={toggleSelectAll}
           />
         </th>

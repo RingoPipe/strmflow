@@ -143,7 +143,11 @@ export function handleCanvasPointerEnd(
   if (activeWire) {
     if (commitDrag && activeWire.hasDragged) {
       refs.suppressNextPortClickRef.current = true;
-      setTimeout(() => {
+      if (refs.suppressNextPortClickTimerRef.current !== null) {
+        clearTimeout(refs.suppressNextPortClickTimerRef.current);
+      }
+      refs.suppressNextPortClickTimerRef.current = setTimeout(() => {
+        refs.suppressNextPortClickTimerRef.current = null;
         refs.suppressNextPortClickRef.current = false;
       }, 0);
     }
@@ -153,5 +157,32 @@ export function handleCanvasPointerEnd(
 
   if (!refs.pinchRef.current) {
     refs.gestureRectRef.current = null;
+  }
+}
+
+export function handleCanvasPointerBlur(session: PointerGestureSession): void {
+  const { refs, callbacks } = session;
+  const hasActiveGesture =
+    refs.activePointersRef.current.size > 0 ||
+    refs.draggingNodeRef.current !== null ||
+    refs.panningRef.current !== null ||
+    refs.wiringRef.current !== null ||
+    refs.pinchRef.current !== null;
+  if (!hasActiveGesture) return;
+
+  callbacks.cancelScheduledFrame();
+  reconcilePendingViewportOnPointerEnd(false, refs, callbacks);
+  refs.activePointersRef.current.clear();
+  refs.pinchRef.current = null;
+  refs.panningRef.current = null;
+  refs.gestureRectRef.current = null;
+
+  if (refs.draggingNodeRef.current) {
+    refs.draggingNodeRef.current = null;
+    callbacks.setDragPreview(null);
+  }
+  if (refs.wiringRef.current) {
+    refs.wiringRef.current = null;
+    callbacks.setWiring(null);
   }
 }

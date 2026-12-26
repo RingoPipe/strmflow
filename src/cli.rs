@@ -1,6 +1,14 @@
 use crate::logging::LogFormat;
+use anyhow::{bail, Result};
 use clap::Parser;
+use std::net::SocketAddr;
 use std::path::PathBuf;
+
+/// Maximum number of `--allowed-local-roots` entries accepted on startup.
+pub const MAX_ALLOWED_LOCAL_ROOTS: usize = 128;
+
+/// Maximum byte length accepted for CLI string options such as `--log-level` and `--metrics-token`.
+pub const MAX_CLI_STRING_LEN: usize = 4096;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -71,6 +79,103 @@ pub struct CliArgs {
     #[cfg(debug_assertions)]
     #[arg(long, hide = true)]
     pub test_github_api_base: Option<String>,
+}
+
+impl CliArgs {
+    /// Validates cross-flag invariants and resource bounds before runtime startup.
+    pub fn validate(&self) -> Result<()> {
+        if self.healthcheck && self.docker_self_update {
+            bail!("--healthcheck and --docker-self-update cannot be used together");
+        }
+
+        if let Some(level) = self.log_level.as_deref() {
+            if level.len() > MAX_CLI_STRING_LEN {
+                bail!(
+                    "--log-level exceeds maximum length of {} bytes",
+                    MAX_CLI_STRING_LEN
+                );
+            }
+            if level.contains('\0') {
+                bail!("--log-level must not contain NUL bytes");
+            }
+        }
+
+        if let Some(token) = self.metrics_token.as_deref() {
+            if token.len() > MAX_CLI_STRING_LEN {
+                bail!(
+                    "--metrics-token exceeds maximum length of {} bytes",
+                    MAX_CLI_STRING_LEN
+                );
+            }
+            if token.contains('\0') {
+                bail!("--metrics-token must not contain NUL bytes");
+            }
+        }
+
+        if self.docker_self_update {
+            let cid = self
+                .container_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("--container-id is required for --docker-self-update")
+                })?;
+            if cid.contains('\0') {
+                bail!("--container-id must not contain NUL bytes");
+            }
+            let img = self
+                .image
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("--image is required for --docker-self-update"))?;
+            if img.contains('\0') {
+                bail!("--image must not contain NUL bytes");
+            }
+            return Ok(());
+        }
+
+        let listen_addr: SocketAddr = self.listen.parse().map_err(|err| {
+            anyhow::anyhow!("invalid --listen address '{}': {}", self.listen, err)
+        })?;
+
+        if self.healthcheck {
+            if listen_addr.port() == 0 {
+                bail!(
+                    "--healthcheck requires a non-zero listen port in --listen '{}'",
+                    self.listen
+                );
+            }
+            return Ok(());
+        }
+
+        if self.data_dir.as_os_str().is_empty()
+            || self.data_dir.to_str().is_some_and(|s| s.trim().is_empty())
+        {
+            bail!("--data-dir must not be empty");
+        }
+        if self.data_dir.to_string_lossy().contains('\0') {
+            bail!("--data-dir must not contain NUL bytes");
+        }
+
+        if self.allowed_local_roots.len() > MAX_ALLOWED_LOCAL_ROOTS {
+            bail!(
+                "--allowed-local-roots exceeds maximum of {} entries",
+                MAX_ALLOWED_LOCAL_ROOTS
+            );
+        }
+        for root in &self.allowed_local_roots {
+            if root.as_os_str().is_empty() || root.to_str().is_some_and(|s| s.trim().is_empty()) {
+                bail!("--allowed-local-roots must not contain empty entries");
+            }
+            if root.to_string_lossy().contains('\0') {
+                bail!("--allowed-local-roots must not contain NUL bytes");
+            }
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -450,5 +555,141 @@ mod tests {
             .collect();
         assert_eq!(possible, vec!["text", "json"]);
         assert_eq!(log_format.get_default_values(), vec![OsStr::new("text")]);
+    }
+
+    #[test]
+    fn cli_validate_accepts_valid_server_healthcheck_and_updater_configs() {
+        let server = parse_without_env([
+            "strmflow",
+            "--listen",
+            "127.0.0.1:0",
+            "--data-dir",
+            "./data",
+            "--allowed-local-roots",
+            "/srv/a,/srv/b",
+        ])
+        .unwrap();
+        assert!(server.validate().is_ok());
+
+        let healthcheck = parse_without_env([
+            "strmflow",
+            "--healthcheck",
+            "--listen",
+            "[::]:8686",
+            "--data-dir",
+            "   ",
+        ])
+        .unwrap();
+        assert!(healthcheck.validate().is_ok());
+
+        let updater = parse_without_env([
+            "strmflow",
+            "--docker-self-update",
+            "--container-id",
+            "cid-123",
+            "--image",
+            "ghcr.io/ringopipe/strmflow:dev",
+            "--listen",
+            "not-a-socket-addr",
+        ])
+        .unwrap();
+        assert!(updater.validate().is_ok());
+    }
+
+    #[test]
+    fn cli_validate_rejects_conflicting_modes_invalid_bounds_and_nul_bytes() {
+        // Conflicting operational modes.
+        let conflict =
+            parse_without_env(["strmflow", "--healthcheck", "--docker-self-update"]).unwrap();
+        assert!(conflict
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("cannot be used together"));
+
+        // Invalid listen address and port 0 for healthcheck.
+        let bad_listen = parse_without_env(["strmflow", "--listen", "localhost:8686"]).unwrap();
+        assert!(bad_listen
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid --listen"));
+
+        let hc_port_zero =
+            parse_without_env(["strmflow", "--healthcheck", "--listen", "127.0.0.1:0"]).unwrap();
+        assert!(hc_port_zero
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("non-zero listen port"));
+
+        // Empty data-dir in server mode.
+        let empty_data_dir = parse_without_env(["strmflow", "--data-dir", "   "]).unwrap();
+        assert!(empty_data_dir
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("--data-dir must not be empty"));
+
+        // Blank entry and excessive count in allowed-local-roots.
+        let empty_root =
+            parse_without_env(["strmflow", "--allowed-local-roots", "/a,   ,/b"]).unwrap();
+        assert!(empty_root
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("empty entries"));
+
+        let too_many_roots = (0..=super::MAX_ALLOWED_LOCAL_ROOTS)
+            .map(|i| format!("/mnt/root-{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let roots_overflow =
+            parse_without_env(["strmflow", "--allowed-local-roots", &too_many_roots]).unwrap();
+        assert!(roots_overflow
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds maximum"));
+
+        // Oversized or NUL-containing string options.
+        let huge_token = "x".repeat(super::MAX_CLI_STRING_LEN + 1);
+        let token_overflow =
+            parse_without_env(["strmflow", "--metrics-token", &huge_token]).unwrap();
+        assert!(token_overflow
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("--metrics-token exceeds maximum"));
+
+        let mut nul_level = parse_without_env(["strmflow"]).unwrap();
+        nul_level.log_level = Some("info\0debug".to_string());
+        assert!(nul_level
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("NUL"));
+
+        // Missing required docker-self-update arguments.
+        let missing_cid =
+            parse_without_env(["strmflow", "--docker-self-update", "--image", "img:v1"]).unwrap();
+        assert!(missing_cid
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("--container-id"));
+
+        let missing_img = parse_without_env([
+            "strmflow",
+            "--docker-self-update",
+            "--container-id",
+            "cid-1",
+        ])
+        .unwrap();
+        assert!(missing_img
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("--image"));
     }
 }

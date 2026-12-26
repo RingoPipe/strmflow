@@ -64,7 +64,9 @@ impl SaProvisionService {
             ctx,
         };
         let mut progress = DirectSaDriveProgress {
-            total_ops: target_drives.len() * report.target_sa_emails.len(),
+            total_ops: target_drives
+                .len()
+                .saturating_mul(report.target_sa_emails.len()),
             done_ops: 0,
         };
         let mut granted_any = false;
@@ -79,6 +81,9 @@ impl SaProvisionService {
                 .await
             {
                 granted_any = true;
+            }
+            if report.cancelled {
+                break;
             }
         }
         Ok(granted_any)

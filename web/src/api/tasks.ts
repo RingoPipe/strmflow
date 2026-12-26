@@ -7,50 +7,68 @@ import type {
   TaskRunJobOutcome,
   TaskRunStartResponse,
 } from '../types/tasks';
-import { type ApiRequestOptions, req } from './client';
+import { type ApiRequestOptions, pickRequestOptions, req } from './client';
 
 export const tasksApi = {
-  listTasks: (opts?: ApiRequestOptions) => req<SyncTask[]>('/api/tasks', { signal: opts?.signal }),
-  createTask: (t: SyncTask) =>
-    req<SyncTask>('/api/tasks', { method: 'POST', body: JSON.stringify(t) }),
-  updateTask: (id: string, t: SyncTask) =>
-    req<SyncTask>(`/api/tasks/${id}`, { method: 'PUT', body: JSON.stringify(t) }),
-  deleteTask: (id: string) => req(`/api/tasks/${id}`, { method: 'DELETE' }),
+  listTasks: (opts?: ApiRequestOptions) => req<SyncTask[]>('/api/tasks', pickRequestOptions(opts)),
+  createTask: (t: SyncTask, opts?: ApiRequestOptions) =>
+    req<SyncTask>('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify(t),
+      ...pickRequestOptions(opts),
+    }),
+  updateTask: (id: string, t: SyncTask, opts?: ApiRequestOptions) =>
+    req<SyncTask>(`/api/tasks/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(t),
+      ...pickRequestOptions(opts),
+    }),
+  deleteTask: (id: string, opts?: ApiRequestOptions) =>
+    req(`/api/tasks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      ...pickRequestOptions(opts),
+    }),
   runTask: (
     id: string,
     mode: SyncTriggerMode,
     refresh_tree_first = false,
     dry_run = false,
-    duplicate_policy: DuplicateStrmPolicy = 'skip'
+    duplicate_policy: DuplicateStrmPolicy = 'skip',
+    opts?: ApiRequestOptions
   ) =>
-    req<SyncExecutionStats>(`/api/tasks/${id}/run`, {
+    req<SyncExecutionStats>(`/api/tasks/${encodeURIComponent(id)}/run`, {
       method: 'POST',
       body: JSON.stringify({ mode, refresh_tree_first, dry_run, duplicate_policy }),
+      ...pickRequestOptions(opts),
     }),
   startRunTask: (
     id: string,
     mode: SyncTriggerMode,
     refresh_tree_first = false,
     dry_run = false,
-    duplicate_policy: DuplicateStrmPolicy = 'skip'
+    duplicate_policy: DuplicateStrmPolicy = 'skip',
+    opts?: ApiRequestOptions
   ) =>
-    req<TaskRunStartResponse>(`/api/tasks/${id}/run/start`, {
+    req<TaskRunStartResponse>(`/api/tasks/${encodeURIComponent(id)}/run/start`, {
       method: 'POST',
       body: JSON.stringify({ mode, refresh_tree_first, dry_run, duplicate_policy }),
+      ...pickRequestOptions(opts),
     }),
   getTaskRunStatus: (jobId: string, opts?: ApiRequestOptions) =>
-    req<TaskRunJobOutcome>(`/api/tasks/runs/${encodeURIComponent(jobId)}`, {
-      signal: opts?.signal,
-    }),
+    req<TaskRunJobOutcome>(
+      `/api/tasks/runs/${encodeURIComponent(jobId)}`,
+      pickRequestOptions(opts)
+    ),
 
   listApprovals: (opts?: ApiRequestOptions) =>
-    req<PendingApprovalBatch[]>('/api/approvals', { signal: opts?.signal }),
+    req<PendingApprovalBatch[]>('/api/approvals', pickRequestOptions(opts)),
   approveBatch: (
     id: string,
     selectedKeys?: string[],
-    mergeTargetOverrides?: Record<string, string>
+    mergeTargetOverrides?: Record<string, string>,
+    opts?: ApiRequestOptions
   ) =>
-    req<SyncExecutionStats>(`/api/approvals/${id}/approve`, {
+    req<SyncExecutionStats>(`/api/approvals/${encodeURIComponent(id)}/approve`, {
       method: 'POST',
       ...(selectedKeys !== undefined || mergeTargetOverrides !== undefined
         ? {
@@ -62,13 +80,15 @@ export const tasksApi = {
             }),
           }
         : {}),
+      ...pickRequestOptions(opts),
     }),
   startApproveBatch: (
     id: string,
     selectedKeys?: string[],
-    mergeTargetOverrides?: Record<string, string>
+    mergeTargetOverrides?: Record<string, string>,
+    opts?: ApiRequestOptions
   ) =>
-    req<TaskRunStartResponse>(`/api/approvals/${id}/approve/start`, {
+    req<TaskRunStartResponse>(`/api/approvals/${encodeURIComponent(id)}/approve/start`, {
       method: 'POST',
       ...(selectedKeys !== undefined || mergeTargetOverrides !== undefined
         ? {
@@ -80,7 +100,11 @@ export const tasksApi = {
             }),
           }
         : {}),
+      ...pickRequestOptions(opts),
     }),
-  rejectBatch: (id: string, opts?: { mute?: boolean }) =>
-    req(`/api/approvals/${id}${opts?.mute ? '?mute=true' : ''}`, { method: 'DELETE' }),
+  rejectBatch: (id: string, opts?: ApiRequestOptions & { mute?: boolean }) =>
+    req(`/api/approvals/${encodeURIComponent(id)}${opts?.mute ? '?mute=true' : ''}`, {
+      method: 'DELETE',
+      ...pickRequestOptions(opts),
+    }),
 };

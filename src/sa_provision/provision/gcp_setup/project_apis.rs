@@ -1,7 +1,8 @@
 use super::ProvisionJobCtx;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionRunReq, SaProvisionStepLog};
+use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use uuid::Uuid;
 
 impl SaProvisionService {
@@ -48,7 +49,8 @@ impl SaProvisionService {
         self.gdrive
             .admin()
             .create_gcp_project(gcp_acc, &pid, &raw_name)
-            .await?;
+            .await
+            .map_err(|e| anyhow!("{}", sanitize_error_for_log(&format!("{:#}", e))))?;
         report.steps.push(SaProvisionStepLog {
             stage: "gcp_project".into(),
             ok: true,
@@ -79,12 +81,23 @@ impl SaProvisionService {
                 0,
                 Some(sa_count),
             );
-            let enabled = self
+            let enabled = match self
                 .gdrive
                 .admin()
                 .is_gcp_service_enabled(gcp_acc, project_id, svc)
                 .await
-                .unwrap_or(false);
+            {
+                Ok(v) => v,
+                Err(err) => {
+                    tracing::debug!(
+                        project_id = %project_id,
+                        service = %svc,
+                        error = %sanitize_error_for_log(&err.to_string()),
+                        "Checking GCP service state failed; will attempt to enable"
+                    );
+                    false
+                }
+            };
             if enabled {
                 continue;
             }
@@ -100,11 +113,12 @@ impl SaProvisionService {
                     message: format!("已在项目 {} 启用 {}", project_id, label),
                 }),
                 Err(e) => {
-                    report.errors.push(format!("启用 {} 失败: {}", label, e));
+                    let emsg = sanitize_error_for_log(&e.to_string());
+                    report.errors.push(format!("启用 {} 失败: {}", label, emsg));
                     report.steps.push(SaProvisionStepLog {
                         stage: "gcp_api".into(),
                         ok: false,
-                        message: format!("启用 {} 失败: {}", label, e),
+                        message: format!("启用 {} 失败: {}", label, emsg),
                     });
                 }
             }

@@ -14,6 +14,9 @@ pub(super) async fn load_upload_bytes(
     if let Some(bytes) = item.preloaded_bytes.take() {
         return UploadBytesOutcome::Bytes(bytes);
     }
+    if ctrl.is_cancelled() {
+        return UploadBytesOutcome::Cancelled;
+    }
     let src_path = item.src.clone();
     match tokio::task::spawn_blocking(move || {
         std::fs::read(crate::path_utils::to_windows_io_path(&src_path))

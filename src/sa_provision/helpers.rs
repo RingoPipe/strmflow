@@ -14,15 +14,94 @@ pub(crate) fn select_drives_by_ids(
     drive_ids: &[String],
     all_drives: &[DriveRecord],
 ) -> Vec<DriveRecord> {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(drive_ids.len());
     drive_ids
         .iter()
         .filter_map(|did| {
-            all_drives
-                .iter()
-                .find(|d| d.drive_id == did.trim())
-                .cloned()
+            let trimmed = did.trim();
+            if trimmed.is_empty() || !seen.insert(trimmed) {
+                return None;
+            }
+            all_drives.iter().find(|d| d.drive_id == trimmed).cloned()
         })
         .collect()
+}
+
+/// Returns true if `email` is a non-empty, syntactically plausible group address and NOT a
+/// consumer `@gmail.com` / `@googlemail.com` personal inbox.
+pub(crate) fn is_valid_group_email_for_revoke(email: &str) -> bool {
+    let trimmed = email.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    let domain = domain.to_ascii_lowercase();
+    !local.is_empty()
+        && !domain.is_empty()
+        && domain.contains('.')
+        && !domain.contains('@')
+        && domain != "gmail.com"
+        && domain != "googlemail.com"
+}
+
+/// Redacts private keys, bearer tokens, and OAuth/IAM secret fields from error strings before
+/// they are recorded into reports or emitted to logs.
+pub(crate) fn sanitize_error_for_log(raw: &str) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+
+    static PEM_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static BEARER_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static ESCAPED_JSON_SECRET_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static JSON_SECRET_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static KV_SECRET_RE: OnceLock<Option<Regex>> = OnceLock::new();
+
+    let mut out = raw.to_string();
+
+    if let Some(re) = PEM_RE.get_or_init(|| {
+        Regex::new(r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)").ok()
+    }) {
+        out = re
+            .replace_all(&out, "[REDACTED_PRIVATE_KEY]")
+            .into_owned();
+    }
+
+    if let Some(re) =
+        BEARER_RE.get_or_init(|| Regex::new(r#"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}"#).ok())
+    {
+        out = re.replace_all(&out, "$1 [REDACTED]").into_owned();
+    }
+
+    if let Some(re) = ESCAPED_JSON_SECRET_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(\\"(?:private_key|privateKeyData|access_token|refresh_token|client_secret|id_token)\\"\s*:\s*\\")(?:[^"\\]|\\[^"])*(\\")"#,
+        )
+        .ok()
+    }) {
+        out = re.replace_all(&out, "${1}[REDACTED]${2}").into_owned();
+    }
+
+    if let Some(re) = JSON_SECRET_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)("(?:private_key|privateKeyData|access_token|refresh_token|client_secret|id_token)"\s*:\s*")(?:[^"\\]|\\.)*(")"#,
+        )
+        .ok()
+    }) {
+        out = re.replace_all(&out, "${1}[REDACTED]${2}").into_owned();
+    }
+
+    if let Some(re) = KV_SECRET_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)((?:\b(?:access_token|refresh_token|client_secret|id_token|private_key|api_key)|[?&]key)=)[^&\s"',;}]+"#,
+        )
+        .ok()
+    }) {
+        out = re.replace_all(&out, "${1}[REDACTED]").into_owned();
+    }
+
+    out
 }
 
 pub(crate) fn build_revoke_item(
@@ -41,6 +120,43 @@ pub(crate) fn build_revoke_item(
         revoked,
         error,
     }
+}
+
+/// Filters Drive permissions for revocation with strict type boundaries:
+/// - `user` permissions match ONLY verified Service Account emails (`sa_emails_lower`)
+/// - `group` permissions match ONLY the explicit valid group email (`group_email_lower`)
+/// - all other permission types (`domain`, `anyone`, etc.) are never matched
+pub(crate) fn filter_safe_drive_revoke_permissions(
+    perms: &[DrivePermissionBrief],
+    sa_emails_lower: &HashSet<String>,
+    group_email_lower: Option<&str>,
+) -> Vec<DrivePermissionBrief> {
+    let valid_group = group_email_lower
+        .map(str::trim)
+        .filter(|g| is_valid_group_email_for_revoke(g))
+        .map(str::to_lowercase);
+
+    let mut combined = sa_emails_lower.clone();
+    if let Some(ref g) = valid_group {
+        combined.insert(g.clone());
+    }
+    if combined.is_empty() {
+        return Vec::new();
+    }
+
+    crate::gdrive::match_permissions_for_revoke(perms, &combined)
+        .into_iter()
+        .filter(|p| {
+            let em = p.email_address.trim().to_lowercase();
+            if p.perm_type.eq_ignore_ascii_case("group") {
+                valid_group.as_deref().is_some_and(|g| g == em)
+            } else if p.perm_type.eq_ignore_ascii_case("user") {
+                sa_emails_lower.contains(&em)
+            } else {
+                false
+            }
+        })
+        .collect()
 }
 
 impl SaProvisionService {
@@ -64,6 +180,30 @@ impl SaProvisionService {
         Ok(admin_acc)
     }
 
+    pub(crate) async fn resolve_oauth_admin_account(
+        &self,
+        account_id: &str,
+        allow_read_only: bool,
+        missing_err: &str,
+        sa_err: &str,
+    ) -> Result<GoogleAccount> {
+        let acc = self
+            .db
+            .get_account(account_id.trim())
+            .await?
+            .ok_or_else(|| anyhow!("{}", missing_err))?;
+        if acc.is_service_account() {
+            bail!("{}", sa_err);
+        }
+        if !allow_read_only && acc.read_only_lock {
+            bail!(
+                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
+                acc.name
+            );
+        }
+        Ok(acc)
+    }
+
     pub(crate) async fn resolve_pool_and_sa_targets(
         &self,
         pool_id: &str,
@@ -78,22 +218,34 @@ impl SaProvisionService {
                 } else {
                     None
                 };
-                let mut acc_ids: Vec<String> = initial_acc_ids;
+                let mut acc_ids: Vec<String> = Vec::new();
+                let mut seen_ids: HashSet<String> = HashSet::new();
+                for aid in &initial_acc_ids {
+                    let trimmed = aid.trim();
+                    if !trimmed.is_empty() && seen_ids.insert(trimmed.to_string()) {
+                        acc_ids.push(trimmed.to_string());
+                    }
+                }
                 if let Some(ref pool) = pool_opt {
                     for aid in &pool.account_ids {
-                        if !acc_ids.contains(aid) {
-                            acc_ids.push(aid.clone());
+                        let trimmed = aid.trim();
+                        if !trimmed.is_empty() && seen_ids.insert(trimmed.to_string()) {
+                            acc_ids.push(trimmed.to_string());
                         }
                     }
                 }
                 let mut target_sa_accounts: Vec<GoogleAccount> = Vec::new();
                 let mut target_sa_emails_lower: HashSet<String> = HashSet::new();
+                let mut seen_account_ids: HashSet<String> = HashSet::new();
                 for aid in &acc_ids {
-                    let Some(acc) = db.get_account(aid.trim())? else {
+                    let Some(acc) = db.get_account(aid)? else {
                         continue;
                     };
                     // Safety guard: strictly match Service Accounts from pools/ids, never personal Gmail owners
-                    if acc.is_service_account() && !acc.email.trim().is_empty() {
+                    if acc.is_service_account()
+                        && !acc.email.trim().is_empty()
+                        && seen_account_ids.insert(acc.id.clone())
+                    {
                         target_sa_emails_lower.insert(acc.email.trim().to_lowercase());
                         target_sa_accounts.push(acc);
                     }
@@ -107,16 +259,18 @@ impl SaProvisionService {
         &self,
         admin_acc: &GoogleAccount,
         drv: &DriveRecord,
-        target_emails: &HashSet<String>,
+        sa_emails_lower: &HashSet<String>,
+        group_email_lower: Option<&str>,
     ) -> Result<Vec<DrivePermissionBrief>> {
         let perms = self
             .gdrive
             .admin()
             .list_drive_permissions(admin_acc, &drv.drive_id)
             .await?;
-        Ok(crate::gdrive::match_permissions_for_revoke(
+        Ok(filter_safe_drive_revoke_permissions(
             &perms,
-            target_emails,
+            sa_emails_lower,
+            group_email_lower,
         ))
     }
 }
@@ -164,7 +318,8 @@ pub(crate) async fn gentle_throttle_sleep(
     } else {
         0
     };
-    gentle_throttle_sleep_duration(Duration::from_millis(base_ms + jitter), ctrl).await
+    gentle_throttle_sleep_duration(Duration::from_millis(base_ms.saturating_add(jitter)), ctrl)
+        .await
 }
 
 /// Determines whether a `create_service_account_key` error is transient (such as Google IAM

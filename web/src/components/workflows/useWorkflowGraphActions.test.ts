@@ -428,4 +428,32 @@ describe('useWorkflowGraphActions', () => {
     expect(h.setSelectedNodeId).toHaveBeenCalledWith(null);
     expect(h.setSelectedEdgeId).toHaveBeenCalledWith(null);
   });
+
+  it('treats deleting missing node/edge IDs and auto-layout on empty graph as no-ops', () => {
+    const emptyDraft = makeWorkflow({ nodes: [], edges: [] });
+    const h = createHarness(emptyDraft);
+
+    const { result } = renderHook(() =>
+      useWorkflowGraphActions({
+        draft: emptyDraft,
+        drives: [],
+        tasks: [],
+        selectedNodeId: null,
+        selectedEdgeId: null,
+        setSelectedNodeId: h.setSelectedNodeId,
+        setSelectedEdgeId: h.setSelectedEdgeId,
+        setRightMode: h.setRightMode,
+        commitHistory: h.commitHistory,
+      })
+    );
+
+    const beforeRef = h.getDraft();
+    act(() => {
+      result.current.deleteNodeById('missing-node');
+      result.current.deleteEdgeById('missing-edge');
+      result.current.handleAutoLayout();
+    });
+
+    expect(h.getDraft()).toBe(beforeRef);
+  });
 });

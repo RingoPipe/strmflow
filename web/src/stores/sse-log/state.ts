@@ -5,25 +5,28 @@ import {
   seedInitialLogs,
   toDisplayLogEvent,
 } from './logBuffer';
-import type { DisplayLogEvent, SseConnectionStatus } from './types';
+import { MAX_LOG_ENTRIES, type DisplayLogEvent, type SseConnectionStatus } from './types';
+
+const MAX_PENDING_LOGS = MAX_LOG_ENTRIES * 2;
 
 let logsSnapshot: DisplayLogEvent[] = [];
 let arrivalCountSnapshot = 0;
 let statusSnapshot: SseConnectionStatus = 'disconnected';
 let pendingLogs: DisplayLogEvent[] = [];
+let droppedPendingCount = 0;
 let pendingRafId: number | null = null;
 
 const logListeners = new Set<() => void>();
 const statusListeners = new Set<() => void>();
 
 function notifyLogListeners() {
-  for (const listener of logListeners) {
+  for (const listener of Array.from(logListeners)) {
     listener();
   }
 }
 
 function notifyStatusListeners() {
-  for (const listener of statusListeners) {
+  for (const listener of Array.from(statusListeners)) {
     listener();
   }
 }
@@ -42,24 +45,34 @@ export function cancelPendingFlush() {
     pendingRafId = null;
   }
   pendingLogs = [];
+  droppedPendingCount = 0;
 }
 
 function flushPendingLogs() {
   pendingRafId = null;
-  if (pendingLogs.length === 0) return;
+  if (pendingLogs.length === 0 && droppedPendingCount === 0) return;
   const batch = pendingLogs;
+  const dropped = droppedPendingCount;
   pendingLogs = [];
+  droppedPendingCount = 0;
 
   const merged = mergePendingLogs(logsSnapshot, batch);
-  if (!merged) return;
+  if (!merged && dropped === 0) return;
 
-  arrivalCountSnapshot += merged.addedCount;
-  logsSnapshot = merged.nextLogs;
+  arrivalCountSnapshot += dropped + (merged?.addedCount ?? 0);
+  if (merged) {
+    logsSnapshot = merged.nextLogs;
+  }
   notifyLogListeners();
 }
 
 export function appendLog(entry: RealtimeLogEvent) {
   pendingLogs.push(toDisplayLogEvent(entry));
+  if (pendingLogs.length > MAX_PENDING_LOGS) {
+    const overflow = pendingLogs.length - MAX_LOG_ENTRIES;
+    pendingLogs = pendingLogs.slice(overflow);
+    droppedPendingCount += overflow;
+  }
   if (typeof requestAnimationFrame !== 'function') {
     flushPendingLogs();
     return;

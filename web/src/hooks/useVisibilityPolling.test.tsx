@@ -233,4 +233,45 @@ describe('useVisibilityPolling', () => {
     });
     expect(onPoll).toHaveBeenCalledTimes(2);
   });
+
+  it('does not schedule spin-loop timers when intervalMs is non-finite or throws', async () => {
+    const onPoll = vi.fn();
+
+    const nanHarness = render(
+      <PollingHarness enabled={true} intervalMs={Number.NaN} immediate={false} onPoll={onPoll} />
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    nanHarness.unmount();
+
+    const infinityHarness = render(
+      <PollingHarness
+        enabled={true}
+        intervalMs={Number.POSITIVE_INFINITY}
+        immediate={false}
+        onPoll={onPoll}
+      />
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    infinityHarness.unmount();
+
+    const throwingInterval = vi.fn(() => {
+      throw new Error('interval calculation failed');
+    });
+    const throwingHarness = render(
+      <PollingHarness
+        enabled={true}
+        intervalMs={throwingInterval}
+        immediate={false}
+        onPoll={onPoll}
+      />
+    );
+    expect(throwingInterval).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(onPoll).not.toHaveBeenCalled();
+    throwingHarness.unmount();
+  });
 });

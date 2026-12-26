@@ -73,6 +73,15 @@ fn strip_trailing_square_brackets(mut s: &str) -> &str {
                 }
             }
         }
+        if let Some(without_close) = trimmed.strip_suffix('】') {
+            if let Some(open_pos) = without_close.rfind('【') {
+                let before = without_close[..open_pos].trim_end();
+                if !before.is_empty() {
+                    s = before;
+                    continue;
+                }
+            }
+        }
         return trimmed;
     }
 }

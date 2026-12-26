@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { CornerLeftUp, RefreshCw } from 'lucide-react';
 import { BreadcrumbNav } from '../../ui/BreadcrumbNav';
 import { FieldInput } from '../../ui/FormControls';
@@ -21,6 +22,7 @@ export function ToolbarBreadcrumbBar() {
   const { dropHighlight, setDropHighlight, handleDragOverTarget, handleDropOnTarget } =
     useFilePaneDnd();
   const dropTargetKey = dropHighlight?.targetKey ?? null;
+  const pathJumpBtnRef = useRef<HTMLButtonElement | null>(null);
 
   return (
     <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-border-subtle bg-surface-card">
@@ -53,6 +55,15 @@ export function ToolbarBreadcrumbBar() {
               onChange={(e) => setPathDraft(e.target.value)}
               aria-label="输入目录路径"
               autoFocus
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setPathDraft(listing?.current_path || '');
+                  setEditingPath(false);
+                  pathJumpBtnRef.current?.focus();
+                }
+              }}
               onBlur={() => setEditingPath(false)}
               className={`${inputCompactCls} flex-1 font-mono focus-visible:border-ink-success`}
             />
@@ -96,7 +107,14 @@ export function ToolbarBreadcrumbBar() {
       <div className="flex items-center gap-1 shrink-0">
         {!isGdrive && (
           <button
+            ref={pathJumpBtnRef}
             type="button"
+            aria-expanded={editingPath}
+            onMouseDown={(e) => {
+              if (editingPath) {
+                e.preventDefault();
+              }
+            }}
             onClick={() => {
               setPathDraft(listing?.current_path || '');
               setEditingPath((v) => !v);

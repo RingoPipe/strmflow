@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../../types/filemanager';
 import type { FmDragPayload, PaneLocation } from '../../fileManagerTypes';
 import { canTransferToPeerLocation, getSuggestedLocalOutputDir } from '../filePaneEntries';
@@ -79,6 +79,27 @@ export function useFilePaneInteractions({
     onMediaChanged,
   });
 
+  const prevAnyModalOpenRef = useRef(anyModalOpen);
+  useEffect(() => {
+    const wasOpen = prevAnyModalOpenRef.current;
+    prevAnyModalOpenRef.current = anyModalOpen;
+    if (wasOpen && !anyModalOpen) {
+      const fallbackTrigger = selection.lastCtxMenuTriggerRef.current;
+      selection.lastCtxMenuTriggerRef.current = null;
+      if (!fallbackTrigger || !fallbackTrigger.isConnected) return;
+      const restoreIfLost = () => {
+        if (!fallbackTrigger.isConnected) return;
+        const active = document.activeElement;
+        if (!active || active === document.body || !active.isConnected) {
+          fallbackTrigger.focus();
+        }
+      };
+      restoreIfLost();
+      const timer = window.setTimeout(restoreIfLost, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [anyModalOpen, selection.lastCtxMenuTriggerRef]);
+
   useFilePaneKeyboard({
     isActivePane,
     anyModalOpen,
@@ -92,6 +113,7 @@ export function useFilePaneInteractions({
     setSelectedIds: selection.setSelectedIds,
     setRenameTarget: modalState.setRenameTarget,
     setRenameDraft: modalState.setRenameDraft,
+    setRenameError: modalState.setRenameError,
     closeContextMenu: selection.closeContextMenu,
     handleDelete,
   });

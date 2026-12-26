@@ -10,6 +10,7 @@ import {
   formatProbeRolesToast,
   formatTestPoolToast,
   getPoolAuthModalInitialState,
+  normalizeCooldownBaseSecs,
   readCollapsedPoolsStorage,
   writeCollapsedPoolsStorage,
 } from './accountPoolHelpers';
@@ -163,5 +164,56 @@ describe('accountPoolHelpers', () => {
       throw new Error('QuotaExceededError');
     });
     expect(() => writeCollapsedPoolsStorage({ 'pool-4': true })).not.toThrow();
+
+    localStorage.setItem(
+      COLLAPSED_POOLS_STORAGE_KEY,
+      '{"__proto__":true,"constructor":true,"prototype":true,"pool-safe":true}'
+    );
+    const sanitized = readCollapsedPoolsStorage();
+    expect(sanitized).toEqual({ 'pool-safe': true });
+    expect(Object.prototype.hasOwnProperty.call(sanitized, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(sanitized, 'constructor')).toBe(false);
+  });
+
+  it('normalizes cooldown_base_secs and sanitizes boundary counts in toast formatters', () => {
+    expect(normalizeCooldownBaseSecs(Number.NaN)).toBe(15);
+    expect(normalizeCooldownBaseSecs(Number.POSITIVE_INFINITY)).toBe(15);
+    expect(normalizeCooldownBaseSecs(Number.NEGATIVE_INFINITY)).toBe(15);
+    expect(normalizeCooldownBaseSecs(-10)).toBe(5);
+    expect(normalizeCooldownBaseSecs(0)).toBe(5);
+    expect(normalizeCooldownBaseSecs(4.2)).toBe(5);
+    expect(normalizeCooldownBaseSecs(15.6)).toBe(16);
+    expect(normalizeCooldownBaseSecs(9999)).toBe(600);
+
+    expect(formatDeletePoolToast('Pool A', true, Number.NaN)).toBe(
+      '已删除号池「Pool A」，已同步删除 0 个本地 SA 记录'
+    );
+    expect(formatDeletePoolToast('Pool A', true, -3)).toBe(
+      '已删除号池「Pool A」，已同步删除 0 个本地 SA 记录'
+    );
+
+    expect(formatTestPoolToast({ ok_count: 5, total: 3 })).toEqual({
+      type: 'success',
+      text: '测活完成：3 / 3 个账号令牌签发正常',
+    });
+    expect(formatTestPoolToast({ ok_count: -2, total: Number.NaN })).toEqual({
+      type: 'success',
+      text: '测活完成：0 / 0 个账号令牌签发正常',
+    });
+
+    expect(
+      formatProbeRolesToast({
+        drives_probed: Number.NaN,
+        summary_by_drive: [
+          {
+            drive_name: 'Movies',
+            manager: -1,
+            content_manager: Number.NaN,
+            viewer: 2.9,
+            no_access: -4,
+          },
+        ],
+      })
+    ).toBe('权限检测完成（0 盘）：Movies：管理员 0 · 内容管理员 0 · 查看者 2');
   });
 });

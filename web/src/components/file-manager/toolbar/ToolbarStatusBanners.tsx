@@ -3,7 +3,8 @@ import { formatGlobalSearchSummary } from './toolbarHelpers';
 
 export function ToolbarStatusBanners() {
   const { error } = useFilePaneNavigation();
-  const { globalResults, setGlobalResults, setSearchInput, setSearchMode } = useFilePaneSearch();
+  const { globalResults, setGlobalResults, cancelGlobalSearch, setSearchInput, setSearchMode } =
+    useFilePaneSearch();
 
   return (
     <>
@@ -23,7 +24,11 @@ export function ToolbarStatusBanners() {
           <button
             type="button"
             onClick={() => {
-              setGlobalResults(null);
+              if (cancelGlobalSearch) {
+                cancelGlobalSearch();
+              } else {
+                setGlobalResults(null);
+              }
               setSearchInput('');
               setSearchMode('local');
             }}

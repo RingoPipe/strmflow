@@ -76,7 +76,7 @@ export function recommendPoolSizing(nodes: number): {
   preset: PoolScalePreset;
   adaptiveCap: number;
 } {
-  if (nodes <= 0) {
+  if (!Number.isFinite(nodes) || nodes <= 0) {
     return { preset: POOL_SCALE_PRESETS[2], adaptiveCap: 16 };
   }
   if (nodes < 20_000) {

@@ -206,13 +206,12 @@ impl OpenListSourceConfig {
 
     pub fn redact_secrets_in(&self, raw: &str) -> String {
         let mut out = raw.to_string();
-        let tok = self.token.trim();
-        if !tok.is_empty() {
-            out = out.replace(tok, OPENLIST_MASKED_SECRET);
-        }
-        let pwd = self.password.trim();
-        if !pwd.is_empty() {
-            out = out.replace(pwd, OPENLIST_MASKED_SECRET);
+        let mut secrets = [self.token.trim(), self.password.trim()];
+        secrets.sort_by_key(|a| std::cmp::Reverse(a.len()));
+        for secret in secrets {
+            if !secret.is_empty() {
+                out = out.replace(secret, OPENLIST_MASKED_SECRET);
+            }
         }
         out
     }
@@ -264,7 +263,7 @@ pub fn normalize_openlist_remote_path(raw: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DriveRecord {
     pub drive_id: String,
     pub account_id: String,
@@ -295,6 +294,45 @@ pub struct DriveRecord {
     pub provider_type: CloudProviderType,
     #[serde(default = "default_provider_config_json")]
     pub provider_config_json: String,
+}
+
+impl fmt::Debug for DriveRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_provider_config = if self.is_openlist() {
+            let trimmed = self.provider_config_json.trim();
+            if trimmed.is_empty() || trimmed == "{}" {
+                trimmed.to_string()
+            } else if let Ok(cfg) = self.parse_openlist_config() {
+                serde_json::to_string(&cfg.masked()).unwrap_or_else(|_| "[REDACTED]".to_string())
+            } else {
+                "[REDACTED]".to_string()
+            }
+        } else {
+            self.provider_config_json.clone()
+        };
+        f.debug_struct("DriveRecord")
+            .field("drive_id", &self.drive_id)
+            .field("account_id", &self.account_id)
+            .field("watch_account_id", &self.watch_account_id)
+            .field("pool_id", &self.pool_id)
+            .field("pull_concurrency_mode", &self.pull_concurrency_mode)
+            .field("pull_concurrency", &self.pull_concurrency)
+            .field("pull_stream_cap", &self.pull_stream_cap)
+            .field("pull_calibrated_at", &self.pull_calibrated_at)
+            .field("drive_name", &self.drive_name)
+            .field("remark", &self.remark)
+            .field("is_team_drive", &self.is_team_drive)
+            .field("start_page_token", &self.start_page_token)
+            .field("watch_channel_id", &self.watch_channel_id)
+            .field("watch_resource_id", &self.watch_resource_id)
+            .field("watch_expiration", &self.watch_expiration)
+            .field("total_nodes", &self.total_nodes)
+            .field("last_full_sync_at", &self.last_full_sync_at)
+            .field("last_inc_sync_at", &self.last_inc_sync_at)
+            .field("provider_type", &self.provider_type)
+            .field("provider_config_json", &redacted_provider_config)
+            .finish()
+    }
 }
 
 impl DriveRecord {

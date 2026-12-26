@@ -160,8 +160,9 @@ export function subscribeSystemDarkPreference(
     return undefined;
   }
 
-  const handleChange = (event: MediaQueryListEvent) => {
-    onChange(Boolean(event.matches));
+  const activeMediaQuery = mediaQuery;
+  const handleChange = (event?: MediaQueryListEvent) => {
+    onChange(Boolean(event?.matches ?? activeMediaQuery.matches));
   };
 
   if (typeof mediaQuery.addEventListener === 'function') {

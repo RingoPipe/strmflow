@@ -1,4 +1,5 @@
 use crate::models::OrgGroupBrief;
+use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, Result};
 
@@ -23,7 +24,11 @@ impl SaProvisionService {
             .await?
             .ok_or_else(|| anyhow!("请选择域名群组管理员账号"))?;
         let domain = extract_custom_org_domain(&acc.email);
-        self.gdrive.admin().org_list_groups(&acc, &domain).await
+        self.gdrive
+            .admin()
+            .org_list_groups(&acc, &domain)
+            .await
+            .map_err(|e| anyhow!("{}", sanitize_error_for_log(&format!("{:#}", e))))
     }
 }
 

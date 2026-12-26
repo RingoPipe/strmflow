@@ -88,8 +88,18 @@ export function useVisibilityPolling({
     if (!mountedRef.current || !enabledRef.current || !isDocumentVisible()) {
       return;
     }
-    const rawInterval =
-      typeof intervalMsRef.current === 'function' ? intervalMsRef.current() : intervalMsRef.current;
+    let rawInterval: number;
+    try {
+      rawInterval =
+        typeof intervalMsRef.current === 'function'
+          ? intervalMsRef.current()
+          : intervalMsRef.current;
+    } catch {
+      return;
+    }
+    if (!Number.isFinite(rawInterval)) {
+      return;
+    }
     const delay = Math.max(0, rawInterval);
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
@@ -127,10 +137,14 @@ export function useVisibilityPolling({
       }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
     return () => {
       mountedRef.current = false;
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       clearTimer();
       abort();
     };

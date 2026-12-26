@@ -9,6 +9,8 @@ export function TableDropBanner() {
 
   return (
     <div
+      role="status"
+      aria-live="polite"
       className={`pointer-events-none absolute top-0 inset-x-0 z-20 px-3.5 py-1.5 text-xs font-medium shadow-sm flex items-center justify-between gap-2 ${
         dropHighlight.forbidden
           ? 'bg-surface-warning-solid text-white'

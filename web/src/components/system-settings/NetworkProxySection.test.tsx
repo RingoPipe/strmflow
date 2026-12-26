@@ -110,6 +110,25 @@ describe('NetworkProxySection', () => {
     expect(screen.getByText(/代理地址格式无效/)).toBeInTheDocument();
     expect(screen.getByText(/检测到宽泛白名单条目（0\.0\.0\.0\/0、\*）/)).toBeInTheDocument();
 
+    const proxyInput = screen.getByLabelText('代理服务器');
+    expect(proxyInput).toHaveAttribute('aria-invalid', 'true');
+    const errorId = proxyInput.getAttribute('aria-errormessage');
+    expect(errorId).toBeTruthy();
+    const proxyErrorEl = document.getElementById(errorId!);
+    expect(proxyErrorEl).toHaveTextContent(/代理地址格式无效/);
+    expect(proxyErrorEl?.querySelector('[role="status"], [role="alert"]')).toBeNull();
+
+    const allowlistArea = screen.getByLabelText('出站内网白名单');
+    const describedByIds = (allowlistArea.getAttribute('aria-describedby') || '')
+      .split(/\s+/)
+      .filter(Boolean);
+    expect(describedByIds.length).toBeGreaterThan(0);
+    const allowlistWarnEl = describedByIds
+      .map((id) => document.getElementById(id))
+      .find((el) => el?.getAttribute('role') === 'status');
+    expect(allowlistWarnEl).toBeTruthy();
+    expect(allowlistWarnEl?.querySelector('[role="status"], [role="alert"]')).toBeNull();
+
     const axeResults = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });

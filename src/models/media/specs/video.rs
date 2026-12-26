@@ -50,24 +50,30 @@ pub(super) fn extract_video_codec(scan: &str) -> Option<(String, usize)> {
 pub(super) fn extract_hdr_range(scan: &str) -> (String, Option<usize>) {
     static RE_HDR: OnceLock<Regex> = OnceLock::new();
     let re_hdr = RE_HDR.get_or_init(|| {
-        Regex::new(r"(?i)\b(dolby[\s._-]*vision|dovi|dv|hdr10\+|hdr10plus|hdr10|hlg|hdr)\b")
-            .unwrap()
+        Regex::new(r"(?i)(dolby[\s._-]*vision|dovi|dv|hdr10\+|hdr10plus|hdr10|hlg|hdr)").unwrap()
     });
 
     let mut best_hdr: Option<(u8, &'static str)> = None;
     let mut max_end: Option<usize> = None;
-    let mut record = |end: usize| {
-        max_end = Some(max_end.map_or(end, |prev| prev.max(end)));
-    };
+    let mut offset = 0usize;
 
-    let scan_low = scan.to_ascii_lowercase();
-    if let Some(pos) = scan_low.find("hdr10+") {
-        record(pos + "hdr10+".len());
-        best_hdr = Some((4, "HDR10+"));
-    }
-    for caps in re_hdr.captures_iter(scan) {
-        if let Some(m_match) = caps.get(1) {
-            record(m_match.end());
+    while offset < scan.len() {
+        let Some(m_match) = re_hdr.find_at(scan, offset) else {
+            break;
+        };
+        let start = m_match.start();
+        let end = m_match.end();
+        let left_ok = scan[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        let right_ok = scan[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+
+        if left_ok && right_ok {
+            max_end = Some(max_end.map_or(end, |prev| prev.max(end)));
             let m = m_match.as_str().to_ascii_lowercase();
             let candidate = if m.contains("vision") || m == "dovi" || m == "dv" {
                 (5, "DoVi")
@@ -83,6 +89,9 @@ pub(super) fn extract_hdr_range(scan: &str) -> (String, Option<usize>) {
             if best_hdr.is_none_or(|(p, _)| candidate.0 > p) {
                 best_hdr = Some(candidate);
             }
+            offset = end;
+        } else {
+            offset = start + scan[start..].chars().next().map_or(1, char::len_utf8);
         }
     }
 

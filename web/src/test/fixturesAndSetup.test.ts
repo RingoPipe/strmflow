@@ -1,6 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
-import { installFetchRouter, jsonResponse } from './fixtures';
-import { MemoryStorage, MockEventSource } from './setup';
+import {
+  installFetchRouter,
+  jsonResponse,
+  makeAccount,
+  makeApproval,
+  makeConfig,
+  makeDrive,
+  makeFmEntry,
+  makeMedium,
+  makeOverview,
+  makePool,
+  makeTask,
+  makeWorkflow,
+} from './fixtures';
+import { matchMediaMock, MemoryStorage, MockEventSource } from './setup';
 
 describe('jsonResponse helper', () => {
   it('serializes JSON payloads with application/json header by default', async () => {
@@ -78,6 +91,124 @@ describe('installFetchRouter helper', () => {
     await expect(fetch('/api/missing', { method: 'DELETE' })).rejects.toThrow(
       'No mock route for DELETE /api/missing'
     );
+  });
+
+  it('parses Request object bodies, avoids Object.prototype collisions, and prefers exact method+query matches', async () => {
+    const calls = installFetchRouter({
+      'POST /api/items?mode=fast': (req) => ({ matched: 'exact', body: req.body }),
+      'POST /api/items': (req) => ({ matched: 'path', body: req.body }),
+      '/api/items': () => ({ matched: 'any-method' }),
+    });
+
+    const jsonReq = new Request('http://localhost/api/items?mode=fast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 7 }),
+    });
+    const exactResp = await fetch(jsonReq);
+    expect(await exactResp.json()).toEqual({ matched: 'path', body: { id: 7 } });
+    expect(calls[0].body).toEqual({ id: 7 });
+
+    const relativeExactResp = await fetch('/api/items?mode=fast', {
+      method: 'POST',
+      body: JSON.stringify({ id: 8 }),
+    });
+    expect(await relativeExactResp.json()).toEqual({ matched: 'exact', body: { id: 8 } });
+
+    const textReq = new Request('http://localhost/api/items', {
+      method: 'POST',
+      body: 'plain-payload',
+    });
+    const textResp = await fetch(textReq);
+    expect(await textResp.json()).toEqual({ matched: 'path', body: 'plain-payload' });
+
+    const getResp = await fetch('/api/items');
+    expect(await getResp.json()).toEqual({ matched: 'any-method' });
+
+    await expect(fetch('toString')).rejects.toThrow('No mock route for GET toString');
+    await expect(fetch('constructor')).rejects.toThrow('No mock route for GET constructor');
+  });
+});
+
+describe('fixture factories', () => {
+  it('produce isolated typed instances and apply overrides cleanly', () => {
+    const cfgA = makeConfig({ google: { ...makeConfig().google, qps_limit: 20 } });
+    const cfgB = makeConfig();
+    expect(cfgA.google.qps_limit).toBe(20);
+    expect(cfgB.google.qps_limit).toBe(5);
+
+    const poolA = makePool();
+    const poolB = makePool({ name: 'Pool B' });
+    poolA.account_ids.push('sa-3');
+    expect(poolB.account_ids).toEqual(['sa-1', 'sa-2']);
+    expect(poolB.name).toBe('Pool B');
+
+    const overview = makeOverview({ total_tasks: 5 });
+    expect(overview.total_tasks).toBe(5);
+    expect(makeOverview().total_tasks).toBe(1);
+
+    expect(makeAccount({ email: 'ops@example.com' }).email).toBe('ops@example.com');
+    expect(makeDrive({ drive_name: 'TV' }).drive_name).toBe('TV');
+    expect(makeTask({ name: 'Shows' }).name).toBe('Shows');
+    expect(makeApproval({ id: 'batch-9' }).id).toBe('batch-9');
+    expect(makeWorkflow({ enabled: false }).enabled).toBe(false);
+    expect(makeMedium({ read_only: true }).read_only).toBe(true);
+    expect(makeFmEntry({ is_dir: true }).is_dir).toBe(true);
+  });
+});
+
+describe('deterministic setup/teardown isolation', () => {
+  let leakedEventSource: MockEventSource | null = null;
+
+  it('mutates timers, storage, DOM, EventSource, and matchMedia without leaking to later tests', () => {
+    vi.useFakeTimers();
+    localStorage.setItem('leaked-key', '1');
+    sessionStorage.setItem('leaked-session', '1');
+    document.documentElement.classList.add('dark');
+    document.documentElement.setAttribute('data-theme', 'carbon-dark');
+    document.body.setAttribute('data-scroll-locked', '1');
+    const stray = document.createElement('div');
+    stray.id = 'stray-portal';
+    document.body.appendChild(stray);
+
+    leakedEventSource = new MockEventSource('/api/events');
+    expect(leakedEventSource.closed).toBe(false);
+
+    vi.restoreAllMocks();
+    Object.defineProperty(window, 'matchMedia', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it('observes clean timers, storage, DOM, closed EventSources, and working matchMedia', async () => {
+    expect(vi.isFakeTimers()).toBe(false);
+    expect(localStorage.getItem('leaked-key')).toBeNull();
+    expect(sessionStorage.getItem('leaked-session')).toBeNull();
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(document.documentElement.getAttribute('data-theme')).toBeNull();
+    expect(document.body.getAttribute('data-scroll-locked')).toBeNull();
+    expect(document.getElementById('stray-portal')).toBeNull();
+    expect(leakedEventSource?.closed).toBe(true);
+    expect(MockEventSource.instances).toHaveLength(0);
+
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    expect(mql.matches).toBe(false);
+    expect(mql.media).toBe('(prefers-color-scheme: dark)');
+    expect(mql.dispatchEvent(new Event('change'))).toBe(false);
+    expect(matchMediaMock).toHaveBeenCalledTimes(1);
+
+    await expect(fetch('/api/unexpected')).rejects.toThrow(
+      'Unexpected unmocked fetch call to /api/unexpected'
+    );
+  });
+
+  it('preserves shared mock singletons across vi.resetModules() dynamic imports', async () => {
+    vi.resetModules();
+    const reloadedSetup = await import('./setup');
+    expect(reloadedSetup.matchMediaMock).toBe(matchMediaMock);
+    expect(reloadedSetup.fetchMock).toBe(globalThis.fetch);
   });
 });
 

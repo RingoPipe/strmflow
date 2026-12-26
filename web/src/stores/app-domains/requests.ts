@@ -20,6 +20,11 @@ const reqSeq: Record<RequestKey, number> = {
   bootstrap: 0,
 };
 let lastErrorToastAt: Partial<Record<AppDomainKey, number>> = {};
+let requestSessionEpoch = 0;
+
+export function getRequestSessionEpoch(): number {
+  return requestSessionEpoch;
+}
 
 function linkExternalSignal(ctrl: AbortController, externalSignal?: AbortSignal): () => void {
   if (!externalSignal) return () => {};
@@ -131,6 +136,7 @@ export function abortAppDomainRequests(): void {
 }
 
 export function resetRequestTracking(): void {
+  requestSessionEpoch += 1;
   abortAppDomainRequests();
   for (const key of ALL_REQUEST_KEYS) {
     reqSeq[key] += 1;

@@ -1,5 +1,5 @@
 import type { EmbyServerConfig, EmbyTestResult, MediaServerType } from '../../types/config';
-import { type ApiRequestOptions, req } from '../client';
+import { type ApiRequestOptions, pickRequestOptions, req } from '../client';
 
 export type EmbyManualRefreshMode = 'scan_files' | 'refresh_metadata' | 'subtitles_only';
 export type CloudMetaSyncPolicy = 'none' | 'missing_only' | 'overwrite';
@@ -96,19 +96,19 @@ export const embyIntegrationsApi = {
     req<EmbyTestResult>('/api/emby/test', {
       method: 'POST',
       body: JSON.stringify(srv),
-      signal: opts?.signal,
+      ...pickRequestOptions(opts),
     }),
   auditEmbyServer: (serverId: string, payload: EmbyAuditRequest, opts?: ApiRequestOptions) =>
     req<EmbyAuditReport>(`/api/emby/${encodeURIComponent(serverId)}/audit`, {
       method: 'POST',
       body: JSON.stringify(payload),
-      signal: opts?.signal,
+      ...pickRequestOptions(opts),
     }),
   inspectEmbyForceRefresh: (targetPath: string, opts?: ApiRequestOptions) =>
     req<EmbyForceRefreshInspectResp>('/api/emby/force-refresh/inspect', {
       method: 'POST',
       body: JSON.stringify({ target_path: targetPath }),
-      signal: opts?.signal,
+      ...pickRequestOptions(opts),
     }),
   embyForceRefresh: (
     payload: {
@@ -133,6 +133,6 @@ export const embyIntegrationsApi = {
     }>('/api/emby/force-refresh', {
       method: 'POST',
       body: JSON.stringify(payload),
-      signal: opts?.signal,
+      ...pickRequestOptions(opts),
     }),
 };

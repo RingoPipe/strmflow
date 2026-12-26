@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer } from 'react';
+import { useEffect, useMemo, useReducer, useRef } from 'react';
 import type { FmBatchRenameRule, FmEntry } from '../../../types/filemanager';
 import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
@@ -31,6 +31,14 @@ export function useBatchRename({
 }) {
   const [state, dispatch] = useReducer(batchRenameReducer, initialBatchRenameState);
   const { rule: ruleState, rows, loading, previewErr, executing } = state;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const setRuleField = <K extends keyof BatchRenameRuleState>(
     field: K,
@@ -100,12 +108,16 @@ export function useBatchRename({
       } else {
         notify('success', `已批量重命名 ${res.succeeded} 个项目`);
       }
-      onDone();
-      onClose();
+      if (mountedRef.current) {
+        onDone();
+        onClose();
+      }
     } catch (e: unknown) {
       notify('error', getErrorMessage(e, '批量重命名失败'));
     } finally {
-      dispatch({ type: 'EXECUTE_END' });
+      if (mountedRef.current) {
+        dispatch({ type: 'EXECUTE_END' });
+      }
     }
   };
 

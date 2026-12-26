@@ -1,11 +1,11 @@
 use super::super::types::{MediaCatalogMigrateItemReq, MediaCatalogMigrateResp, MergeVersionsReq};
 use super::super::version_merge::merge_version_filenames;
-use super::context::{ensure_cloud_child_folder, MigrationContext};
+use super::context::{ensure_cloud_child_folder, join_confined_child, MigrationContext};
 use super::metadata::{
     copy_season_shared_metadata_non_destructive, copy_show_root_metadata_non_destructive,
 };
 use super::transfer::apply_transfer_result;
-use crate::filemanager::{transfer_items_with_migration, FmTransferReq};
+use crate::filemanager::{transfer_items_with_migration, validate_single_name, FmTransferReq};
 use crate::models::{CloudNode, SharedMetaSyncMode};
 use std::collections::HashSet;
 
@@ -106,8 +106,17 @@ pub(super) async fn migrate_version_item(
             .run_blocking(move |db| db.get_node(&sfid_owned))
             .await
         {
-            season_dir_name = snode.name;
+            if snode.drive_id == ctx.src_drive.drive_id && snode.is_dir && !snode.trashed {
+                season_dir_name = snode.name;
+            }
         }
+    }
+    if !season_dir_name.is_empty() && validate_single_name(&season_dir_name).is_err() {
+        out.errors.push(format!(
+            "'{}' 季目录名称非法: {}",
+            show_node.name, season_dir_name
+        ));
+        return;
     }
 
     let (dst_target_id, dst_target_cloud_path, season_sub_opt) = if !season_dir_name.is_empty() {
@@ -153,28 +162,34 @@ pub(super) async fn migrate_version_item(
         Ok((op_res, migration_summary)) => {
             let succeeded = apply_transfer_result(out, op_res, migration_summary);
             if succeeded > 0 && ctx.req.shared_meta_mode == SharedMetaSyncMode::Copy {
-                let src_show_local = ctx.src_local_root.join(&show_node.name);
-                let dst_show_local = ctx.base_dst_local_dir.join(&show_node.name);
-                let season_sub_clone = season_sub_opt.clone();
-                let policy = ctx.policy;
-                let copied = tokio::task::spawn_blocking(move || {
-                    let mut n = copy_show_root_metadata_non_destructive(
-                        &src_show_local,
-                        &dst_show_local,
-                        policy,
-                    );
-                    if let Some(sdir) = season_sub_clone {
-                        n += copy_season_shared_metadata_non_destructive(
-                            &src_show_local.join(&sdir),
-                            &dst_show_local.join(&sdir),
+                if let (Some(src_show_local), Some(dst_show_local)) = (
+                    join_confined_child(&ctx.src_local_root, &show_node.name),
+                    join_confined_child(&ctx.base_dst_local_dir, &show_node.name),
+                ) {
+                    let season_sub_clone = season_sub_opt.clone();
+                    let policy = ctx.policy;
+                    let copied = tokio::task::spawn_blocking(move || {
+                        let mut n = copy_show_root_metadata_non_destructive(
+                            &src_show_local,
+                            &dst_show_local,
                             policy,
                         );
-                    }
-                    n
-                })
-                .await
-                .unwrap_or(0);
-                out.moved_meta_files += copied;
+                        if let Some(sdir) = season_sub_clone {
+                            if let (Some(src_s), Some(dst_s)) = (
+                                join_confined_child(&src_show_local, &sdir),
+                                join_confined_child(&dst_show_local, &sdir),
+                            ) {
+                                n += copy_season_shared_metadata_non_destructive(
+                                    &src_s, &dst_s, policy,
+                                );
+                            }
+                        }
+                        n
+                    })
+                    .await
+                    .unwrap_or(0);
+                    out.moved_meta_files += copied;
+                }
             }
             if succeeded > 0
                 && !item.merge_target_group.trim().is_empty()

@@ -7,7 +7,10 @@ pub(in crate::media_catalog) fn replace_release_group_in_filename(
     target_group: &str,
 ) -> Option<String> {
     let target = target_group.trim();
-    if target.is_empty() || validate_single_name(target).is_err() {
+    if target.is_empty()
+        || validate_single_name(target).is_err()
+        || validate_single_name(filename).is_err()
+    {
         return None;
     }
     let path = Path::new(filename);
@@ -40,12 +43,15 @@ pub(in crate::media_catalog) fn replace_release_group_in_filename(
             let lower_src = src.to_ascii_lowercase();
             if lower_stem.len() == stem.len() {
                 if let Some(pos) = lower_stem.find(&lower_src) {
-                    let mut s = String::with_capacity(stem.len() + target.len());
-                    s.push_str(&stem[..pos]);
-                    s.push_str(target);
-                    s.push_str(&stem[pos + src.len()..]);
-                    new_stem = Some(s);
-                    break;
+                    let end = pos + lower_src.len();
+                    if stem.is_char_boundary(pos) && stem.is_char_boundary(end) {
+                        let mut s = String::with_capacity(stem.len() + target.len());
+                        s.push_str(&stem[..pos]);
+                        s.push_str(target);
+                        s.push_str(&stem[end..]);
+                        new_stem = Some(s);
+                        break;
+                    }
                 }
             }
         }

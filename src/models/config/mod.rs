@@ -25,3 +25,5 @@ pub use system::{HealthMonitorConfig, LoggingConfig, UpdateConfig};
 
 #[cfg(test)]
 use auth::pbkdf2_hmac_sha256;
+
+use super::redacted_secret_str;

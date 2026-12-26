@@ -1,4 +1,4 @@
-import { useCallback, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeRun } from '../types/workflows';
 import { CanvasControls } from './workflows/canvas/CanvasControls';
 import { CanvasEdgesLayer } from './workflows/canvas/CanvasEdgesLayer';
@@ -43,10 +43,27 @@ export function WorkflowCanvas({
   onAutoLayout: () => void;
 }) {
   const [liveMessage, setLiveMessage] = useState('');
+  const announceRafRef = useRef<number | null>(null);
 
   const announce = useCallback((msg: string) => {
+    if (announceRafRef.current !== null) {
+      cancelAnimationFrame(announceRafRef.current);
+      announceRafRef.current = null;
+    }
     setLiveMessage('');
-    requestAnimationFrame(() => setLiveMessage(msg));
+    announceRafRef.current = requestAnimationFrame(() => {
+      announceRafRef.current = null;
+      setLiveMessage(msg);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (announceRafRef.current !== null) {
+        cancelAnimationFrame(announceRafRef.current);
+        announceRafRef.current = null;
+      }
+    };
   }, []);
 
   const {
@@ -71,6 +88,7 @@ export function WorkflowCanvas({
     edgeRefs,
     focusedEdgeId,
     setFocusedEdgeId,
+    handleBlurEdge,
     pendingConnection,
     pendingSourceNode,
     cancelPendingConnection,
@@ -119,6 +137,7 @@ export function WorkflowCanvas({
       aria-label="工作流画布"
       onKeyDown={handleCanvasKeyDown}
       onPointerDownCapture={(e) => {
+        if (typeof e.button === 'number' && e.button !== 0) return;
         trackPointerDown(e.pointerId, e.clientX, e.clientY);
       }}
       onPointerDown={handleCanvasPointerDown}
@@ -171,6 +190,7 @@ export function WorkflowCanvas({
           onSelectNode={onSelectNode}
           onSelectEdge={onSelectEdge}
           onFocusEdge={setFocusedEdgeId}
+          onBlurEdge={handleBlurEdge}
           onDeleteEdge={handleDeleteEdge}
           announce={announce}
         />

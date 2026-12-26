@@ -149,4 +149,31 @@ describe('SyncDefaultsSection', () => {
     expect(latest.tmdb_api_key).toBe('');
     expect(latest.clear_tmdb_api_key).toBe(true);
   });
+
+  it('accepts non-HTTP cloud base URLs like smb:// and local paths while rejecting control characters', () => {
+    const { rerender } = render(
+      <SyncDefaultsSection
+        defs={{
+          ...DEFAULT_STRM_DEFS,
+          default_strm_mode: 'cloud',
+          default_cloud_base_url: 'smb://nas.local/media',
+        }}
+        onPatchDefs={() => {}}
+      />
+    );
+    expect(screen.getByLabelText('默认直链 Base URL')).not.toHaveAttribute('aria-invalid', 'true');
+
+    rerender(
+      <SyncDefaultsSection
+        defs={{
+          ...DEFAULT_STRM_DEFS,
+          default_strm_mode: 'cloud',
+          default_cloud_base_url: 'https://cdn.example.com/\r\n',
+        }}
+        onPatchDefs={() => {}}
+      />
+    );
+    expect(screen.getByLabelText('默认直链 Base URL')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText(/默认直链 Base URL 不能包含非法控制字符/)).toBeInTheDocument();
+  });
 });

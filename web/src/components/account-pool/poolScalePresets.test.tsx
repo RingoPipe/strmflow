@@ -46,9 +46,21 @@ describe('poolScalePresets', () => {
   });
 
   it('recommends expected pool sizing preset and adaptiveCap across all node thresholds', () => {
-    // Unknown / empty drive defaults to medium_large with cap 16
+    // Unknown / empty / non-finite drive defaults to medium_large with cap 16
     expect(recommendPoolSizing(0)).toEqual({ preset: POOL_SCALE_PRESETS[2], adaptiveCap: 16 });
     expect(recommendPoolSizing(-500)).toEqual({ preset: POOL_SCALE_PRESETS[2], adaptiveCap: 16 });
+    expect(recommendPoolSizing(Number.NaN)).toEqual({
+      preset: POOL_SCALE_PRESETS[2],
+      adaptiveCap: 16,
+    });
+    expect(recommendPoolSizing(Number.POSITIVE_INFINITY)).toEqual({
+      preset: POOL_SCALE_PRESETS[2],
+      adaptiveCap: 16,
+    });
+    expect(recommendPoolSizing(Number.NEGATIVE_INFINITY)).toEqual({
+      preset: POOL_SCALE_PRESETS[2],
+      adaptiveCap: 16,
+    });
 
     // Small: < 20,000
     expect(recommendPoolSizing(1)).toEqual({ preset: POOL_SCALE_PRESETS[0], adaptiveCap: 4 });

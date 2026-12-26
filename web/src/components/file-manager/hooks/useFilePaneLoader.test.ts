@@ -146,7 +146,7 @@ describe('useFilePaneLoader', () => {
     });
 
     // Trigger a newer load before the first resolves -> aborts first signal
-    let secondCall!: Promise<void>;
+    let secondCall!: Promise<boolean>;
     act(() => {
       secondCall = result.current.loadDirectory(localMedium, { path: '/data/strm/Sub' });
     });
@@ -622,5 +622,94 @@ describe('useFilePaneLoader', () => {
       kind: 'all',
       limit: 200,
     });
+  });
+
+  it('omits live-sync toast on failed refreshCurrent(true), aborts on medium clear, and supports cancelGlobalSearch', async () => {
+    const gdListing = makeListing({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      current_path: '/Movies',
+      current_id: 'folder-1',
+      source: 'tree',
+    });
+    const listSignals: AbortSignal[] = [];
+    const pendingLoad = deferred<FmListResp>();
+    let callCount = 0;
+
+    vi.spyOn(fileManagerApi, 'fmList').mockImplementation((_params, opts) => {
+      callCount += 1;
+      if (opts?.signal) listSignals.push(opts.signal);
+      if (callCount === 1) return Promise.resolve(gdListing);
+      if (callCount === 2) return Promise.reject(new Error('quota exceeded'));
+      return pendingLoad.promise;
+    });
+
+    const pendingSearch = deferred<{
+      medium: string;
+      query: string;
+      truncated: boolean;
+      entries: ReturnType<typeof makeFmEntry>[];
+    }>();
+    const searchSignals: AbortSignal[] = [];
+    vi.spyOn(fileManagerApi, 'fmSearch').mockImplementation((_params, opts) => {
+      if (opts?.signal) searchSignals.push(opts.signal);
+      return pendingSearch.promise;
+    });
+
+    const onLocationChange = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ medium }: { medium: FmStorageMedium | null }) =>
+        useFilePaneLoader({
+          activeMedium: medium,
+          reloadSignal: 0,
+          kindFilter: 'all',
+          onLocationChange,
+          onMediaChanged: vi.fn().mockResolvedValue(undefined),
+          onResetSelection: vi.fn(),
+        }),
+      { initialProps: { medium: gdriveMedium as FmStorageMedium | null } }
+    );
+
+    await waitFor(() => {
+      expect(result.current.listing).toEqual(gdListing);
+    });
+
+    // Failed force-live refresh must not toast live sync success
+    await act(async () => {
+      await result.current.refreshCurrent(true);
+    });
+    expect(result.current.error).toBe('quota exceeded');
+    expect(getToasts()).toHaveLength(0);
+
+    // Explicit cancelGlobalSearch aborts in-flight search and clears state
+    act(() => {
+      result.current.setSearchInput('Dune');
+    });
+    act(() => {
+      void result.current.handleGlobalSearch();
+    });
+    expect(searchSignals).toHaveLength(1);
+    expect(result.current.searchingGlobal).toBe(true);
+
+    act(() => {
+      result.current.cancelGlobalSearch();
+    });
+    expect(searchSignals[0].aborted).toBe(true);
+    expect(result.current.searchingGlobal).toBe(false);
+    expect(result.current.globalResults).toBeNull();
+
+    // Clearing activeMedium to null aborts any in-flight load and resets pane state
+    act(() => {
+      void result.current.loadDirectory(gdriveMedium, { folderId: 'folder-2' });
+    });
+    const inFlightSignal = listSignals[listSignals.length - 1];
+    expect(inFlightSignal.aborted).toBe(false);
+
+    rerender({ medium: null });
+    expect(inFlightSignal.aborted).toBe(true);
+    expect(result.current.listing).toBeNull();
+    expect(result.current.error).toBe('');
+    expect(result.current.loading).toBe(false);
+    expect(onLocationChange).toHaveBeenLastCalledWith(null);
   });
 });

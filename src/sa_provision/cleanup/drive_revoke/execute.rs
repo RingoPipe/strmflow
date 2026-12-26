@@ -45,8 +45,8 @@ impl SaProvisionService {
         out: &mut CleanupRunOutput<'_>,
     ) -> bool {
         let DrivePermissionTarget { drv, perm } = target;
-        out.report.drive_matched += 1;
         if rev_ctx.dry_run {
+            out.report.drive_matched += 1;
             record_drive_revoke_dry_run(drv, perm, out.report);
             return true;
         }
@@ -54,6 +54,7 @@ impl SaProvisionService {
             out.report.cancelled = true;
             return false;
         }
+        out.report.drive_matched += 1;
         match self
             .gdrive
             .admin()

@@ -7,6 +7,24 @@ import type {
 import type { EditingPoolDraft } from '../accounts/modals/PoolEditorModal';
 
 export const COLLAPSED_POOLS_STORAGE_KEY = 'strmflow_collapsed_pools';
+export const DEFAULT_POOL_COOLDOWN_BASE_SECS = 15;
+export const MIN_POOL_COOLDOWN_BASE_SECS = 5;
+export const MAX_POOL_COOLDOWN_BASE_SECS = 600;
+
+const BLOCKED_STORAGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function toNonNegativeInt(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.floor(value));
+}
+
+export function normalizeCooldownBaseSecs(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_POOL_COOLDOWN_BASE_SECS;
+  return Math.min(
+    MAX_POOL_COOLDOWN_BASE_SECS,
+    Math.max(MIN_POOL_COOLDOWN_BASE_SECS, Math.round(value))
+  );
+}
 
 export interface PoolTestReport {
   total: number;
@@ -62,7 +80,7 @@ export function readCollapsedPoolsStorage(): Record<string, boolean> {
     }
     const result: Record<string, boolean> = {};
     for (const [key, value] of Object.entries(parsed)) {
-      if (typeof value === 'boolean') {
+      if (typeof value === 'boolean' && !BLOCKED_STORAGE_KEYS.has(key)) {
         result[key] = value;
       }
     }
@@ -86,7 +104,7 @@ export function createNewPoolDraft(accounts: GoogleAccount[]): EditingPoolDraft 
     description: '',
     account_ids: accounts.filter((a) => a.enabled !== false).map((a) => a.id),
     strategy: 'least_inflight',
-    cooldown_base_secs: 15,
+    cooldown_base_secs: DEFAULT_POOL_COOLDOWN_BASE_SECS,
   };
 }
 
@@ -95,8 +113,9 @@ export function formatDeletePoolToast(
   includeLocalSas: boolean,
   deletedSaCount?: number
 ): string {
+  const safeCount = toNonNegativeInt(deletedSaCount);
   const extra = includeLocalSas
-    ? `，已同步删除 ${deletedSaCount ?? 0} 个本地 SA 记录`
+    ? `，已同步删除 ${safeCount} 个本地 SA 记录`
     : '（池内账号记录已保留）';
   return `已删除号池「${poolName}」${extra}`;
 }
@@ -105,26 +124,31 @@ export function formatTestPoolToast(data: Pick<PoolTestReport, 'ok_count' | 'tot
   type: 'success' | 'error';
   text: string;
 } {
-  if (data.ok_count === data.total) {
+  const total = toNonNegativeInt(data.total);
+  const okCount = Math.min(total, toNonNegativeInt(data.ok_count));
+  if (okCount === total) {
     return {
       type: 'success',
-      text: `测活完成：${data.ok_count} / ${data.total} 个账号令牌签发正常`,
+      text: `测活完成：${okCount} / ${total} 个账号令牌签发正常`,
     };
   }
   return {
     type: 'error',
-    text: `测活完成：正常 ${data.ok_count}，异常 ${data.total - data.ok_count}`,
+    text: `测活完成：正常 ${okCount}，异常 ${total - okCount}`,
   };
 }
 
 export function formatProbeRolesToast(data: PoolRoleProbeSummary): string {
-  const firstSum = data.summary_by_drive[0];
+  const drivesProbed = toNonNegativeInt(data.drives_probed);
+  const firstSum = Array.isArray(data.summary_by_drive) ? data.summary_by_drive[0] : undefined;
   const desc = firstSum
-    ? `${firstSum.drive_name}：管理员 ${firstSum.manager} · 内容管理员 ${firstSum.content_manager} · 查看者 ${firstSum.viewer}${
-        firstSum.no_access > 0 ? ` · 无权限 ${firstSum.no_access}` : ''
+    ? `${firstSum.drive_name}：管理员 ${toNonNegativeInt(firstSum.manager)} · 内容管理员 ${toNonNegativeInt(firstSum.content_manager)} · 查看者 ${toNonNegativeInt(firstSum.viewer)}${
+        toNonNegativeInt(firstSum.no_access) > 0
+          ? ` · 无权限 ${toNonNegativeInt(firstSum.no_access)}`
+          : ''
       }`
-    : `已检测 ${data.drives_probed} 个网盘`;
-  return `权限检测完成（${data.drives_probed} 盘）：${desc}`;
+    : `已检测 ${drivesProbed} 个网盘`;
+  return `权限检测完成（${drivesProbed} 盘）：${desc}`;
 }
 
 export function getPoolAuthModalInitialState(

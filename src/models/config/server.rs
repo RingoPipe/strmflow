@@ -1,7 +1,9 @@
+use super::redacted_secret_str;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
     #[serde(default)]
     pub public_url: String,
@@ -37,6 +39,33 @@ pub struct ServerConfig {
     pub outbound_allowlist: Vec<String>,
     #[serde(default = "default_brand_icon")]
     pub brand_icon: String,
+}
+
+impl fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("public_url", &self.public_url)
+            .field("oauth_redirect_uri", &self.oauth_redirect_uri)
+            .field("gd_webhook_path", &self.gd_webhook_path)
+            .field(
+                "gd_webhook_secret",
+                &redacted_secret_str(&self.gd_webhook_secret),
+            )
+            .field("restrict_to_domain", &self.restrict_to_domain)
+            .field("ssl_enabled", &self.ssl_enabled)
+            .field("ssl_cert_path", &self.ssl_cert_path)
+            .field("ssl_key_path", &self.ssl_key_path)
+            .field("debounce_seconds", &self.debounce_seconds)
+            .field("rclone_wait_seconds", &self.rclone_wait_seconds)
+            .field("fallback_poll_minutes", &self.fallback_poll_minutes)
+            .field("metrics_enabled", &self.metrics_enabled)
+            .field("metrics_token", &redacted_secret_str(&self.metrics_token))
+            .field("metrics_loopback_only", &self.metrics_loopback_only)
+            .field("block_private_outbound", &self.block_private_outbound)
+            .field("outbound_allowlist", &self.outbound_allowlist)
+            .field("brand_icon", &self.brand_icon)
+            .finish()
+    }
 }
 
 pub const DEFAULT_BRAND_ICON: &str = "swiss-cobalt";

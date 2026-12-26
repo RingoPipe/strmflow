@@ -1,4 +1,4 @@
-import { isAbortError } from '../../api/client';
+import { isAbortError, isUnauthorizedError } from '../../api/client';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
 import { tasksApi } from '../../api/tasks';
 import { notify } from '../toastStore';
@@ -20,6 +20,8 @@ import type {
   MediaMigrationSubTab,
   PosterWallDensity,
 } from './types';
+
+const MAX_CACHED_DETAILS = 200;
 
 export async function ensureMediaMigrationTasks(force = false): Promise<void> {
   const current = getMediaCatalogState();
@@ -64,7 +66,7 @@ export async function ensureMediaMigrationTasks(force = false): Promise<void> {
       await loadMediaCatalog(nextSrc, false);
     }
   } catch (err) {
-    if (!isCurrentTasksRequest(seq)) {
+    if (!isCurrentTasksRequest(seq) || isAbortError(err) || isUnauthorizedError(err)) {
       return;
     }
     notify('error', err instanceof Error ? err.message : '加载同步任务失败');
@@ -93,7 +95,7 @@ export async function loadMediaCatalog(taskId: string, forceRefresh = false): Pr
     if (!isCurrentCatalogRequest(seq, controller)) {
       return;
     }
-    clearCatalogAbort();
+    clearCatalogAbort(controller);
     setMediaCatalogState((prev) => ({
       ...prev,
       catalogByTaskId: {
@@ -104,14 +106,17 @@ export async function loadMediaCatalog(taskId: string, forceRefresh = false): Pr
       posterBust: forceRefresh ? Date.now() : prev.posterBust,
     }));
   } catch (err) {
-    if (!isCurrentCatalogRequest(seq, controller) || isAbortError(err)) {
+    if (!isCurrentCatalogRequest(seq, controller)) {
       return;
     }
-    clearCatalogAbort();
+    clearCatalogAbort(controller);
     setMediaCatalogState((prev) => ({
       ...prev,
       loadingTaskId: prev.loadingTaskId === taskId ? null : prev.loadingTaskId,
     }));
+    if (isAbortError(err) || isUnauthorizedError(err)) {
+      return;
+    }
     notify('error', err instanceof Error ? err.message : '扫描媒体条目失败');
   }
 }
@@ -185,13 +190,23 @@ export function cacheMediaEntryDetail(
   detail: MediaCatalogEntryDetail
 ): void {
   const key = `${taskId}:${folderId}`;
-  setMediaCatalogState((prev) => ({
-    ...prev,
-    detailByKey: {
+  setMediaCatalogState((prev) => {
+    const nextDetailByKey: Record<string, MediaCatalogEntryDetail> = {
       ...prev.detailByKey,
       [key]: detail,
-    },
-  }));
+    };
+    const keys = Object.keys(nextDetailByKey);
+    if (keys.length > MAX_CACHED_DETAILS) {
+      const overflow = keys.length - MAX_CACHED_DETAILS;
+      for (let i = 0; i < overflow; i += 1) {
+        delete nextDetailByKey[keys[i]];
+      }
+    }
+    return {
+      ...prev,
+      detailByKey: nextDetailByKey,
+    };
+  });
 }
 
 export function invalidateMediaTaskCache(taskId: string): void {

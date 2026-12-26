@@ -104,4 +104,19 @@ describe('toast queue helpers', () => {
     );
     expect(withExtension.nextToast.timerRunId).toBe(1);
   });
+
+  it('terminates safely when evictOverflowToasts receives non-positive or non-finite maxToasts', () => {
+    const info1 = createToastMessage(1, 'info', 'I1', false, TOAST_AUTO_DISMISS_MS);
+    const info2 = createToastMessage(2, 'info', 'I2', false, TOAST_AUTO_DISMISS_MS);
+
+    expect(evictOverflowToasts([], 0)).toEqual({ retained: [], evictedIds: [] });
+    expect(evictOverflowToasts([info1, info2], 0)).toEqual({
+      retained: [],
+      evictedIds: [1, 2],
+    });
+    expect(evictOverflowToasts([info1], Number.NaN)).toEqual({
+      retained: [info1],
+      evictedIds: [],
+    });
+  });
 });

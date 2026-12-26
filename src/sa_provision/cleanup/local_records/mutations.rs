@@ -1,4 +1,5 @@
 use crate::models::{LocalSaCleanupItem, SaCleanupReport};
+use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
 use std::collections::HashSet;
 
@@ -39,7 +40,7 @@ impl SaProvisionService {
                                 drive_id = %target.drive_id,
                                 account_id = %acc.id,
                                 channel_id = %target.watch.channel_id,
-                                error = %err,
+                                error = %sanitize_error_for_log(&err.to_string()),
                                 "Best-effort remote watch channel teardown failed during SA cleanup"
                             );
                         }
@@ -59,7 +60,10 @@ impl SaProvisionService {
                 false
             }
             Err(e) => {
-                report.errors.push(format!("批量删除本地 SA 失败: {}", e));
+                report.errors.push(format!(
+                    "批量删除本地 SA 失败: {}",
+                    sanitize_error_for_log(&e.to_string())
+                ));
                 true
             }
         }
@@ -76,7 +80,10 @@ impl SaProvisionService {
                 false
             }
             Err(e) => {
-                report.errors.push(format!("删除本地号池失败: {}", e));
+                report.errors.push(format!(
+                    "删除本地号池失败: {}",
+                    sanitize_error_for_log(&e.to_string())
+                ));
                 true
             }
         }

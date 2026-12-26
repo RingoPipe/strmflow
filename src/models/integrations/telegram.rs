@@ -1,5 +1,7 @@
+use super::common::redacted_secret_str;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TelegramTopicRouting {
@@ -53,7 +55,7 @@ fn default_emby_aggregate_window_secs() -> u64 {
     5
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelegramChannelConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -111,6 +113,44 @@ pub struct TelegramChannelConfig {
     pub emby_aggregate_window_secs: u64,
     #[serde(default)]
     pub category_routes: HashMap<String, TelegramTopicRouting>,
+}
+
+impl fmt::Debug for TelegramChannelConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TelegramChannelConfig")
+            .field("enabled", &self.enabled)
+            .field("bot_token", &redacted_secret_str(&self.bot_token))
+            .field("chat_id", &self.chat_id)
+            .field("user_whitelist", &self.user_whitelist)
+            .field("use_google_proxy", &self.use_google_proxy)
+            .field("notify_realtime_strm", &self.notify_realtime_strm)
+            .field("notify_sync_task", &self.notify_sync_task)
+            .field("notify_circuit_breaker", &self.notify_circuit_breaker)
+            .field("notify_emby_event", &self.notify_emby_event)
+            .field("notify_system_health", &self.notify_system_health)
+            .field("filter_words", &self.filter_words)
+            .field("api_base_url", &self.api_base_url)
+            .field("message_thread_id", &self.message_thread_id)
+            .field("disable_notification", &self.disable_notification)
+            .field("protect_content", &self.protect_content)
+            .field("enable_inline_buttons", &self.enable_inline_buttons)
+            .field("parse_mode", &self.parse_mode)
+            .field("template_preset", &self.template_preset)
+            .field("emby_poster_style", &self.emby_poster_style)
+            .field("tmdb_api_key", &redacted_secret_str(&self.tmdb_api_key))
+            .field("clear_tmdb_api_key", &self.clear_tmdb_api_key)
+            .field("custom_templates", &self.custom_templates)
+            .field("custom_rich_templates", &self.custom_rich_templates)
+            .field("custom_inline_buttons", &self.custom_inline_buttons)
+            .field("saved_templates", &self.saved_templates)
+            .field("active_template_ids", &self.active_template_ids)
+            .field(
+                "emby_aggregate_window_secs",
+                &self.emby_aggregate_window_secs,
+            )
+            .field("category_routes", &self.category_routes)
+            .finish()
+    }
 }
 
 impl Default for TelegramChannelConfig {

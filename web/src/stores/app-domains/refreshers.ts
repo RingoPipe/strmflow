@@ -6,6 +6,7 @@ import type { AppConfig } from '../../types/config';
 import { setOverviewSnapshot } from '../overviewStore';
 import {
   clearDomainErrorToast,
+  getRequestSessionEpoch,
   handleDomainError,
   invalidateDomainRequest,
   startDomainRequest,
@@ -47,7 +48,11 @@ export async function saveAppConfig(
   next: AppConfig,
   opts?: { restore?: boolean }
 ): Promise<AppConfig> {
+  const startEpoch = getRequestSessionEpoch();
   const saved = await authApi.saveConfig(next, opts);
+  if (getRequestSessionEpoch() !== startEpoch) {
+    return saved;
+  }
   invalidateDomainRequest('config');
   setAppConfig(saved);
   await refreshOverview();

@@ -93,7 +93,7 @@ export function TriggerConfigEditor({
                 key={p.val}
                 type="button"
                 onClick={() => onUpdateConfig({ cron: p.val })}
-                className="rounded border border-border-default px-2 py-0.5 text-[10px] text-ink-secondary hover:border-border-strong hover:text-ink-primary"
+                className="inline-flex items-center min-h-6 rounded border border-border-default px-2 py-0.5 text-[10px] text-ink-secondary hover:border-border-strong hover:text-ink-primary"
               >
                 {p.label}
               </button>
@@ -123,7 +123,7 @@ export function TriggerConfigEditor({
               <FieldInput
                 readOnly
                 value={webhookUrl}
-                className={`${inputCls} font-mono text-[11px] bg-slate-50 dark:bg-surface-canvas`}
+                className={`${inputCls} font-mono text-[11px] bg-surface-subtle`}
               />
               {visibleWebhookToken && (
                 <IconButton label="复制触发地址" onClick={onCopyWebhook} className={btnGhostCls}>

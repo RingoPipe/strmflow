@@ -2,28 +2,39 @@ use super::super::{CleanupRunOutput, CleanupTargets};
 use super::report::record_drive_list_error;
 use super::DriveRevokeCtx;
 use crate::models::{DrivePermissionBrief, DriveRecord, GoogleAccount, SaCleanupReq};
-use crate::sa_provision::helpers::select_drives_by_ids;
+use crate::sa_provision::helpers::{is_valid_group_email_for_revoke, select_drives_by_ids};
 use crate::sa_provision::SaProvisionService;
 use anyhow::{bail, Result};
 use std::collections::HashSet;
 
 pub(super) struct DriveRevokePlan {
     pub(super) admin_acc: GoogleAccount,
-    pub(super) drive_targets: HashSet<String>,
+    pub(super) sa_emails_lower: HashSet<String>,
+    pub(super) group_email_lower: Option<String>,
     pub(super) target_drives: Vec<DriveRecord>,
 }
 
-pub(super) fn build_drive_revoke_targets(targets: &CleanupTargets<'_>) -> Result<HashSet<String>> {
-    let mut drive_targets: HashSet<String> = targets.emails_lower.clone();
+pub(super) fn build_drive_revoke_targets(
+    targets: &CleanupTargets<'_>,
+) -> Result<(HashSet<String>, Option<String>)> {
+    let sa_emails_lower: HashSet<String> = targets.emails_lower.clone();
     // In individual SA cleanup mode (account_ids without pool_id), NEVER kick the entire
     // shared group off Shared Drives — only revoke direct permissions of the selected SAs.
-    if !targets.ge_trimmed.is_empty() && !targets.is_individual_sa_mode {
-        drive_targets.insert(targets.ge_trimmed.to_lowercase());
-    }
-    if drive_targets.is_empty() {
+    let group_email_lower = if !targets.ge_trimmed.is_empty() && !targets.is_individual_sa_mode {
+        if !is_valid_group_email_for_revoke(targets.ge_trimmed) {
+            bail!(
+                "阶段 1（共享盘收回）群组邮箱 '{}' 不是有效的群组地址（已禁止将个人 Gmail 作为群组收回）",
+                targets.ge_trimmed
+            );
+        }
+        Some(targets.ge_trimmed.to_lowercase())
+    } else {
+        None
+    };
+    if sa_emails_lower.is_empty() && group_email_lower.is_none() {
         bail!("未找到任何待从共享盘收回的 SA 邮箱或群组邮箱");
     }
-    Ok(drive_targets)
+    Ok((sa_emails_lower, group_email_lower))
 }
 
 pub(super) fn select_target_drives(
@@ -49,12 +60,13 @@ impl SaProvisionService {
         if req.drive_ids.is_empty() {
             bail!("阶段 1（共享盘收回）请至少勾选 1 个目标共享盘");
         }
-        let drive_targets = build_drive_revoke_targets(targets)?;
+        let (sa_emails_lower, group_email_lower) = build_drive_revoke_targets(targets)?;
         let all_drives = self.db.list_drives().await?;
         let target_drives = select_target_drives(&req.drive_ids, &all_drives);
         Ok(DriveRevokePlan {
             admin_acc,
-            drive_targets,
+            sa_emails_lower,
+            group_email_lower,
             target_drives,
         })
     }
@@ -66,7 +78,12 @@ impl SaProvisionService {
         out: &mut CleanupRunOutput<'_>,
     ) -> Option<Vec<DrivePermissionBrief>> {
         match self
-            .list_matched_drive_permissions(rev_ctx.admin_acc, drv, rev_ctx.drive_targets)
+            .list_matched_drive_permissions(
+                rev_ctx.admin_acc,
+                drv,
+                rev_ctx.sa_emails_lower,
+                rev_ctx.group_email_lower,
+            )
             .await
         {
             Ok(matched) => Some(matched),
@@ -123,9 +140,9 @@ mod tests {
             accounts: &[],
             emails_lower: &emails,
         };
-        let resolved = build_drive_revoke_targets(&pool_targets).unwrap();
-        assert!(resolved.contains("sa-1@demo.iam.gserviceaccount.com"));
-        assert!(resolved.contains("team@example.com"));
+        let (resolved_sas, resolved_grp) = build_drive_revoke_targets(&pool_targets).unwrap();
+        assert!(resolved_sas.contains("sa-1@demo.iam.gserviceaccount.com"));
+        assert_eq!(resolved_grp.as_deref(), Some("team@example.com"));
 
         let individual_targets = CleanupTargets {
             ge_trimmed: "Team@Example.COM",
@@ -134,10 +151,11 @@ mod tests {
             accounts: &[],
             emails_lower: &emails,
         };
-        let resolved_indiv = build_drive_revoke_targets(&individual_targets).unwrap();
-        assert!(resolved_indiv.contains("sa-1@demo.iam.gserviceaccount.com"));
+        let (resolved_indiv_sas, resolved_indiv_grp) =
+            build_drive_revoke_targets(&individual_targets).unwrap();
+        assert!(resolved_indiv_sas.contains("sa-1@demo.iam.gserviceaccount.com"));
         assert!(
-            !resolved_indiv.contains("team@example.com"),
+            resolved_indiv_grp.is_none(),
             "individual SA mode must never target the shared group email"
         );
 

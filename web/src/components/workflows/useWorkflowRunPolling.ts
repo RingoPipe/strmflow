@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   type Dispatch,
   type MutableRefObject,
@@ -147,6 +148,8 @@ export function useWorkflowRunPolling({
       setRuns,
     ]
   );
+
+  useEffect(() => cancelRunPolling, [cancelRunPolling]);
 
   return {
     cancelRunPolling,

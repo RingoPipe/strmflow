@@ -116,8 +116,16 @@ pub(crate) async fn run_server(
     let listener = match tokio::net::TcpListener::bind(listen_addr).await {
         Ok(listener) => listener,
         Err(err) => {
-            let _ = shutdown_tx.send(true);
-            scheduler_handle.abort();
+            let _ = run_shutdown_teardown(ShutdownTeardownContext {
+                shutdown_tx,
+                coord,
+                db,
+                scheduler_handle,
+                webhook_tasks,
+                shutdown_started_at: Some(Instant::now()),
+                budgets,
+            })
+            .await;
             return Err(err.into());
         }
     };
@@ -146,7 +154,8 @@ pub(crate) async fn run_server(
     });
 
     // Bound HTTP graceful drain so stalled clients cannot starve background teardown.
-    serve_with_bounded_shutdown(server_fut, signal_fired_rx, budgets.http_drain_cap).await?;
+    let serve_result =
+        serve_with_bounded_shutdown(server_fut, signal_fired_rx, budgets.http_drain_cap).await;
 
     let started_at = *shutdown_started_at.lock();
     let reason = coord.shutdown_reason();
@@ -160,6 +169,8 @@ pub(crate) async fn run_server(
         budgets,
     })
     .await;
+
+    serve_result?;
 
     Ok(ServerExit {
         shutdown_started_at: started_at.map(Instant::into_std),

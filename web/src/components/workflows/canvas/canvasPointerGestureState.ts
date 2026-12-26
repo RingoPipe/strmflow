@@ -17,6 +17,7 @@ export interface PointerGestureRefs {
   pendingCommitRef: MutableRefObject<PendingViewportCommit>;
   onMoveNodeRef: MutableRefObject<(id: string, x: number, y: number) => void>;
   suppressNextPortClickRef: MutableRefObject<boolean>;
+  suppressNextPortClickTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>;
   draggingNodeRef: MutableRefObject<ActiveDragState | null>;
   panningRef: MutableRefObject<ActivePanState | null>;
   wiringRef: MutableRefObject<WiringState | null>;

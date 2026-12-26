@@ -111,6 +111,7 @@ export function ItemContextMenuItems({ targetEntry }: { targetEntry: FmEntry }) 
       <ItemUtilityActionsSection
         readOnly={readOnly}
         isGdrive={isGdrive}
+        busyAction={busyAction}
         selectedItems={selectedItems}
         targetEntry={targetEntry}
         onClose={onClose}

@@ -56,8 +56,9 @@ export function useCanvasConnections({
   useEffect(() => {
     if (pendingConnection && !displayNodeById[pendingConnection.sourceId]) {
       setPendingConnection(null);
+      announce('连线源节点已移除，已取消连线');
     }
-  }, [pendingConnection, displayNodeById]);
+  }, [pendingConnection, displayNodeById, announce]);
 
   const cancelPendingConnection = useCallback(() => {
     setPendingConnection(null);

@@ -66,6 +66,11 @@ fn classify_ipv4(v4: Ipv4Addr) -> IpClass {
     if o[0] == 169 && o[1] == 254 {
         return IpClass::LinkLocalOrMetadata;
     }
+    // Alibaba Cloud ECS metadata endpoint (100.100.100.200) must be unconditionally blocked
+    // before the CGNAT (100.64.0.0/10) private range check.
+    if o == [100, 100, 100, 200] {
+        return IpClass::LinkLocalOrMetadata;
+    }
     // 224.0.0.0/4 (multicast)
     if (224..=239).contains(&o[0]) {
         return IpClass::Multicast;
@@ -106,6 +111,22 @@ fn classify_ipv6(v6: Ipv6Addr) -> IpClass {
         return IpClass::LinkLocalOrMetadata;
     }
     let segs = v6.segments();
+    // NAT64 well-known prefix (64:ff9b::/96, RFC 6052) and IPv4-translated (::ffff:0:0:0/96, RFC 2765)
+    if (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0])
+        || (segs[0..4] == [0, 0, 0, 0] && segs[4] == 0xffff && segs[5] == 0x0000)
+    {
+        let embedded = Ipv4Addr::from((u32::from(segs[6]) << 16) | u32::from(segs[7]));
+        return classify_ipv4(embedded);
+    }
+    // NAT64 local-use prefix (64:ff9b:1::/48, RFC 8215)
+    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
+        return IpClass::PrivateOrLocal;
+    }
+    // 6to4 (2002::/16, RFC 3056) embeds an IPv4 address in bits 16..48
+    if segs[0] == 0x2002 {
+        let embedded = Ipv4Addr::from((u32::from(segs[1]) << 16) | u32::from(segs[2]));
+        return classify_ipv4(embedded);
+    }
     // fe80::/10 (link-local)
     if (segs[0] & 0xffc0) == 0xfe80 {
         return IpClass::LinkLocalOrMetadata;
@@ -114,8 +135,13 @@ fn classify_ipv6(v6: Ipv6Addr) -> IpClass {
     if (segs[0] & 0xfe00) == 0xfc00 {
         return IpClass::PrivateOrLocal;
     }
-    // 2001:db8::/32 (documentation)
-    if segs[0] == 0x2001 && segs[1] == 0x0db8 {
+    // Discard-only (100::/64, RFC 6666), Teredo (2001::/32, RFC 4380),
+    // Benchmarking (2001:2::/48, RFC 5180), and documentation (2001:db8::/32)
+    if (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0)
+        || (segs[0] == 0x2001 && segs[1] == 0x0000)
+        || (segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000)
+        || (segs[0] == 0x2001 && segs[1] == 0x0db8)
+    {
         return IpClass::Reserved;
     }
     IpClass::Public

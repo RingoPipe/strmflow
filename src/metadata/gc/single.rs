@@ -7,9 +7,15 @@ use super::cleanup::{
     remove_path,
 };
 use super::scan::scan_parent_dir_for_single_gc;
+use crate::path_utils::path_strictly_within;
 use anyhow::Result;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+fn is_safely_within_root(dir: &Path, strm_root: &Path) -> bool {
+    !dir.components().any(|c| matches!(c, Component::ParentDir))
+        && path_strictly_within(dir, strm_root)
+}
 
 /// Executes 5-tier paired orphan metadata GC after a `.strm` at `deleted_strm_path` has been removed.
 /// Returns list of deleted metadata/folder paths.
@@ -90,7 +96,7 @@ pub fn gc_after_strm_deleted(
             .iter()
             .any(|sd| has_surviving_main_strm_excluding(sd, dry_run_excluded));
 
-    if !has_surviving_in_parent && parent_dir != strm_root && parent_dir.starts_with(strm_root) {
+    if !has_surviving_in_parent && is_safely_within_root(parent_dir, strm_root) {
         clean_folder_public_assets_from_entries(
             parent_dir,
             &scan.entries,
@@ -103,7 +109,7 @@ pub fn gc_after_strm_deleted(
 
         // Check Tier 5 show root (grandparent directory, e.g. `/Media/Anime/凡人修仙传` when `Season 1` emptied).
         if let Some(show_root) = parent_dir.parent() {
-            if show_root != strm_root && show_root.starts_with(strm_root) && show_root.exists() {
+            if is_safely_within_root(show_root, strm_root) && show_root.exists() {
                 // Clean `seasonXX-*` artwork in show_root if `Season X` emptied
                 if let Some(season_num) = parse_season_number(parent_dir) {
                     let s_prefix_a = format!("season{season_num:02}-");

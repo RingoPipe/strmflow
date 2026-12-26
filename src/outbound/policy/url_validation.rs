@@ -79,6 +79,9 @@ impl OutboundPolicy {
                         norm
                     );
                 }
+                if norm == "localhost" || norm.ends_with(".localhost") {
+                    self.check_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(&norm))?;
+                }
             }
         }
 

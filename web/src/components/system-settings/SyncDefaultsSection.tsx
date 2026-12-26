@@ -1,6 +1,7 @@
 import type { CloudLinkType, StrmDefaultsConfig, StrmMode } from '../../types/config';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
-import { inputCls, selectCls } from '../ui/styles';
+import { btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
+import { isValidStrmBaseUrl } from './systemSettingsHelpers';
 
 interface SyncDefaultsSectionProps {
   defs: StrmDefaultsConfig;
@@ -16,10 +17,27 @@ function isCloudLinkType(value: string): value is CloudLinkType {
 }
 
 export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionProps) {
+  const outputRootError = !defs.default_strm_output_root?.trim()
+    ? '默认输出根目录不能为空'
+    : undefined;
+  const cloudBaseUrlError = !isValidStrmBaseUrl(defs.default_cloud_base_url)
+    ? '默认直链 Base URL 不能包含非法控制字符'
+    : undefined;
+  const ttlValue = defs.cross_drive_stash_ttl_minutes ?? 15;
+  const ttlError =
+    !Number.isFinite(ttlValue) || ttlValue < 1 || ttlValue > 120
+      ? '跨盘暂存保留时长需在 1–120 分钟之间'
+      : undefined;
+
   return (
     <div className="max-w-2xl space-y-1">
-      <FormRow label="默认输出根目录" tip="新建同步任务时自动填入的输出根目录">
+      <FormRow
+        label="默认输出根目录"
+        tip="新建同步任务时自动填入的输出根目录"
+        error={outputRootError}
+      >
         <FieldInput
+          spellCheck={false}
           value={defs.default_strm_output_root}
           onChange={(e) => onPatchDefs({ default_strm_output_root: e.target.value })}
           className={`${inputCls} font-mono text-xs`}
@@ -55,8 +73,9 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
           <option value="custom">自定义</option>
         </FieldSelect>
       </FormRow>
-      <FormRow label="默认直链 Base URL">
+      <FormRow label="默认直链 Base URL" error={cloudBaseUrlError}>
         <FieldInput
+          spellCheck={false}
           value={defs.default_cloud_base_url}
           onChange={(e) => onPatchDefs({ default_cloud_base_url: e.target.value })}
           className={`${inputCls} font-mono text-xs`}
@@ -88,7 +107,9 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
           type="number"
           min={0}
           value={defs.default_min_video_size_mb}
-          onChange={(e) => onPatchDefs({ default_min_video_size_mb: Number(e.target.value) || 0 })}
+          onChange={(e) =>
+            onPatchDefs({ default_min_video_size_mb: Math.max(0, Number(e.target.value) || 0) })
+          }
           className={`${inputCls} font-mono text-xs w-40`}
         />
       </FormRow>
@@ -153,12 +174,13 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
       <FormRow
         label="跨盘暂存保留时长 (分钟)"
         tip="跨不同网盘移动且源盘先触发增量同步时，本地元数据暂存等待目标盘自动认领的最长时长（1–120 分钟，默认 15 分钟）"
+        error={ttlError}
       >
         <FieldInput
           type="number"
           min={1}
           max={120}
-          value={defs.cross_drive_stash_ttl_minutes ?? 15}
+          value={ttlValue}
           onChange={(e) => {
             const raw = Number(e.target.value);
             const next = Number.isFinite(raw) ? Math.min(120, Math.max(0, Math.round(raw))) : 0;
@@ -180,6 +202,8 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
         <div className="flex flex-wrap items-center gap-2">
           <FieldInput
             type="password"
+            autoComplete="off"
+            spellCheck={false}
             value={defs.tmdb_api_key ?? ''}
             onChange={(e) =>
               onPatchDefs({
@@ -193,7 +217,7 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
           <button
             type="button"
             onClick={() => onPatchDefs({ tmdb_api_key: '', clear_tmdb_api_key: true })}
-            className="rounded-lg border border-border-default bg-surface-card px-2.5 py-1.5 text-xs text-ink-secondary hover:bg-surface-subtle"
+            className={btnSecondaryCls}
           >
             清空 Key
           </button>

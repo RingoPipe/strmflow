@@ -1,6 +1,8 @@
+use super::redacted_secret_str;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateConfig {
     /// "auto" (follow active deployment channel) | "stable" | "dev"
     #[serde(default = "default_update_channel")]
@@ -19,6 +21,24 @@ pub struct UpdateConfig {
     pub watchtower_token: String,
     #[serde(default)]
     pub clear_watchtower_token: bool,
+}
+
+impl fmt::Debug for UpdateConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdateConfig")
+            .field("channel", &self.channel)
+            .field("auto_check_enabled", &self.auto_check_enabled)
+            .field("check_interval_hours", &self.check_interval_hours)
+            .field("auto_update_enabled", &self.auto_update_enabled)
+            .field("notify_on_new_version", &self.notify_on_new_version)
+            .field("watchtower_url", &self.watchtower_url)
+            .field(
+                "watchtower_token",
+                &redacted_secret_str(&self.watchtower_token),
+            )
+            .field("clear_watchtower_token", &self.clear_watchtower_token)
+            .finish()
+    }
 }
 
 fn default_update_channel() -> String {

@@ -688,4 +688,43 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
     resolveRuns([]);
     expect(await screen.findByText('暂无运行记录')).toBeInTheDocument();
   });
+
+  it('links sidebar templates toggle via aria-controls and reflects aria-busy on Save while saving', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({ id: 'wf-a11y', name: 'A11y Flow' });
+    let resolveSave!: (value: typeof wf) => void;
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-a11y/runs': () => [],
+      'PUT /api/workflows/wf-a11y': () =>
+        new Promise<typeof wf>((resolve) => {
+          resolveSave = resolve;
+        }),
+    });
+
+    renderWorkflowsPanel();
+    await screen.findByDisplayValue('A11y Flow');
+
+    const templatesBtn = screen.getByRole('button', { name: /模板/ });
+    expect(templatesBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(templatesBtn).not.toHaveAttribute('aria-controls');
+
+    await user.click(templatesBtn);
+    expect(templatesBtn).toHaveAttribute('aria-expanded', 'true');
+    const controlsId = templatesBtn.getAttribute('aria-controls');
+    expect(controlsId).toBeTruthy();
+    expect(document.getElementById(controlsId!)).toBeInTheDocument();
+
+    const saveBtn = screen.getByRole('button', { name: '保存' });
+    expect(saveBtn).not.toHaveAttribute('aria-busy');
+
+    await user.click(saveBtn);
+    const savingBtn = screen.getByRole('button', { name: /保存中/ });
+    expect(savingBtn).toBeDisabled();
+    expect(savingBtn).toHaveAttribute('aria-busy', 'true');
+
+    resolveSave(wf);
+    await screen.findByRole('button', { name: '保存' });
+  });
 });

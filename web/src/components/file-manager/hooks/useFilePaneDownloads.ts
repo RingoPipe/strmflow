@@ -17,9 +17,12 @@ export function useFilePaneDownloads({
   setBusyAction: React.Dispatch<React.SetStateAction<boolean>>;
 }) {
   const downloadTimersRef = useRef<number[]>([]);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       downloadTimersRef.current.forEach((id) => window.clearTimeout(id));
       downloadTimersRef.current = [];
     };
@@ -36,12 +39,16 @@ export function useFilePaneDownloads({
           item_ids: items.map((i) => i.id),
           format,
         });
+        if (!mountedRef.current) return;
         notify('success', `开始打包下载「${res.filename}」（共 ${res.file_count} 个文件）`);
         triggerBrowserDownload(res.download_url, res.filename);
       } catch (err: unknown) {
+        if (!mountedRef.current) return;
         notify('error', getErrorMessage(err, '打包下载失败'));
       } finally {
-        setBusyAction(false);
+        if (mountedRef.current) {
+          setBusyAction(false);
+        }
       }
     },
     [activeMedium, setBusyAction]

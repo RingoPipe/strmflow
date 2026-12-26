@@ -641,4 +641,65 @@ describe('AccountPoolTab', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('supports keyboard disclosure, aria-controls linkage, modal focus restoration, and refresh failure feedback', async () => {
+    const user = userEvent.setup();
+    const account = makeAccount({ id: 'acc-1', name: 'Primary OAuth' });
+    const pool = makePool({ id: 'pool-kbd', name: '键盘测试池', account_ids: ['acc-1'] });
+
+    installFetchRouter({
+      'GET /api/accounts': () => jsonResponse({ error: '后端刷新失败' }, 500),
+      'GET /api/pools': () => jsonResponse({ error: '后端刷新失败' }, 500),
+      'GET /api/drives': () => [],
+      'GET /api/overview': () => ({}),
+    });
+
+    render(
+      <ConfirmProvider>
+        <AccountPoolTab
+          accounts={[account]}
+          pools={[pool]}
+          healthList={[makeHealth({ account_id: 'acc-1' })]}
+        />
+      </ConfirmProvider>
+    );
+
+    // Toolbar collapse-all button references the pool list container via aria-controls
+    const collapseAllBtn = screen.getByRole('button', { name: /全部折叠/ });
+    const listId = collapseAllBtn.getAttribute('aria-controls');
+    expect(listId).toBeTruthy();
+    expect(document.getElementById(listId!)).toBeInTheDocument();
+
+    // Keyboard Enter toggles individual pool disclosure and updates aria-expanded
+    const poolToggleBtn = screen.getByRole('button', { name: '键盘测试池' });
+    const bodyId = poolToggleBtn.getAttribute('aria-controls');
+    expect(bodyId).toBeTruthy();
+    expect(document.getElementById(bodyId!)).toBeInTheDocument();
+    poolToggleBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(poolToggleBtn).toHaveAttribute('aria-expanded', 'false');
+    await user.keyboard(' ');
+    expect(poolToggleBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // Opening and closing New Pool modal via Escape restores focus to the trigger button
+    const createBtn = screen.getByRole('button', { name: /新建号池/ });
+    await user.click(createBtn);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(createBtn).toHaveFocus();
+
+    // Refresh error surfaces toast feedback without unhandled rejection
+    await user.click(screen.getByRole('button', { name: /刷新状态/ }));
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: expect.stringContaining('后端刷新失败'),
+        })
+      );
+    });
+  });
 });

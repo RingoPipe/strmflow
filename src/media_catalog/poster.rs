@@ -1,6 +1,6 @@
 use super::poster_thumb::{
-    build_local_thumb_cache_key, build_remote_thumb_cache_key, get_cached_poster_thumb,
-    thumbnail_poster_with_cache,
+    build_local_thumb_cache_key, get_cached_poster_thumb, thumbnail_poster_with_cache,
+    thumbnail_remote_poster_with_cache,
 };
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
@@ -14,6 +14,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_POSTER_BYTES: u64 = 12 * 1024 * 1024;
+const MAX_POSTER_DIR_ENTRIES: usize = 2048;
 
 #[derive(Debug, Clone, Default)]
 pub struct CatalogPosterLookup<'a> {
@@ -76,11 +77,16 @@ pub(super) fn find_local_poster_in_dir(dir: &Path) -> Option<PathBuf> {
 
     let mut best_direct: Option<(u8, String, PathBuf)> = None;
     let mut subdirs: Vec<PathBuf> = Vec::new();
-    for entry in rd.flatten() {
+    for entry in rd.flatten().take(MAX_POSTER_DIR_ENTRIES) {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let full_path = dir.join(entry.file_name());
-        let io_path = to_windows_io_path(&full_path);
         let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if io_path.is_file() {
+        if ft.is_file() {
             if content_type_for_path(&full_path).is_none() {
                 continue;
             }
@@ -95,7 +101,7 @@ pub(super) fn find_local_poster_in_dir(dir: &Path) -> Option<PathBuf> {
                     best_direct = Some((rank, lower, full_path));
                 }
             }
-        } else if io_path.is_dir() && !lower.starts_with('.') {
+        } else if ft.is_dir() && !lower.starts_with('.') {
             subdirs.push(full_path);
         }
     }
@@ -110,9 +116,15 @@ pub(super) fn find_local_poster_in_dir(dir: &Path) -> Option<PathBuf> {
             continue;
         };
         let mut best_sub: Option<(u8, String, PathBuf)> = None;
-        for ent in srd.flatten() {
+        for ent in srd.flatten().take(MAX_POSTER_DIR_ENTRIES) {
+            let Ok(ft) = ent.file_type() else {
+                continue;
+            };
+            if !ft.is_file() || ft.is_symlink() {
+                continue;
+            }
             let full = sdir.join(ent.file_name());
-            if !to_windows_io_path(&full).is_file() || content_type_for_path(&full).is_none() {
+            if content_type_for_path(&full).is_none() {
                 continue;
             }
             let lower = ent.file_name().to_string_lossy().to_ascii_lowercase();
@@ -191,8 +203,9 @@ fn read_poster_at_rel_under_root_for_width(
     }
     let mime = content_type_for_path(&canon_poster)?;
     let io_path = to_windows_io_path(&canon_poster);
-    let meta = std::fs::metadata(io_path.as_ref()).ok()?;
-    if meta.len() == 0 || meta.len() > MAX_POSTER_BYTES {
+    let file = std::fs::File::open(io_path.as_ref()).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_POSTER_BYTES {
         return None;
     }
     let cache_key = target_width.map(|tw| build_local_thumb_cache_key(&canon_poster, &meta, tw));
@@ -201,7 +214,6 @@ fn read_poster_at_rel_under_root_for_width(
             return Some(LocalPosterRead::Ready(hit));
         }
     }
-    let file = std::fs::File::open(io_path.as_ref()).ok()?;
     let mut buf = Vec::with_capacity(meta.len() as usize);
     if file
         .take(MAX_POSTER_BYTES + 1)
@@ -257,12 +269,14 @@ pub(super) fn read_confined_poster_under_roots(
 async fn finalize_remote_poster(
     cover: (Vec<u8>, &'static str),
     target_width: Option<u32>,
-) -> (Vec<u8>, &'static str) {
+) -> Option<(Vec<u8>, &'static str)> {
+    if cover.0.is_empty() || (cover.0.len() as u64) > MAX_POSTER_BYTES {
+        return None;
+    }
     let Some(tw) = target_width.filter(|&w| w > 0) else {
-        return cover;
+        return Some(cover);
     };
-    let cache_key = build_remote_thumb_cache_key(&cover.0, tw);
-    thumbnail_poster_with_cache(cover.0, cover.1, cache_key, tw).await
+    Some(thumbnail_remote_poster_with_cache(cover.0, cover.1, tw).await)
 }
 
 pub async fn resolve_catalog_poster_bytes(
@@ -337,7 +351,9 @@ pub async fn resolve_catalog_poster_bytes(
             )
             .await
             {
-                return Some(finalize_remote_poster(cover, target_width).await);
+                if let Some(poster) = finalize_remote_poster(cover, target_width).await {
+                    return Some(poster);
+                }
             }
         }
     }
@@ -354,7 +370,9 @@ pub async fn resolve_catalog_poster_bytes(
             if let Some(cover) =
                 fetch_bangumi_cover_bytes(&coord.dispatcher, &coord.db, &http, bid).await
             {
-                return Some(finalize_remote_poster(cover, target_width).await);
+                if let Some(poster) = finalize_remote_poster(cover, target_width).await {
+                    return Some(poster);
+                }
             }
         }
     }
