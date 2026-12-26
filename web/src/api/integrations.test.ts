@@ -23,26 +23,43 @@ describe('integrationsApi submodules', () => {
     };
 
     await integrationsApi.testEmbyServer(embyServer, { signal: controller.signal });
+    await integrationsApi.auditEmbyServer(
+      'emby/1',
+      { task_id: 'task-1', check_302: true, sample_limit: 20, timeout_ms: 3000 },
+      { signal: controller.signal }
+    );
     await integrationsApi.inspectEmbyForceRefresh('/Movies/Matrix', { signal: controller.signal });
-    await integrationsApi.embyForceRefresh({
-      server_id: 'emby-1',
-      target_path: '/Movies/Matrix',
-      refresh_mode: 'refresh_metadata',
-      cloud_meta_sync: 'missing_only',
-      replace_all_metadata: true,
-      replace_all_images: false,
-    });
+    await integrationsApi.embyForceRefresh(
+      {
+        server_id: 'emby-1',
+        target_path: '/Movies/Matrix',
+        refresh_mode: 'refresh_metadata',
+        cloud_meta_sync: 'missing_only',
+        replace_all_metadata: true,
+        replace_all_images: false,
+      },
+      { signal: controller.signal }
+    );
 
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       'POST /api/emby/test',
+      'POST /api/emby/emby%2F1/audit',
       'POST /api/emby/force-refresh/inspect',
       'POST /api/emby/force-refresh',
     ]);
     expect(calls[0].body).toEqual(embyServer);
-    expect(calls[1].body).toEqual({ target_path: '/Movies/Matrix' });
-    expect(calls[2].body.refresh_mode).toBe('refresh_metadata');
+    expect(calls[1].body).toEqual({
+      task_id: 'task-1',
+      check_302: true,
+      sample_limit: 20,
+      timeout_ms: 3000,
+    });
+    expect(calls[2].body).toEqual({ target_path: '/Movies/Matrix' });
+    expect(calls[3].body.refresh_mode).toBe('refresh_metadata');
     expect((fetchMock.mock.calls[0][1] as RequestInit | undefined)?.signal).toBe(controller.signal);
     expect((fetchMock.mock.calls[1][1] as RequestInit | undefined)?.signal).toBe(controller.signal);
+    expect((fetchMock.mock.calls[2][1] as RequestInit | undefined)?.signal).toBe(controller.signal);
+    expect((fetchMock.mock.calls[3][1] as RequestInit | undefined)?.signal).toBe(controller.signal);
   });
 
   it('routes MoviePilot connectivity, template sync, and parse endpoints with AbortSignal', async () => {

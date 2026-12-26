@@ -98,13 +98,13 @@ pub(in crate::integrations) async fn test_emby_server(
 ) -> Result<EmbyTestResult> {
     let client = EmbyClient::from_server(dispatcher, srv);
     if client.base.is_empty() || client.api_key.is_empty() {
-        bail!("请先填写 Emby 地址与 API Key");
+        bail!("请先填写 {} 地址与 API Key", srv.server_type.display_name());
     }
     let info = fetch_system_info(&client, &srv.name).await?;
     let server_name = info
         .get("ServerName")
         .and_then(|v| v.as_str())
-        .unwrap_or("Emby")
+        .unwrap_or(srv.server_type.display_name())
         .to_string();
     let version = info
         .get("Version")

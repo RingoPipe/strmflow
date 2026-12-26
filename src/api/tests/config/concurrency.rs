@@ -300,6 +300,7 @@ async fn test_put_config_concurrent_non_overlapping_saves_merge_and_preserve_rot
     init_cfg.emby_servers = vec![EmbyServerConfig {
         id: "emby-1".to_string(),
         name: "Main Emby".to_string(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: "http://127.0.0.1:8096".to_string(),
         public_host: String::new(),

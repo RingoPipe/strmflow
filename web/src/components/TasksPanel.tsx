@@ -15,6 +15,7 @@ interface TasksPanelProps {
   presetDraft: SyncTask | null;
   onClearPresetDraft: () => void;
   onOpenDriveDuplicates: (driveId: string) => void;
+  onOpenLibraryAudit?: (taskId: string) => void;
 }
 
 export function TasksPanel(props: TasksPanelProps) {
@@ -29,6 +30,7 @@ function TasksPanelContent({
   presetDraft,
   onClearPresetDraft,
   onOpenDriveDuplicates,
+  onOpenLibraryAudit,
 }: TasksPanelProps & { config: AppConfig }) {
   const tasks = useTasks();
   const drives = useDrives();
@@ -68,8 +70,21 @@ function TasksPanelContent({
       onCloneTask: editor.openCloneTask,
       onRunTask: (task: SyncTask, mode: Parameters<typeof editor.runTask>[1], dryRun: boolean) =>
         void editor.runTask(task, mode, dryRun),
+      onOpenLibraryAudit: onOpenLibraryAudit
+        ? (task: SyncTask) => onOpenLibraryAudit(task.id)
+        : undefined,
     }),
-    [tasks, drives, pools, accounts, activeJobs, editor, syncingAll, handleSyncAllIncremental]
+    [
+      tasks,
+      drives,
+      pools,
+      accounts,
+      activeJobs,
+      editor,
+      syncingAll,
+      handleSyncAllIncremental,
+      onOpenLibraryAudit,
+    ]
   );
 
   return (

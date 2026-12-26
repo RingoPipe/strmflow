@@ -6,10 +6,29 @@ fn default_delay_1() -> u64 {
     1
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaServerType {
+    #[default]
+    Emby,
+    Jellyfin,
+}
+
+impl MediaServerType {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Emby => "Emby",
+            Self::Jellyfin => "Jellyfin",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbyServerConfig {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub server_type: MediaServerType,
     pub enabled: bool,
     pub host: String,
     #[serde(default)]

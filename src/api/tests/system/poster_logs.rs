@@ -80,6 +80,7 @@ async fn test_proxy_emby_poster_endpoint_hardening() {
     cfg.emby_servers = vec![EmbyServerConfig {
         id: "emby-test".into(),
         name: "Stub Emby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),

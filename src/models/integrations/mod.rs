@@ -13,7 +13,7 @@ mod webhook;
 mod tests;
 
 pub use common::{PathRule, RegexMappingRule};
-pub use emby::{EmbyServerConfig, EmbyWebhookPluginConfig};
+pub use emby::{EmbyServerConfig, EmbyWebhookPluginConfig, MediaServerType};
 pub use moviepilot::MoviePilotConfig;
 pub use notify::{CustomMessageNotifyConfig, WeChatChannelConfig};
 pub use targets::{AlistTarget, RcloneTarget};

@@ -54,8 +54,17 @@ fn build_snapshot_cache_key_filters_inactive_and_normalizes_urls() {
     let key = build_snapshot_cache_key(&servers, 16);
     assert_eq!(
         key,
-        "16;srv-1|http://127.0.0.1:8096|https://emby.example.com|Main"
+        "16;srv-1|Emby|http://127.0.0.1:8096|https://emby.example.com|Main"
     );
+
+    let mut toggled = servers.clone();
+    toggled[0].server_type = crate::models::MediaServerType::Jellyfin;
+    let toggled_key = build_snapshot_cache_key(&toggled, 16);
+    assert_eq!(
+        toggled_key,
+        "16;srv-1|Jellyfin|http://127.0.0.1:8096|https://emby.example.com|Main"
+    );
+    assert_ne!(key, toggled_key);
 }
 
 #[test]

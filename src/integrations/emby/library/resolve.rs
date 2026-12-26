@@ -20,6 +20,7 @@ pub(in crate::integrations) async fn resolve_emby_library_name(
     }
     let cache_key = EmbyLibraryFoldersKey {
         server_id: client.server_id.to_string(),
+        server_type: client.server_type,
         base_host: client.base.to_string(),
     };
 

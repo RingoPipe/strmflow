@@ -106,6 +106,7 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-wire".into(),
         name: "Emby Wire".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: stored_origin.clone(),
         public_host: String::new(),

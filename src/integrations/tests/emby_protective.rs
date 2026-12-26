@@ -60,6 +60,7 @@ async fn test_emby_server_info_libraries_and_error_handling() {
     let mut srv = EmbyServerConfig {
         id: "e1".into(),
         name: "Main".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}/", addr),
         public_host: String::new(),
@@ -148,6 +149,7 @@ async fn test_emby_notify_filtering_manual_fallback_and_poster_validation() {
     let srv = EmbyServerConfig {
         id: "emby-a".into(),
         name: "Emby-A".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}/", addr),
         public_host: "https://emby.example.com/".into(),

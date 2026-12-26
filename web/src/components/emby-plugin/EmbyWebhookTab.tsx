@@ -3,6 +3,7 @@ import { FieldInput, FormRow, Switch } from '../ui/FormControls';
 import { MetaTag } from '../ui/PrecisionPrimitives';
 import { Panel } from '../ui/Layout';
 import { btnSecondaryCls, inputCls } from '../ui/styles';
+import { JELLYFIN_WEBHOOK_TEMPLATE } from './embyPluginHelpers';
 import type {
   EmbyServerWebhookUrl,
   EmbyWebhookConfig,
@@ -25,10 +26,10 @@ export function EmbyWebhookTab({
   onResetSecret,
 }: EmbyWebhookTabProps) {
   return (
-    <Panel title="Emby Webhook 接收端配置">
+    <Panel title="Emby / Jellyfin Webhook 接收端配置">
       <div className="max-w-2xl space-y-1">
         <FormRow
-          label="回调接收 URL"
+          label="Emby 回调 URL"
           tip="通用回调地址，兼容单节点或按名称/路径自动匹配"
           extra="请求格式选 application/json；已保存密钥不回显，可点重置密钥生成新地址。"
         >
@@ -36,12 +37,45 @@ export function EmbyWebhookTab({
             <FieldInput
               readOnly
               value={webhookUrlInfo.inboundUrl}
-              className={`${inputCls} font-mono text-xs flex-1 bg-slate-50 dark:bg-surface-canvas`}
+              className={`${inputCls} font-mono text-xs flex-1 bg-surface-subtle dark:bg-surface-canvas`}
             />
             {webhookUrlInfo.hasVisibleSecret && <CopyButton text={webhookUrlInfo.inboundUrl} />}
             <button type="button" onClick={onResetSecret} className={btnSecondaryCls}>
               重置密钥
             </button>
+          </div>
+        </FormRow>
+        <FormRow
+          label="Jellyfin 回调 URL"
+          tip="Jellyfin Webhook Plugin 专属别名（与 Emby 共享同一密钥校验与路径安全隔离）"
+          extra="在 Jellyfin Webhook 插件中添加 Generic Destination，勾选 ItemAdded / ItemDeleted，请求头设置 Content-Type: application/json。"
+        >
+          <div className="flex gap-1.5">
+            <FieldInput
+              readOnly
+              value={webhookUrlInfo.jellyfinInboundUrl}
+              className={`${inputCls} font-mono text-xs flex-1 bg-surface-subtle dark:bg-surface-canvas`}
+            />
+            {webhookUrlInfo.hasVisibleSecret && (
+              <CopyButton text={webhookUrlInfo.jellyfinInboundUrl} />
+            )}
+          </div>
+        </FormRow>
+        <FormRow
+          group
+          label="Jellyfin 模板片段"
+          tip="复制到 Jellyfin Webhook Plugin 的 Template 文本框中即可支持入库通知与同步删除"
+        >
+          <div className="rounded-lg border border-border-default bg-surface-subtle/60 dark:bg-surface-canvas p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11.5px] font-medium text-ink-secondary">
+                Jellyfin Webhook Plugin JSON Template
+              </span>
+              <CopyButton text={JELLYFIN_WEBHOOK_TEMPLATE} />
+            </div>
+            <pre className="text-[11.5px] leading-5 font-mono text-ink-secondary overflow-x-auto whitespace-pre">
+              {JELLYFIN_WEBHOOK_TEMPLATE}
+            </pre>
           </div>
         </FormRow>
         {serverWebhookUrls.length >= 2 && (

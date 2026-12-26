@@ -73,6 +73,7 @@ async fn test_emby_webhook_multipart_enriches_library_metadata_and_poster() {
     cfg.emby_webhook.callback_secret = "mp-secret".into();
     cfg.emby_webhook.push_library_new_to_notify = true;
     cfg.emby_servers.push(EmbyServerConfig {
+        server_type: crate::models::MediaServerType::Emby,
         id: "emby-1".into(),
         name: "Genshin".into(),
         host: format!("http://{}", addr),
@@ -174,6 +175,7 @@ async fn test_emby_force_refresh_rejects_unmatched_http_url_without_calling_emby
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-primary".into(),
         name: "Primary".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -344,6 +346,7 @@ async fn test_emby_force_refresh_inspect_and_pre_pull_keeps_sync_state_consisten
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-local".into(),
         name: "LocalEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -701,6 +704,7 @@ async fn test_emby_force_refresh_partial_failure_returns_counts_and_warn_log() {
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-ok".into(),
         name: "Primary".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", ok_addr),
         public_host: String::new(),
@@ -715,6 +719,7 @@ async fn test_emby_force_refresh_partial_failure_returns_counts_and_warn_log() {
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-bad".into(),
         name: "Secondary".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", bad_addr),
         public_host: String::new(),
@@ -887,6 +892,7 @@ async fn test_emby_debounced_season_drop_defers_enrichment_and_runs_single_pass_
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-debounce".into(),
         name: "MockEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),

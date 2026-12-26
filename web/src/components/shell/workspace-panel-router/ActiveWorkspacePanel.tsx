@@ -16,13 +16,19 @@ import {
 import type { WorkspacePanelRouterProps } from './types';
 
 export function ActiveWorkspacePanel({ activeTab, presets, actions }: WorkspacePanelRouterProps) {
-  const { taskDraft: presetTaskDraft, dupDriveId: presetDupDriveId } = presets;
+  const {
+    taskDraft: presetTaskDraft,
+    dupDriveId: presetDupDriveId,
+    auditTaskId: presetAuditTaskId,
+  } = presets;
   const {
     onNavigate,
     onClearPresetDupDriveId,
     onCreateTaskFromFolders,
     onClearPresetDraft,
     onOpenDriveDuplicates,
+    onOpenLibraryAudit,
+    onClearPresetAuditTaskId,
     onOpenApprovalsModal,
   } = actions;
 
@@ -63,6 +69,7 @@ export function ActiveWorkspacePanel({ activeTab, presets, actions }: WorkspaceP
           presetDraft={presetTaskDraft}
           onClearPresetDraft={onClearPresetDraft}
           onOpenDriveDuplicates={onOpenDriveDuplicates}
+          onOpenLibraryAudit={onOpenLibraryAudit}
         />
       );
     case 'workflows':
@@ -72,7 +79,12 @@ export function ActiveWorkspacePanel({ activeTab, presets, actions }: WorkspaceP
     case 'storage':
       return <StoragePanel />;
     case 'emby':
-      return <EmbyPluginPanel />;
+      return (
+        <EmbyPluginPanel
+          presetAuditTaskId={presetAuditTaskId}
+          onClearPresetAuditTaskId={onClearPresetAuditTaskId}
+        />
+      );
     case 'notify':
       return <NotifyPipelinesPanel />;
     case 'settings':

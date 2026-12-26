@@ -230,16 +230,24 @@ describe('EmbyPluginPanel', () => {
 
     await user.click(screen.getByRole('tab', { name: 'Webhook 回调与同步删除' }));
 
-    const urlInput = screen.getByLabelText('回调接收 URL');
+    const urlInput = screen.getByLabelText('Emby 回调 URL');
     expect(urlInput).toHaveAttribute('readonly');
     expect(urlInput).toHaveValue(
       'https://strm.example.com/api/webhook/emby?token=<已隐藏，留空保持不变，点击重置生成新密钥>'
+    );
+    const jellyfinUrlInput = screen.getByLabelText('Jellyfin 回调 URL');
+    expect(jellyfinUrlInput).toHaveAttribute('readonly');
+    expect(jellyfinUrlInput).toHaveValue(
+      'https://strm.example.com/api/webhook/jellyfin?token=<已隐藏，留空保持不变，点击重置生成新密钥>'
     );
 
     // Reset secret reveals token in URL and enables save
     await user.click(screen.getByRole('button', { name: '重置密钥' }));
     expect((urlInput as HTMLInputElement).value).toMatch(
       /^https:\/\/strm\.example\.com\/api\/webhook\/emby\?token=[0-9a-f]{32}$/
+    );
+    expect((jellyfinUrlInput as HTMLInputElement).value).toMatch(
+      /^https:\/\/strm\.example\.com\/api\/webhook\/jellyfin\?token=[0-9a-f]{32}$/
     );
 
     // Toggle sync_delete_enabled reveals exclude dirs field
@@ -317,5 +325,29 @@ describe('EmbyPluginPanel', () => {
     const discardBar = screen.getByRole('region', { name: '未保存修改操作栏' });
     await user.click(within(discardBar).getByRole('button', { name: '放弃修改' }));
     expect(screen.queryByRole('region', { name: '未保存修改操作栏' })).not.toBeInTheDocument();
+  });
+
+  it('opens the audit tab directly when presetAuditTaskId is provided', () => {
+    const onClearPresetAuditTaskId = vi.fn();
+    setAppDomainsStateForTest({
+      config: makeConfig({ emby_servers: [makeEmbyServer()] }),
+      tasks: [makeTask({ id: 'task-audit-1', name: '审计任务', strm_output_dir: '/data/strm/A' })],
+    });
+
+    render(
+      <ConfirmProvider>
+        <EmbyPluginPanel
+          presetAuditTaskId="task-audit-1"
+          onClearPresetAuditTaskId={onClearPresetAuditTaskId}
+        />
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByRole('tab', { name: '媒体库体检' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    expect(screen.getByText('媒体库与本地 STRM 一致性体检')).toBeInTheDocument();
+    expect(onClearPresetAuditTaskId).toHaveBeenCalledTimes(1);
   });
 });

@@ -768,6 +768,7 @@ fn test_prefix_mapping_trailing_slashes_sibling_boundaries_and_windows_roots() {
     let mk_srv = |id: &str, name: &str, enabled: bool, rules: Vec<PathRule>| EmbyServerConfig {
         id: id.into(),
         name: name.into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled,
         host: "http://127.0.0.1:8096".into(),
         public_host: String::new(),
@@ -886,6 +887,7 @@ fn test_resolve_emby_webhook_server_precedence_and_unknown_guard() {
         EmbyServerConfig {
             id: id.into(),
             name: name.into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled,
             host: format!("http://127.0.0.1/{}", id),
             public_host: format!("https://{}.example.com", id),

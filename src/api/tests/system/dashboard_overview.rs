@@ -93,6 +93,7 @@ async fn test_dashboard_media_include_emby_false_skips_emby_fanout() {
     cfg.emby_servers = vec![EmbyServerConfig {
         id: "emby-test".into(),
         name: "Mock Emby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),

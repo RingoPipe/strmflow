@@ -35,6 +35,7 @@ async fn test_notify_emby_changes_dispatches_servers_concurrently() {
             let _ = axum::serve(listener, app).await;
         }));
         servers.push(EmbyServerConfig {
+            server_type: crate::models::MediaServerType::Emby,
             id: format!("emby_{}", i),
             name: format!("Emby-{}", i),
             enabled: true,
@@ -141,6 +142,7 @@ async fn test_notify_emby_changes_and_manual_force_refresh_concurrent() {
             let _ = axum::serve(listener, app).await;
         }));
         servers.push(EmbyServerConfig {
+            server_type: crate::models::MediaServerType::Emby,
             id: format!("srv-{}", idx + 1),
             name: format!("Emby-{}", idx + 1),
             enabled: true,
@@ -389,6 +391,7 @@ async fn test_strm_assistant_external_subtitle_sync_manual_and_auto() {
     let srv = EmbyServerConfig {
         id: "emby-sa".into(),
         name: "Genshin".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -600,6 +603,7 @@ async fn test_manual_force_refresh_reverse_maps_emby_container_subtitle_path() {
     let srv = EmbyServerConfig {
         id: "emby-container".into(),
         name: "ContainerEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -686,6 +690,7 @@ async fn test_manual_force_refresh_preserves_partial_logs_and_errors_when_all_fa
     let ok_srv = EmbyServerConfig {
         id: "srv-ok".into(),
         name: "EmbyOK".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", ok_addr),
         public_host: String::new(),
@@ -700,6 +705,7 @@ async fn test_manual_force_refresh_preserves_partial_logs_and_errors_when_all_fa
     let fail_srv = EmbyServerConfig {
         id: "srv-fail".into(),
         name: "EmbyFail".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", fail_addr),
         public_host: String::new(),

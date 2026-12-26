@@ -1,3 +1,4 @@
+use crate::models::MediaServerType;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,7 @@ const EMBY_LIBRARY_FOLDERS_CACHE_TTL: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(in crate::integrations) struct EmbyLibraryFoldersKey {
     pub(in crate::integrations::emby) server_id: String,
+    pub(in crate::integrations::emby) server_type: MediaServerType,
     pub(in crate::integrations::emby) base_host: String,
 }
 

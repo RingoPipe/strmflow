@@ -7,6 +7,7 @@ mod sync;
 mod transfer;
 mod types;
 
+pub(crate) use blocking::check_blocking_fs_cancelled;
 pub use blocking::{
     is_blocking_fs_timeout_error, is_blocking_fs_unavailable_error, run_blocking_fs,
     run_blocking_fs_cancellable, BlockingFsTier, BLOCKING_FS_BULK_TIMEOUT,

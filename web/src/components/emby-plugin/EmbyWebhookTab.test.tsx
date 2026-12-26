@@ -20,6 +20,9 @@ function makeUrlInfo(overrides: Partial<EmbyWebhookUrlInfo> = {}): EmbyWebhookUr
     baseUrl: 'https://strm.example.com/api/webhook/emby',
     inboundUrl:
       'https://strm.example.com/api/webhook/emby?token=<已隐藏，留空保持不变，点击重置生成新密钥>',
+    jellyfinBaseUrl: 'https://strm.example.com/api/webhook/jellyfin',
+    jellyfinInboundUrl:
+      'https://strm.example.com/api/webhook/jellyfin?token=<已隐藏，留空保持不变，点击重置生成新密钥>',
     hasVisibleSecret: false,
     ...overrides,
   };
@@ -40,9 +43,12 @@ describe('EmbyWebhookTab', () => {
       />
     );
 
-    const urlInput = screen.getByLabelText('回调接收 URL');
+    const urlInput = screen.getByLabelText('Emby 回调 URL');
     expect(urlInput).toHaveAttribute('readonly');
-    expect(screen.queryByRole('button', { name: '复制' })).not.toBeInTheDocument();
+    const jfUrlInput = screen.getByLabelText('Jellyfin 回调 URL');
+    expect(jfUrlInput).toHaveAttribute('readonly');
+    // Only the Jellyfin JSON template copy button is visible when secret is hidden
+    expect(screen.getAllByRole('button', { name: '复制' })).toHaveLength(1);
     expect(screen.queryByLabelText('排除保护关键词')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '重置密钥' }));
@@ -84,8 +90,9 @@ describe('EmbyWebhookTab', () => {
       />
     );
 
-    const copyBtn = screen.getByRole('button', { name: '复制' });
-    await user.click(copyBtn);
+    const copyBtns = screen.getAllByRole('button', { name: '复制' });
+    expect(copyBtns).toHaveLength(3);
+    await user.click(copyBtns[0]);
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(inboundUrl);
     });
@@ -150,8 +157,9 @@ describe('EmbyWebhookTab', () => {
     expect(screen.getByText('已停用')).toBeInTheDocument();
 
     const copyButtons = screen.getAllByRole('button', { name: '复制' });
-    expect(copyButtons).toHaveLength(3);
-    await user.click(copyButtons[2]);
+    // Emby URL + Jellyfin URL + Jellyfin JSON template + 2 per-server URLs
+    expect(copyButtons).toHaveLength(5);
+    await user.click(copyButtons[4]);
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(serverUrlsVisible[1].inboundUrl);
     });
@@ -187,6 +195,7 @@ describe('EmbyWebhookTab', () => {
     );
 
     expect(screen.getByRole('group', { name: '按服务器专属回调 URL' }).tagName).toBe('FIELDSET');
-    expect(screen.queryByRole('button', { name: '复制' })).not.toBeInTheDocument();
+    // Only the static Jellyfin JSON template copy button remains when secret is masked
+    expect(screen.getAllByRole('button', { name: '复制' })).toHaveLength(1);
   });
 });

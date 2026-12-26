@@ -5,7 +5,15 @@ import { storageIntegrationsApi } from './integrations/storage';
 import { telegramIntegrationsApi } from './integrations/telegram';
 
 export type {
+  AuditGhostItem,
+  AuditInvalidStrm,
+  AuditProbeCategory,
+  AuditProbeSample,
+  AuditProbeSummary,
+  AuditUnindexedStrm,
   CloudMetaSyncPolicy,
+  EmbyAuditReport,
+  EmbyAuditRequest,
   EmbyForceRefreshInspectResp,
   EmbyForceRefreshMatchedTask,
   EmbyManualRefreshMode,

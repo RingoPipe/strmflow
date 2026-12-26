@@ -28,6 +28,7 @@ async fn test_emby_delete_webhook_respects_blocking_fs_semaphore_and_confinement
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby1".into(),
         name: "Emby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: "http://127.0.0.1:8096".into(),
         public_host: String::new(),
@@ -141,6 +142,7 @@ async fn test_emby_delete_webhook_supports_secondary_server_trailing_slash_and_c
         EmbyServerConfig {
             id: "emby-1".into(),
             name: "PrimaryEmby".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: "http://127.0.0.1:8096".into(),
             public_host: String::new(),
@@ -158,6 +160,7 @@ async fn test_emby_delete_webhook_supports_secondary_server_trailing_slash_and_c
         EmbyServerConfig {
             id: "emby-2".into(),
             name: "SecondaryEmby".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: "http://127.0.0.1:8097".into(),
             public_host: String::new(),
@@ -270,6 +273,7 @@ async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-guard".into(),
         name: "GuardEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: "http://127.0.0.1:8096".into(),
         public_host: String::new(),
@@ -507,6 +511,7 @@ async fn test_emby_delete_webhook_fails_closed_on_sqlite_timeout_and_shutdown_fa
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-fault".into(),
         name: "FaultEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: "http://127.0.0.1:8096".into(),
         public_host: String::new(),
@@ -656,6 +661,7 @@ async fn test_emby_delete_webhook_returns_500_on_non_notfound_filesystem_io_erro
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-io".into(),
         name: "IoEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: "http://127.0.0.1:8096".into(),
         public_host: String::new(),

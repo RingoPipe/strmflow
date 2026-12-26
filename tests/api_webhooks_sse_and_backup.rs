@@ -1215,6 +1215,7 @@ async fn test_gd_webhook_change_dispatch_and_emby_webhook_poster_guardrails() {
     cfg_for_put.emby_servers = vec![EmbyServerConfig {
         id: "emby-poster-1".to_string(),
         name: "StubEmby".to_string(),
+        server_type: strmflow::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", emby_addr),
         public_host: String::new(),

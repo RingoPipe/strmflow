@@ -1,3 +1,4 @@
+mod audit;
 mod client;
 mod cover;
 mod enrich;
@@ -10,6 +11,11 @@ mod subtitles;
 mod tests;
 
 pub use crate::models::EmbyLibraryBrief;
+pub use audit::{
+    audit_emby_library, resolve_confined_audit_roots, scan_local_strms_sync, AuditGhostItem,
+    AuditInvalidStrm, AuditProbeCategory, AuditProbeSample, AuditProbeSummary, AuditUnindexedStrm,
+    EmbyAuditReport, EmbyAuditRequest, LocalStrmScanResult,
+};
 pub use client::EmbyTestResult;
 pub(super) use client::{test_emby_server, EmbyClient, MAX_CONCURRENT_EMBY_SERVERS};
 pub(crate) use cover::fetch_tmdb_cover_bytes;

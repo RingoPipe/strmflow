@@ -16,6 +16,7 @@ async fn test_incremental_sync_create_rename_delete_and_downstream_dispatch() {
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby1".to_string(),
         name: "MockEmby".to_string(),
+        server_type: strmflow::models::MediaServerType::Emby,
         enabled: true,
         host: h.mock.base_url.clone(),
         public_host: String::new(),

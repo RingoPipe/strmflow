@@ -42,6 +42,7 @@ function AppShell() {
 
   const [presetTaskDraft, setPresetTaskDraft] = useState<SyncTask | null>(null);
   const [presetDupDriveId, setPresetDupDriveId] = useState<string>('');
+  const [presetAuditTaskId, setPresetAuditTaskId] = useState<string>('');
   const [showApprovalsModal, setShowApprovalsModal] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
@@ -60,6 +61,7 @@ function AppShell() {
   const handleResetUiState = useCallback(() => {
     setPresetTaskDraft(null);
     setPresetDupDriveId('');
+    setPresetAuditTaskId('');
     setShowApprovalsModal(false);
     setCommandPaletteOpen(false);
     setMobileNavOpen(false);
@@ -131,12 +133,25 @@ function AppShell() {
     [navigateTab]
   );
 
+  const handleOpenLibraryAudit = useCallback(
+    (taskId: string) => {
+      setPresetAuditTaskId(taskId);
+      navigateTab('emby');
+    },
+    [navigateTab]
+  );
+
+  const handleClearPresetAuditTaskId = useCallback(() => {
+    setPresetAuditTaskId('');
+  }, []);
+
   const routerPresets = useMemo(
     () => ({
       taskDraft: presetTaskDraft,
       dupDriveId: presetDupDriveId,
+      auditTaskId: presetAuditTaskId,
     }),
-    [presetTaskDraft, presetDupDriveId]
+    [presetTaskDraft, presetDupDriveId, presetAuditTaskId]
   );
 
   const routerActions = useMemo(
@@ -147,6 +162,8 @@ function AppShell() {
       onCreateTaskFromFolders: handleCreateTaskFromFolders,
       onClearPresetDraft: handleClearPresetDraft,
       onOpenDriveDuplicates: handleOpenDriveDuplicates,
+      onOpenLibraryAudit: handleOpenLibraryAudit,
+      onClearPresetAuditTaskId: handleClearPresetAuditTaskId,
       onOpenApprovalsModal: handleOpenApprovalsModal,
     }),
     [
@@ -156,6 +173,8 @@ function AppShell() {
       handleCreateTaskFromFolders,
       handleClearPresetDraft,
       handleOpenDriveDuplicates,
+      handleOpenLibraryAudit,
+      handleClearPresetAuditTaskId,
       handleOpenApprovalsModal,
     ]
   );

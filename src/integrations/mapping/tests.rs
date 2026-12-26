@@ -63,6 +63,7 @@ fn make_emby_server(
     EmbyServerConfig {
         id: id.to_string(),
         name: name.to_string(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: host.to_string(),
         public_host: String::new(),

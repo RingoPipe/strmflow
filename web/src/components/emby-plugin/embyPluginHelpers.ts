@@ -4,6 +4,21 @@ import type { EmbyPathMapping, EmbyServerWebhookUrl, EmbyWebhookUrlInfo } from '
 
 export const HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER = '<已隐藏，留空保持不变，点击重置生成新密钥>';
 
+export const JELLYFIN_WEBHOOK_TEMPLATE = `{
+  "NotificationType": "{{NotificationType}}",
+  "Name": "{{Name}}",
+  "ItemId": "{{ItemId}}",
+  "ItemType": "{{ItemType}}",
+  "Path": "{{Path}}",
+  "ServerId": "{{ServerId}}",
+  "ServerName": "{{ServerName}}",
+  "SeriesName": "{{SeriesName}}",
+  "SeriesId": "{{SeriesId}}",
+  "SeasonNumber": "{{SeasonNumber}}",
+  "EpisodeNumber": "{{EpisodeNumber}}",
+  "Year": "{{Year}}"
+}`;
+
 export function generateRandomSecretHex(bytes = 16): string {
   const buf = new Uint8Array(bytes);
   crypto.getRandomValues(buf);
@@ -17,6 +32,7 @@ export function createDefaultEmbyServer(
   return {
     id: `emby-${now}`,
     name: existingCount === 0 ? '主 Emby' : 'Emby 从节点',
+    server_type: 'emby',
     enabled: true,
     host: 'http://127.0.0.1:8096',
     public_host: '',
@@ -79,22 +95,26 @@ export function buildEmbyWebhookUrl(
   callbackSecret: string,
   serverId?: string
 ): EmbyWebhookUrlInfo {
-  const baseUrl = `${(publicUrl?.trim() || origin).replace(/\/+$/, '')}/api/webhook/emby`;
+  const originBase = (publicUrl?.trim() || origin).replace(/\/+$/, '');
+  const baseUrl = `${originBase}/api/webhook/emby`;
+  const jellyfinBaseUrl = `${originBase}/api/webhook/jellyfin`;
   const trimmedSecret = callbackSecret.trim();
   const hasVisibleSecret = trimmedSecret.length > 0;
   const trimmedServerId = serverId?.trim() ?? '';
   const serverSuffix = trimmedServerId ? `&server_id=${encodeURIComponent(trimmedServerId)}` : '';
-  const inboundUrl = hasVisibleSecret
-    ? `${baseUrl}?token=${encodeURIComponent(trimmedSecret)}${serverSuffix}`
-    : `${baseUrl}?token=${HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER}${serverSuffix}`;
-  return { baseUrl, inboundUrl, hasVisibleSecret };
+  const tokenParam = hasVisibleSecret
+    ? encodeURIComponent(trimmedSecret)
+    : HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER;
+  const inboundUrl = `${baseUrl}?token=${tokenParam}${serverSuffix}`;
+  const jellyfinInboundUrl = `${jellyfinBaseUrl}?token=${tokenParam}${serverSuffix}`;
+  return { baseUrl, inboundUrl, jellyfinBaseUrl, jellyfinInboundUrl, hasVisibleSecret };
 }
 
 export function buildEmbyServerWebhookUrls(
   publicUrl: string | undefined,
   origin: string,
   callbackSecret: string,
-  servers: Pick<EmbyServerConfig, 'id' | 'name' | 'enabled'>[]
+  servers: Pick<EmbyServerConfig, 'id' | 'name' | 'enabled' | 'server_type'>[]
 ): EmbyServerWebhookUrl[] {
   const validServers = servers.filter((srv) => srv.id.trim().length > 0);
   if (validServers.length < 2) {
@@ -102,12 +122,14 @@ export function buildEmbyServerWebhookUrls(
   }
   return validServers.map((srv) => {
     const trimmedId = srv.id.trim();
-    const { inboundUrl } = buildEmbyWebhookUrl(publicUrl, origin, callbackSecret, trimmedId);
+    const urls = buildEmbyWebhookUrl(publicUrl, origin, callbackSecret, trimmedId);
+    const isJellyfin = srv.server_type === 'jellyfin';
     return {
       serverId: trimmedId,
       serverName: srv.name.trim() || trimmedId,
+      serverType: srv.server_type ?? 'emby',
       enabled: srv.enabled,
-      inboundUrl,
+      inboundUrl: isJellyfin ? urls.jellyfinInboundUrl : urls.inboundUrl,
     };
   });
 }

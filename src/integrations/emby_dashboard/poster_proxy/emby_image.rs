@@ -42,15 +42,13 @@ pub(in crate::integrations) async fn proxy_emby_image_variant(
         other => bail!("不支持的 Emby 图片类型: {}", other),
     };
     let base_host = normalize_base_url(&srv.host);
-    let target_url = format!(
-        "{}/emby/Items/{}/Images/{}",
-        base_host, item_id, clean_variant
-    );
-    dispatcher.validate_outbound_url(&target_url)?;
+    let client = EmbyClient::from_server(dispatcher, srv);
+    let path = format!("/emby/Items/{}/Images/{}", item_id, clean_variant);
+    client.validated_url(&path)?;
 
     let cache_key = format!(
-        "emby_img|{}|{}|{}|{}|{}|{}",
-        srv.id, base_host, item_id, clean_variant, max_width, quality
+        "emby_img|{}|{:?}|{}|{}|{}|{}|{}",
+        srv.id, srv.server_type, base_host, item_id, clean_variant, max_width, quality
     );
     if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
         return Ok(hit);
@@ -68,8 +66,6 @@ pub(in crate::integrations) async fn proxy_emby_image_variant(
         .await
         .map_err(|_| anyhow::anyhow!("远端封面并发控制已关闭"))?;
 
-    let client = EmbyClient::from_server(dispatcher, srv);
-    let path = format!("/emby/Items/{}/Images/{}", item_id, clean_variant);
     let max_w_str = max_width.to_string();
     let qual_str = quality.to_string();
     let query = vec![
@@ -116,13 +112,15 @@ async fn proxy_emby_poster_with_options(
 ) -> Result<(Vec<u8>, &'static str)> {
     validate_emby_item_id(item_id)?;
     let base_host = normalize_base_url(&srv.host);
-    let target_url = format!("{}/emby/Items/{}/Images/Primary", base_host, item_id);
-    dispatcher.validate_outbound_url(&target_url)?;
+    let client = EmbyClient::from_server(dispatcher, srv);
+    let path = format!("/emby/Items/{}/Images/Primary", item_id);
+    client.validated_url(&path)?;
 
     let clean_tag = tag.map(str::trim).filter(|t| is_valid_poster_tag(t));
     let cache_key = format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{:?}|{}|{}|{}|{}",
         srv.id,
+        srv.server_type,
         base_host,
         item_id,
         clean_tag.unwrap_or(""),
@@ -144,8 +142,6 @@ async fn proxy_emby_poster_with_options(
         .await
         .map_err(|_| anyhow::anyhow!("远端封面并发控制已关闭"))?;
 
-    let client = EmbyClient::from_server(dispatcher, srv);
-    let path = format!("/emby/Items/{}/Images/Primary", item_id);
     let mut query: Vec<(&str, &str)> = if prefer_webp {
         vec![("maxWidth", "240"), ("quality", "80"), ("format", "webp")]
     } else {

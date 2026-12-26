@@ -441,6 +441,7 @@ async fn test_config_secret_redaction_preservation_clearing_and_origin_binding()
     seeded.emby_servers = vec![EmbyServerConfig {
         id: "emby-1".to_string(),
         name: "MainEmby".to_string(),
+        server_type: strmflow::models::MediaServerType::Emby,
         enabled: true,
         host: "http://emby.internal:8096".to_string(),
         public_host: String::new(),

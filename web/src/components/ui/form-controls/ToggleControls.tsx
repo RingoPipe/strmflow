@@ -38,6 +38,7 @@ export function Switch({
   checked,
   onChange,
   label,
+  disabled = false,
   ariaLabel,
   ariaLabelledBy,
   ariaDescribedBy,
@@ -45,6 +46,7 @@ export function Switch({
   checked: boolean;
   onChange: (next: boolean) => void;
   label?: string;
+  disabled?: boolean;
   ariaLabel?: string;
   ariaLabelledBy?: string;
   ariaDescribedBy?: string;
@@ -85,15 +87,21 @@ export function Switch({
 
   const hasToggledRef = useRef(false);
   const handleToggle = () => {
+    if (disabled) return;
     hasToggledRef.current = true;
     onChange(!checked);
   };
 
   return (
-    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+    <label
+      className={`inline-flex items-center gap-2 select-none ${
+        disabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'
+      }`}
+    >
       <button
         type="button"
         role="switch"
+        disabled={disabled}
         id={bindRowControl ? field!.controlId : undefined}
         aria-checked={checked}
         aria-label={ariaLabel}
@@ -101,7 +109,7 @@ export function Switch({
         aria-describedby={describedBy}
         aria-invalid={isInvalid ? true : undefined}
         onClick={handleToggle}
-        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-9 shrink-0 rounded-full"
+        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-9 shrink-0 rounded-full disabled:cursor-not-allowed"
       >
         <span
           className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 transition-colors duration-200 ${
