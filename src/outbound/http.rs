@@ -105,16 +105,16 @@ pub fn build_redirect_policy(policy: Arc<RwLock<OutboundPolicy>>) -> reqwest::re
 
 /// Truncates an upstream response body for server-side diagnostic logging only.
 pub fn truncate_body_for_log(body: &str, max_chars: usize) -> String {
-    let cleaned: String = body
-        .chars()
+    let mut chars = body.chars();
+    let mut cleaned: String = chars
+        .by_ref()
         .take(max_chars)
         .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
         .collect();
-    if body.chars().count() > max_chars {
-        format!("{}...(truncated)", cleaned)
-    } else {
-        cleaned
+    if chars.next().is_some() {
+        cleaned.push_str("...(truncated)");
     }
+    cleaned
 }
 
 fn normalized_http_origin(raw: &str) -> Option<(String, String, u16)> {

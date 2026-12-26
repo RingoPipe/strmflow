@@ -305,3 +305,57 @@ fn test_component_eq_case_insensitive_and_lookup_set_traits() {
     assert!(collected.contains("/x/y"));
     assert!(collected.contains("/x/z"));
 }
+
+#[test]
+fn test_compare_unicode_case_folding_empty_root_keys_and_set_dedup() {
+    // Unicode case folding and length mismatch in path_eq_case_insensitive.
+    assert!(path_eq_case_insensitive(
+        Path::new("/Media/ÜBER/Ep1.mkv"),
+        Path::new("/media/über/ep1.mkv"),
+        false
+    ));
+    assert!(!path_eq_case_insensitive(
+        Path::new("/app"),
+        Path::new("/app/data"),
+        false
+    ));
+    assert!(path_eq_case_insensitive(
+        Path::new("/app/data. "),
+        Path::new("/APP/DATA"),
+        true
+    ));
+    assert!(!path_eq_case_insensitive(
+        Path::new("/app/data. "),
+        Path::new("/APP/DATA"),
+        false
+    ));
+    assert!(!component_eq_case_insensitive(
+        std::path::Component::Normal(std::ffi::OsStr::new("alpha")),
+        std::path::Component::Normal(std::ffi::OsStr::new("beta")),
+        true
+    ));
+
+    // Empty and root paths produce consistent, distinct lookup keys across all modes.
+    for mode in [
+        PathLookupMode::CaseSensitive,
+        PathLookupMode::CaseInsensitive,
+        PathLookupMode::WindowsCaseInsensitive,
+    ] {
+        let empty_a = path_lookup_key_for_mode(Path::new(""), mode);
+        let empty_b = path_lookup_key_for_mode(Path::new(""), mode);
+        let root = path_lookup_key_for_mode(Path::new("/"), mode);
+        assert_eq!(empty_a, empty_b);
+        assert_ne!(empty_a, root);
+    }
+
+    // Merging overlapping PathLookupSet instances deduplicates normalized keys.
+    let mut left = PathLookupSet::with_mode(PathLookupMode::CaseInsensitive);
+    left.insert("/Media/Show/Ep1.strm");
+    let mut right = PathLookupSet::with_mode(PathLookupMode::CaseInsensitive);
+    right.insert("/media/show/ep1.strm");
+    right.insert("/media/show/ep2.strm");
+    left.extend_from(right);
+    assert_eq!(left.len(), 2);
+    assert!(left.contains("/MEDIA/SHOW/EP1.STRM"));
+    assert!(left.contains("/MEDIA/SHOW/EP2.STRM"));
+}

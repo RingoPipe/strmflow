@@ -2,8 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub fn parse_ext_set(raw: &str) -> HashSet<String> {
-    raw.replace('；', ";")
-        .split([';', ',', ' '])
+    raw.split([';', '；', ',', ' '])
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
         .map(|s| {
@@ -17,8 +16,7 @@ pub fn parse_ext_set(raw: &str) -> HashSet<String> {
 }
 
 pub fn parse_keywords(raw: &str) -> Vec<String> {
-    raw.replace('；', ";")
-        .split(';')
+    raw.split([';', '；'])
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
         .collect()

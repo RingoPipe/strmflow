@@ -84,39 +84,27 @@ pub(super) fn parse_allowlist_entry(raw: &str) -> Option<AllowlistEntry> {
 }
 
 pub(super) fn matches_ip_or_cidr(entries: &[AllowlistEntry], ip: IpAddr) -> bool {
-    for entry in entries {
-        match (entry, ip) {
-            (AllowlistEntry::Ip(allowed), candidate) if *allowed == candidate => return true,
-            (AllowlistEntry::V4Cidr { network, mask }, IpAddr::V4(v4)) => {
-                if (u32::from(v4) & *mask) == *network {
-                    return true;
-                }
-            }
-            (AllowlistEntry::V6Cidr { network, mask }, IpAddr::V6(v6))
-                if (u128::from(v6) & *mask) == *network =>
-            {
-                return true;
-            }
-            _ => {}
+    entries.iter().any(|entry| match (entry, ip) {
+        (AllowlistEntry::Ip(allowed), candidate) => *allowed == candidate,
+        (AllowlistEntry::V4Cidr { network, mask }, IpAddr::V4(v4)) => {
+            (u32::from(v4) & *mask) == *network
         }
-    }
-    false
+        (AllowlistEntry::V6Cidr { network, mask }, IpAddr::V6(v6)) => {
+            (u128::from(v6) & *mask) == *network
+        }
+        _ => false,
+    })
 }
 
 pub(super) fn matches_hostname(entries: &[AllowlistEntry], norm_host: &str) -> bool {
-    for entry in entries {
-        match entry {
-            AllowlistEntry::Host(h) if h == norm_host => return true,
-            AllowlistEntry::HostSuffix(suffix) => {
-                // `suffix` is stored with a leading dot (e.g. ".lan")
-                if norm_host.ends_with(suffix.as_str()) && norm_host.len() > suffix.len() {
-                    return true;
-                }
-            }
-            _ => {}
+    entries.iter().any(|entry| match entry {
+        AllowlistEntry::Host(h) => h == norm_host,
+        // `suffix` is stored with a leading dot (e.g. ".lan")
+        AllowlistEntry::HostSuffix(suffix) => {
+            norm_host.ends_with(suffix.as_str()) && norm_host.len() > suffix.len()
         }
-    }
-    false
+        _ => false,
+    })
 }
 
 pub(super) fn has_exact_host(entries: &[AllowlistEntry], target: &str) -> bool {

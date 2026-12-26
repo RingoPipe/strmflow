@@ -331,3 +331,155 @@ async fn test_strm_io_dry_run_non_utf8_and_batch_error_caching() {
     assert!(batch[2].is_err());
     assert!(batch[3].is_err());
 }
+
+#[test]
+fn test_cloud_url_codec_and_content_additional_edge_cases() {
+    // Backslash-only paths in encode_url_path_preserving_slashes.
+    assert_eq!(encode_url_path_preserving_slashes(r"\"), "/");
+    assert_eq!(encode_url_path_preserving_slashes(r"\\\"), "/");
+
+    // CD2 non-matching prefix returns None; bare prefix with query/fragment returns "/".
+    let cd2 = CloudUrlCodec::new(
+        CloudLinkType::Cd2,
+        "http://127.0.0.1:19798///",
+        "/custom/cd2/",
+    );
+    assert_eq!(cd2.base_url, "http://127.0.0.1:19798");
+    assert_eq!(cd2.intermediate_prefix, "/custom/cd2/");
+    assert_eq!(
+        cd2.parse_cloud_path("http://127.0.0.1:19798/other/prefix/%2Fa.mkv"),
+        None
+    );
+    assert_eq!(
+        cd2.parse_cloud_path("http://127.0.0.1:19798/custom/cd2?token=1#top")
+            .as_deref(),
+        Some("/")
+    );
+
+    // Alist whitespace-only and backslash suffixes.
+    let alist_ws = CloudUrlCodec::new(CloudLinkType::Alist, "https://alist.example.com", "   ");
+    assert_eq!(alist_ws.intermediate_prefix, "/d");
+    let alist_bs = CloudUrlCodec::new(
+        CloudLinkType::Alist,
+        "https://alist.example.com",
+        r"\p\openlist\",
+    );
+    assert_eq!(alist_bs.intermediate_prefix, "/p/openlist");
+
+    // FastembyRedia empty/root suffix normalization.
+    let fast_empty =
+        CloudUrlCodec::new(CloudLinkType::FastembyRedia, "https://fast.example.com", "");
+    assert_eq!(fast_empty.intermediate_prefix, "");
+    let fast_slash = CloudUrlCodec::new(
+        CloudLinkType::FastembyRedia,
+        "https://fast.example.com",
+        "/",
+    );
+    assert_eq!(fast_slash.intermediate_prefix, "");
+
+    // Custom bare base URL, domain-spoof boundary, prefix segment boundary, and percent-encoded #/? preservation.
+    let custom_root = CloudUrlCodec::new(CloudLinkType::Custom, "https://cdn.example.com", "");
+    assert_eq!(
+        custom_root
+            .parse_cloud_path("https://cdn.example.com")
+            .as_deref(),
+        Some("/")
+    );
+    assert_eq!(
+        custom_root.parse_cloud_path("https://cdn.example.com.evil.com/a.mkv"),
+        None
+    );
+    assert_eq!(
+        custom_root
+            .parse_cloud_path("https://cdn.example.com/Show/%2301%3FSpecial.mkv?sign=1#t=5")
+            .as_deref(),
+        Some("/Show/#01?Special.mkv")
+    );
+
+    let custom_v1 = CloudUrlCodec::new(CloudLinkType::Custom, "https://cdn.example.com", "/v1");
+    assert_eq!(
+        custom_v1.parse_cloud_path("https://cdn.example.com/v10/file.mkv"),
+        None
+    );
+
+    // Local mode with Unix mount root + Windows sanitization enabled.
+    let mut local_unix = fixture_task(StrmMode::Local, CloudLinkType::Alist);
+    local_unix.local_mount_root = "/mnt/rclone/media/".into();
+    assert_eq!(
+        build_strm_content_with_windows_local(
+            &local_unix,
+            "/media/A: B/CON.mkv",
+            "A: B/CON.mkv",
+            true
+        ),
+        "/mnt/rclone/media/A\u{FF1A} B/_CON.mkv"
+    );
+
+    // Cloud mode without leading slash and with trailing-slash strm_strip_prefix.
+    let mut cloud = fixture_task(StrmMode::Cloud, CloudLinkType::Custom);
+    cloud.cloud_base_url = "https://cdn.example.com".into();
+    cloud.cloud_url_suffix = "/play".into();
+    cloud.strm_strip_prefix = String::new();
+    assert_eq!(
+        build_strm_content(&cloud, "Movies/A.mkv", "Movies/A.mkv"),
+        "https://cdn.example.com/play/Movies/A.mkv"
+    );
+    cloud.strm_strip_prefix = "/mnt/cloud/".into();
+    assert_eq!(
+        build_strm_content(&cloud, "/mnt/cloud/Movies/A.mkv", "Movies/A.mkv"),
+        "https://cdn.example.com/play/Movies/A.mkv"
+    );
+}
+
+#[test]
+fn test_filter_edge_cases_multidot_parent_dir_and_case_variants() {
+    assert_eq!(file_ext_lower("Show.S01E01.1080p.HDR.MKV"), ".mkv");
+    assert_eq!(file_ext_lower("movie."), ".");
+    assert_eq!(file_ext_lower("dir.v1/file"), "");
+    assert_eq!(file_ext_lower("孤独摇滚.MP4"), ".mp4");
+
+    assert!(is_bdmv_or_dvd_fragment(r"bdmv\stream\00000.m2ts"));
+    assert!(is_bdmv_or_dvd_fragment(r"movie\video_ts\vts_01_0.vob"));
+    assert!(!is_bdmv_or_dvd_fragment(""));
+
+    let kws = parse_keywords("sample;预告片");
+    assert!(!is_excluded_by_keywords("", &kws));
+}
+
+#[tokio::test]
+async fn test_strm_io_whitespace_equivalence_directory_error_and_async_rejection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_path = tmp.path().join("Show").join("Ep02.strm");
+
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "https://example.com/v1.mkv\r\n", false, false).unwrap(),
+        StrmWriteOutcome::Created
+    );
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "  https://example.com/v1.mkv  ", false, false).unwrap(),
+        StrmWriteOutcome::Unchanged
+    );
+    assert_eq!(
+        write_strm_if_changed(&strm_path, "  https://example.com/v1.mkv  ", true, false).unwrap(),
+        StrmWriteOutcome::Updated
+    );
+
+    // Writing to an existing directory returns an error.
+    let dir_target = tmp.path().join("existing_dir");
+    std::fs::create_dir(&dir_target).unwrap();
+    assert!(
+        write_strm_if_changed(&dir_target, "https://example.com/v1.mkv", false, false).is_err()
+    );
+
+    // Async path helpers propagate traversal rejection errors.
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    assert!(
+        safe_join_under_root_async(root.clone(), "../escape.mkv".into())
+            .await
+            .is_err()
+    );
+    assert!(target_strm_file_path_async(root, "../escape.mkv".into())
+        .await
+        .is_err());
+}
