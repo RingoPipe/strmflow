@@ -27,7 +27,10 @@ export function WeChatStyleSection({ value, onPatch }: WeChatStyleSectionProps) 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] gap-5 items-start">
         <div className="space-y-3 min-w-0">
           <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <Sparkles
+              className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0"
+              aria-hidden="true"
+            />
             <h3 className="text-sm font-semibold text-ink-primary">企业微信卡片样式与图文配置</h3>
           </div>
           <div className="space-y-1">

@@ -60,7 +60,7 @@ export function OutboundWebhooksTab({
                     onClick={() => void onDelete(idx)}
                     className={btnDangerCls}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -127,7 +127,7 @@ export function OutboundWebhooksTab({
                         onClick={() => void onDelete(idx)}
                         className={btnDangerCls}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </td>

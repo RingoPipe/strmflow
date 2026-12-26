@@ -19,7 +19,10 @@ export function WeChatMessagePreview({
     <div className="space-y-2 min-w-0">
       <div className="flex items-center justify-between gap-2 text-xs font-medium text-ink-muted">
         <span className="inline-flex items-center gap-1.5">
-          <MessageSquare className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+          <MessageSquare
+            className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+            aria-hidden="true"
+          />
           企业微信效果预览
         </span>
         <ToggleButtonGroup
@@ -72,7 +75,7 @@ export function WeChatMessagePreview({
                       : '📦 同步完成 · Aniup'}
                   </div>
                 </div>
-                <Film className="h-7 w-7 text-white/60 shrink-0" />
+                <Film className="h-7 w-7 text-white/60 shrink-0" aria-hidden="true" />
               </div>
               <div className="px-3.5 py-2.5 text-xs text-ink-secondary space-y-1">
                 <div className="font-semibold text-ink-primary">

@@ -20,7 +20,7 @@ export interface QuickUrlChip {
   token: string;
 }
 
-export const EMBY_URL_QUICK_CHIPS: readonly QuickUrlChip[] = [
+const EMBY_URL_QUICK_CHIPS: readonly QuickUrlChip[] = [
   { label: 'Emby 播放', token: '{{emby_url}}' },
   { label: 'TMDB', token: '{{tmdb_url}}' },
   { label: 'IMDb', token: '{{imdb_url}}' },

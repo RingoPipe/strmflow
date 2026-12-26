@@ -6,6 +6,7 @@ export function SpoilerSpan({ children, isDark }: { children: ReactNode; isDark:
     <span
       role="button"
       tabIndex={0}
+      aria-pressed={revealed}
       onClick={() => setRevealed((v) => !v)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {

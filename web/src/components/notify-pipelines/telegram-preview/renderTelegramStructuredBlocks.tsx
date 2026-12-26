@@ -166,7 +166,10 @@ export function renderButtonRowElement(el: Element, key: string, ctx: RenderCtx)
           >
             <span>{(btn.textContent || '').trim()}</span>
             {hasUrl && (
-              <ArrowUpRight className="absolute right-1.5 top-1.5 h-2.5 w-2.5 opacity-60" />
+              <ArrowUpRight
+                className="absolute right-1.5 top-1.5 h-2.5 w-2.5 opacity-60"
+                aria-hidden="true"
+              />
             )}
           </div>
         );
