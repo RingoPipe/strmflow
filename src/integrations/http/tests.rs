@@ -192,8 +192,8 @@ fn circuit_breaker_registry_clear_drop_release_and_record_reachable() {
     let reg = Arc::new(CircuitBreakerRegistry::new());
     let policy = CircuitBreakerPolicy {
         failure_threshold: 0,
-        base_cooldown: Duration::from_millis(20),
-        max_cooldown: Duration::from_millis(60),
+        base_cooldown: Duration::from_secs(10),
+        max_cooldown: Duration::from_secs(30),
     };
 
     // failure_threshold == 0 clamps to 1, so a single failure opens the circuit.
@@ -201,7 +201,7 @@ fn circuit_breaker_registry_clear_drop_release_and_record_reachable() {
         .acquire(IntegrationTarget::Rclone, "http://host-a", policy)
         .unwrap();
     assert!(!permit.is_half_open());
-    permit.record_failure(Some(Duration::from_secs(30)));
+    permit.record_failure(Some(Duration::from_secs(120)));
     let remaining = reg
         .is_open(IntegrationTarget::Rclone, "http://host-a")
         .expect("circuit should be open");

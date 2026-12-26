@@ -7,7 +7,9 @@ pub(super) fn open_remaining(state: &CircuitState) -> Option<Duration> {
         CircuitState::Open {
             opened_at,
             cooldown,
-        } => cooldown.checked_sub(opened_at.elapsed()),
+        } => cooldown
+            .checked_sub(opened_at.elapsed())
+            .filter(|r| !r.is_zero()),
         CircuitState::HalfOpen { probe_in_flight } => {
             probe_in_flight.then_some(Duration::from_secs(1))
         }
@@ -27,7 +29,10 @@ pub(super) fn try_acquire_existing(
             opened_at,
             cooldown,
         } => {
-            if let Some(remaining) = cooldown.checked_sub(opened_at.elapsed()) {
+            if let Some(remaining) = cooldown
+                .checked_sub(opened_at.elapsed())
+                .filter(|r| !r.is_zero())
+            {
                 return Err(remaining);
             }
             entry.state = CircuitState::HalfOpen {
@@ -194,6 +199,15 @@ mod tests {
             }
             other => panic!("expected Open after half-open failure, got {other:?}"),
         }
+
+        // Zero cooldown expires immediately even when opened_at.elapsed() is zero.
+        let fresh_now = Instant::now();
+        entry.state = CircuitState::Open {
+            opened_at: fresh_now,
+            cooldown: Duration::ZERO,
+        };
+        assert!(open_remaining(&entry.state).is_none());
+        assert_eq!(try_acquire_existing(&mut entry, fresh_now), Ok(true));
 
         apply_success(&mut entry, now);
         assert!(matches!(
