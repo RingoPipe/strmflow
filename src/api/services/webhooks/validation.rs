@@ -111,3 +111,134 @@ pub(in crate::api) fn is_emby_delete_excluded_with_case(
 pub(in crate::api) fn is_emby_delete_excluded(local_p: &str, exclude_dirs: &str) -> bool {
     is_emby_delete_excluded_with_case(local_p, exclude_dirs, cfg!(windows))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{
+        LoginRateLimiter, MetricsRuntimeOverrides, WebhookGraceState, ARCHIVE_DOWNLOAD_CONCURRENCY,
+        BLOCKING_FS_CONCURRENCY, LOGIN_VERIFY_CONCURRENCY, SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        WEBHOOK_CONFIG_GRACE_WINDOW, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+    };
+    use crate::db::Database;
+    use crate::engine::SyncCoordinator;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+    use parking_lot::Mutex;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    fn test_api_state(tmp: &tempfile::TempDir) -> ApiState {
+        let db = Database::open(&tmp.path().join("wh_val.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled();
+        let (_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            webhook_grace: Arc::new(Mutex::new(WebhookGraceState::default())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install test prometheus recorder"),
+            metrics_overrides: MetricsRuntimeOverrides::default(),
+            import_root: tmp.path().to_path_buf(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+            archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                ARCHIVE_DOWNLOAD_CONCURRENCY,
+            )),
+            shutdown_rx,
+        }
+    }
+
+    #[test]
+    fn verify_emby_webhook_secret_checks_empty_and_constant_time_equality() {
+        assert!(!verify_emby_webhook_secret("", "abc"));
+        assert!(!verify_emby_webhook_secret("   ", "abc"));
+        assert!(!verify_emby_webhook_secret("abc", ""));
+        assert!(!verify_emby_webhook_secret("abc", "abd"));
+        assert!(verify_emby_webhook_secret("  secret-123  ", "secret-123"));
+    }
+
+    #[test]
+    fn is_emby_delete_excluded_with_case_normalizes_separators_fullwidth_and_case() {
+        assert!(!is_emby_delete_excluded_with_case("", "/media/keep", false));
+        assert!(!is_emby_delete_excluded_with_case(
+            "/media/a.strm",
+            " ; ； ",
+            false
+        ));
+        assert!(is_emby_delete_excluded_with_case(
+            r"\\?\C:\Media\Keep\Movie.strm",
+            r"D:\Other；C:/media/keep",
+            true
+        ));
+        assert!(!is_emby_delete_excluded_with_case(
+            "/Media/Keep/Movie.strm",
+            "/media/keep",
+            false
+        ));
+        assert!(is_emby_delete_excluded_with_case(
+            "/media/keep/Movie.strm",
+            "/media/keep",
+            false
+        ));
+    }
+
+    #[tokio::test]
+    async fn validate_gd_webhook_token_accepts_current_and_grace_secrets_and_rejects_invalid() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let st = test_api_state(&tmp);
+
+        let good_input = GdWebhookInput {
+            resource_state: "change",
+            channel_id: "ch-1".into(),
+            channel_token: "cur-secret",
+        };
+        assert!(validate_gd_webhook_token(&st, "cur-secret", &good_input));
+        assert!(!validate_gd_webhook_token(&st, "", &good_input));
+
+        let empty_tok = GdWebhookInput {
+            resource_state: "change",
+            channel_id: "ch-1".into(),
+            channel_token: "   ",
+        };
+        assert!(!validate_gd_webhook_token(&st, "cur-secret", &empty_tok));
+
+        // Record a previous secret in grace window and verify it is accepted during rotation.
+        st.webhook_grace.lock().record_config_change(
+            None,
+            Some("prev-secret".to_string()),
+            WEBHOOK_CONFIG_GRACE_WINDOW,
+        );
+        let grace_input = GdWebhookInput {
+            resource_state: "change",
+            channel_id: "ch-1".into(),
+            channel_token: "prev-secret",
+        };
+        assert!(validate_gd_webhook_token(&st, "cur-secret", &grace_input));
+
+        let wrong_input = GdWebhookInput {
+            resource_state: "change",
+            channel_id: String::new(),
+            channel_token: "wrong-secret",
+        };
+        assert!(!validate_gd_webhook_token(&st, "cur-secret", &wrong_input));
+
+        st.coord.shutdown_log_writer().await;
+    }
+}

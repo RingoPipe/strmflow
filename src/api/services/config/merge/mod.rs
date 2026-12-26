@@ -78,3 +78,83 @@ pub(super) fn merge_config_diff(
     );
     auth_changed
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::services::config::secrets::prepare_preserved_config_secrets;
+
+    #[test]
+    fn merge_config_diff_preserves_concurrent_live_updates_and_clears_secrets_on_origin_change() {
+        let mut existing = AppConfig::default();
+        existing.auth.api_token = "tok-1".into();
+        existing.logging.log_level = "info".into();
+        existing.telegram.api_base_url = "https://api.telegram.org".into();
+        existing.telegram.bot_token = "tg-secret".into();
+        existing.wechat.proxy_url = "https://wc.example.com".into();
+        existing.wechat.appsecret = "wc-appsecret".into();
+        existing.wechat.bot_webhook_key = "wc-botkey".into();
+        existing.moviepilot.host = "https://mp.example.com".into();
+        existing.moviepilot.api_key = "mp-secret".into();
+        existing.update.watchtower_url = "https://wt.example.com".into();
+        existing.update.watchtower_token = "wt-secret".into();
+
+        // Simulate a concurrent writer changing log_level on live while a stale client saves other fields.
+        let mut live = existing.clone();
+        live.logging.log_level = "debug".into();
+
+        let mut incoming = existing.clone();
+        incoming.server.debounce_seconds = 12;
+        incoming.telegram.api_base_url = "https://other-tg.example.net".into();
+        incoming.telegram.bot_token.clear();
+        incoming.wechat.proxy_url = "https://other-wc.example.net".into();
+        incoming.wechat.appsecret.clear();
+        incoming.wechat.bot_webhook_key.clear();
+        incoming.moviepilot.host = "https://other-mp.example.net".into();
+        incoming.moviepilot.api_key.clear();
+        incoming.update.watchtower_url = "https://other-wt.example.net".into();
+        incoming.update.watchtower_token.clear();
+
+        let raw_incoming = incoming.clone();
+        let prepared = prepare_preserved_config_secrets(incoming, &existing, true);
+
+        let auth_changed =
+            merge_config_diff(&mut live, prepared.config, &existing, raw_incoming, None);
+        assert!(!auth_changed);
+        assert_eq!(live.logging.log_level, "debug");
+        assert_eq!(live.server.debounce_seconds, 12);
+        assert!(live.telegram.bot_token.is_empty());
+        assert!(live.wechat.appsecret.is_empty());
+        assert!(live.wechat.bot_webhook_key.is_empty());
+        assert!(live.moviepilot.api_key.is_empty());
+        assert!(live.update.watchtower_token.is_empty());
+    }
+
+    #[test]
+    fn merge_config_diff_rotates_auth_token_when_password_changes_and_reports_auth_changed() {
+        let mut existing = AppConfig::default();
+        existing.auth.enabled = true;
+        existing.auth.username = "admin".into();
+        existing.auth.password = "old-hash".into();
+        existing.auth.api_token = "tok-old".into();
+
+        let mut live = existing.clone();
+        let mut incoming = existing.clone();
+        incoming.auth.password = "new-plain".into();
+        incoming.auth.api_token = "tok-old".into();
+
+        let raw_incoming = incoming.clone();
+        let prepared = prepare_preserved_config_secrets(incoming, &existing, true);
+        let auth_changed = merge_config_diff(
+            &mut live,
+            prepared.config,
+            &existing,
+            raw_incoming,
+            Some("new-hash".into()),
+        );
+        assert!(auth_changed);
+        assert_eq!(live.auth.password, "new-hash");
+        assert_ne!(live.auth.api_token, "tok-old");
+        assert!(!live.auth.api_token.is_empty());
+    }
+}

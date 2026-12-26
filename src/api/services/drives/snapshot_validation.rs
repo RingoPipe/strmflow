@@ -172,3 +172,104 @@ pub(super) fn validate_imported_drive_name(name: &str) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_confined_sqlite_import_path_validates_confinement_extensions_and_types() {
+        let root = tempfile::TempDir::new().unwrap();
+        let outside = tempfile::TempDir::new().unwrap();
+
+        let valid_db = root.path().join("snap.DB");
+        std::fs::write(&valid_db, b"sqlite").unwrap();
+        let valid_sqlite = root.path().join("nested").join("tree.sqlite3");
+        std::fs::create_dir_all(valid_sqlite.parent().unwrap()).unwrap();
+        std::fs::write(&valid_sqlite, b"sqlite").unwrap();
+
+        let bad_ext = root.path().join("notes.txt");
+        std::fs::write(&bad_ext, b"text").unwrap();
+        let outside_db = outside.path().join("escape.db");
+        std::fs::write(&outside_db, b"sqlite").unwrap();
+
+        assert!(resolve_confined_sqlite_import_path("  ", root.path()).is_err());
+        assert!(resolve_confined_sqlite_import_path("snap\0.db", root.path()).is_err());
+        assert!(resolve_confined_sqlite_import_path("../escape.db", root.path()).is_err());
+        assert!(resolve_confined_sqlite_import_path(".", root.path()).is_err());
+        assert!(resolve_confined_sqlite_import_path("missing.db", root.path()).is_err());
+        assert!(resolve_confined_sqlite_import_path("nested", root.path()).is_err());
+        assert!(resolve_confined_sqlite_import_path("notes.txt", root.path()).is_err());
+        assert!(
+            resolve_confined_sqlite_import_path(outside_db.to_str().unwrap(), root.path()).is_err()
+        );
+
+        let rel_resolved = resolve_confined_sqlite_import_path("snap.DB", root.path()).unwrap();
+        assert_eq!(
+            rel_resolved,
+            crate::path_utils::canonicalize_clean(&valid_db).unwrap()
+        );
+
+        let nested_resolved =
+            resolve_confined_sqlite_import_path("nested/tree.sqlite3", root.path()).unwrap();
+        assert_eq!(
+            nested_resolved,
+            crate::path_utils::canonicalize_clean(&valid_sqlite).unwrap()
+        );
+
+        let abs_resolved =
+            resolve_confined_sqlite_import_path(valid_db.to_str().unwrap(), root.path()).unwrap();
+        assert_eq!(abs_resolved, rel_resolved);
+
+        #[cfg(unix)]
+        {
+            let link_path = root.path().join("link.db");
+            std::os::unix::fs::symlink(&valid_db, &link_path).unwrap();
+            assert!(resolve_confined_sqlite_import_path("link.db", root.path()).is_err());
+        }
+    }
+
+    #[test]
+    fn ensure_external_sqlite_snapshot_checkpointed_handles_wal_and_shm_sidecars() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("tree.db");
+        std::fs::write(&db_path, b"db").unwrap();
+
+        assert!(ensure_external_sqlite_snapshot_checkpointed(&db_path).is_ok());
+
+        let wal_path = sqlite_sidecar_path(&db_path, "-wal");
+        let shm_path = sqlite_sidecar_path(&db_path, "-shm");
+
+        // Empty -wal and non-empty -shm are allowed.
+        std::fs::write(&wal_path, b"").unwrap();
+        std::fs::write(&shm_path, b"shm-bytes").unwrap();
+        assert!(ensure_external_sqlite_snapshot_checkpointed(&db_path).is_ok());
+
+        // Non-empty -wal must be rejected.
+        std::fs::write(&wal_path, b"uncheckpointed").unwrap();
+        assert!(ensure_external_sqlite_snapshot_checkpointed(&db_path).is_err());
+
+        // Directory in place of -wal or -shm must be rejected.
+        std::fs::remove_file(&wal_path).unwrap();
+        std::fs::create_dir(&wal_path).unwrap();
+        assert!(ensure_external_sqlite_snapshot_checkpointed(&db_path).is_err());
+        std::fs::remove_dir(&wal_path).unwrap();
+
+        std::fs::remove_file(&shm_path).unwrap();
+        std::fs::create_dir(&shm_path).unwrap();
+        assert!(ensure_external_sqlite_snapshot_checkpointed(&db_path).is_err());
+    }
+
+    #[test]
+    fn validate_imported_drive_name_rejects_empty_dots_and_control_chars() {
+        assert!(validate_imported_drive_name("Movies 4K").is_ok());
+        assert!(validate_imported_drive_name("..hidden").is_ok());
+        for bad in ["", "   ", ".", "..", " . ", "bad\0name", "bad\nname"] {
+            assert!(
+                validate_imported_drive_name(bad).is_err(),
+                "expected invalid name: {:?}",
+                bad
+            );
+        }
+    }
+}

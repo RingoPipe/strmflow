@@ -52,3 +52,49 @@ pub(in crate::api::services::config) fn check_removed_mount_checks_bound_tasks(
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(id: &str, name: &str) -> CloudStatusRule {
+        CloudStatusRule {
+            id: id.into(),
+            name: name.into(),
+            enabled: true,
+            sign_file: String::new(),
+            sign_file_url: String::new(),
+        }
+    }
+
+    fn task(id: &str, name: &str, group_id: &str) -> SyncTask {
+        SyncTask {
+            id: id.into(),
+            name: name.into(),
+            mount_check_group_id: group_id.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn check_removed_mount_checks_bound_tasks_allows_kept_or_unbound_and_reports_conflicts() {
+        let prev = vec![
+            rule("r1", "NAS Mount"),
+            rule("r2", "   "),
+            rule("r3", "Unbound"),
+        ];
+        let tasks = vec![task("t1", "Movies Sync", "r1"), task("t2", "  ", "r2")];
+
+        assert!(check_removed_mount_checks_bound_tasks(&prev, &prev, &tasks).is_ok());
+
+        let keep_bound = vec![rule("r1", "NAS Mount"), rule("r2", "")];
+        assert!(check_removed_mount_checks_bound_tasks(&prev, &keep_bound, &tasks).is_ok());
+
+        let err = check_removed_mount_checks_bound_tasks(&prev, &[], &tasks).unwrap_err();
+        assert!(err.contains("NAS Mount"));
+        assert!(err.contains("Movies Sync"));
+        assert!(err.contains("r2"));
+        assert!(err.contains("t2"));
+        assert!(!err.contains("Unbound"));
+    }
+}

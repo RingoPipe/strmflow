@@ -99,3 +99,53 @@ pub(super) async fn dispatch_emby_library_new(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::integrations::EmbyMediaNotifyCard;
+
+    fn episode_card() -> EmbyMediaNotifyCard {
+        EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            season_number: Some(1),
+            episode_numbers: vec![2],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn should_debounce_emby_episode_requires_all_config_and_card_conditions() {
+        let mut cfg = AppConfig::default();
+        cfg.telegram.enabled = true;
+        cfg.telegram.notify_emby_event = true;
+        cfg.telegram.emby_aggregate_window_secs = 10;
+
+        let card = episode_card();
+        assert!(should_debounce_emby_episode(&cfg, &card));
+
+        let mut c = cfg.clone();
+        c.telegram.enabled = false;
+        assert!(!should_debounce_emby_episode(&c, &card));
+
+        let mut c = cfg.clone();
+        c.telegram.notify_emby_event = false;
+        assert!(!should_debounce_emby_episode(&c, &card));
+
+        let mut c = cfg.clone();
+        c.telegram.emby_aggregate_window_secs = 0;
+        assert!(!should_debounce_emby_episode(&c, &card));
+
+        let mut movie = card.clone();
+        movie.media_kind = "movie".into();
+        assert!(!should_debounce_emby_episode(&cfg, &movie));
+
+        let mut no_season = card.clone();
+        no_season.season_number = None;
+        assert!(!should_debounce_emby_episode(&cfg, &no_season));
+
+        let mut no_eps = card;
+        no_eps.episode_numbers.clear();
+        assert!(!should_debounce_emby_episode(&cfg, &no_eps));
+    }
+}

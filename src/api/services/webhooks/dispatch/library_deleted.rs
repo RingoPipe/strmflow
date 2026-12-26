@@ -135,3 +135,130 @@ pub(super) async fn dispatch_emby_library_deleted(
         .await;
     map_emby_delete_result(st, &local_p, result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{
+        LoginRateLimiter, MetricsRuntimeOverrides, WebhookGraceState, ARCHIVE_DOWNLOAD_CONCURRENCY,
+        BLOCKING_FS_CONCURRENCY, LOGIN_VERIFY_CONCURRENCY, SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+    };
+    use crate::db::Database;
+    use crate::engine::SyncCoordinator;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+    use parking_lot::Mutex;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    fn make_state(tmp: &tempfile::TempDir) -> ApiState {
+        let db = Database::open(&tmp.path().join("wh_del.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_disk_logging_disabled();
+        let (_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            webhook_grace: Arc::new(Mutex::new(WebhookGraceState::default())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install test prometheus recorder"),
+            metrics_overrides: MetricsRuntimeOverrides::default(),
+            import_root: tmp.path().to_path_buf(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+            archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                ARCHIVE_DOWNLOAD_CONCURRENCY,
+            )),
+            shutdown_rx,
+        }
+    }
+
+    #[tokio::test]
+    async fn map_emby_delete_result_maps_every_outcome_variant_correctly() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let st = make_state(&tmp);
+
+        assert_eq!(
+            map_emby_delete_result::<&str>(
+                &st,
+                "/m/a.strm",
+                Ok(EmbyDeleteOutcome::Deleted(PathBuf::from("/m/a.strm")))
+            ),
+            WebhookOutcome::Ok
+        );
+        assert_eq!(
+            map_emby_delete_result::<&str>(&st, "/m/a.strm", Ok(EmbyDeleteOutcome::Rejected)),
+            WebhookOutcome::Ok
+        );
+        assert_eq!(
+            map_emby_delete_result::<&str>(&st, "/m/a.strm", Ok(EmbyDeleteOutcome::NotFound)),
+            WebhookOutcome::Ok
+        );
+        assert_eq!(
+            map_emby_delete_result::<&str>(
+                &st,
+                "/m/a.strm",
+                Ok(EmbyDeleteOutcome::CircuitBreakerTriggered {
+                    path: PathBuf::from("/m/a.strm"),
+                    batch_id: "batch-1".into(),
+                })
+            ),
+            WebhookOutcome::Ok
+        );
+        assert_eq!(
+            map_emby_delete_result::<&str>(
+                &st,
+                "/m/a.strm",
+                Ok(EmbyDeleteOutcome::SemaphoreClosed)
+            ),
+            WebhookOutcome::ServiceUnavailable
+        );
+        assert_eq!(
+            map_emby_delete_result::<&str>(
+                &st,
+                "/m/a.strm",
+                Ok(EmbyDeleteOutcome::TimedOut {
+                    stage: "canonicalize"
+                })
+            ),
+            WebhookOutcome::ServiceUnavailable
+        );
+        assert_eq!(
+            map_emby_delete_result::<&str>(&st, "/m/a.strm", Ok(EmbyDeleteOutcome::ShuttingDown)),
+            WebhookOutcome::ServiceUnavailable
+        );
+        assert_eq!(
+            map_emby_delete_result::<&str>(
+                &st,
+                "/m/a.strm",
+                Ok(EmbyDeleteOutcome::IoError {
+                    operation: "remove_file",
+                    message: "permission denied".into(),
+                })
+            ),
+            WebhookOutcome::InternalError
+        );
+        assert_eq!(
+            map_emby_delete_result(&st, "/m/a.strm", Err("db busy")),
+            WebhookOutcome::ServiceUnavailable
+        );
+
+        st.coord.shutdown_log_writer().await;
+    }
+}
