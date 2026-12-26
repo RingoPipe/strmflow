@@ -89,4 +89,117 @@ describe('useVisibilityPolling', () => {
     expect(signals[0].aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('supports immediate=false, dynamic intervalMs with negative clamp, and enabled toggling', async () => {
+    let dynamicDelay = -50;
+    const onPoll = vi.fn(() => {
+      dynamicDelay = 3000;
+    });
+
+    const { rerender } = render(
+      <PollingHarness
+        enabled={true}
+        intervalMs={() => dynamicDelay}
+        immediate={false}
+        onPoll={onPoll}
+      />
+    );
+
+    // immediate=false does not fire synchronously
+    expect(onPoll).toHaveBeenCalledTimes(0);
+
+    // Negative interval clamps to 0ms
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(onPoll).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2999);
+    });
+    expect(onPoll).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(onPoll).toHaveBeenCalledTimes(2);
+
+    // Disabling clears pending timer and stops polling
+    rerender(
+      <PollingHarness
+        enabled={false}
+        intervalMs={() => dynamicDelay}
+        immediate={false}
+        onPoll={onPoll}
+      />
+    );
+    expect(vi.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+    expect(onPoll).toHaveBeenCalledTimes(2);
+  });
+
+  it('recovers and reschedules after synchronous throws and rejected promises, and exposes trigger/abort', async () => {
+    let callCount = 0;
+    const onPoll = vi.fn((signal: AbortSignal) => {
+      callCount += 1;
+      if (callCount === 1) {
+        throw new Error('sync poll failure');
+      }
+      if (callCount === 2) {
+        return Promise.reject(new Error('async poll failure'));
+      }
+      if (callCount === 3) {
+        return new Promise<void>(() => {
+          void signal;
+        });
+      }
+      return undefined;
+    });
+
+    let handle!: { trigger: () => void; abort: () => void };
+    function HandleHarness(props: UseVisibilityPollingOptions) {
+      handle = useVisibilityPolling(props);
+      return null;
+    }
+
+    const { rerender } = render(
+      <HandleHarness enabled={true} intervalMs={1000} immediate={true} onPoll={onPoll} />
+    );
+
+    // Call 1 threw synchronously and still scheduled the next tick
+    expect(onPoll).toHaveBeenCalledTimes(1);
+
+    // Call 2 rejects asynchronously and still reschedules
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+      await Promise.resolve();
+    });
+    expect(onPoll).toHaveBeenCalledTimes(2);
+
+    // Call 3 stays pending until aborted manually
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(onPoll).toHaveBeenCalledTimes(3);
+
+    act(() => {
+      handle.abort();
+    });
+
+    // Manual trigger runs immediately while enabled and visible
+    act(() => {
+      handle.trigger();
+    });
+    expect(onPoll).toHaveBeenCalledTimes(4);
+
+    // Manual trigger is ignored while disabled
+    rerender(<HandleHarness enabled={false} intervalMs={1000} immediate={false} onPoll={onPoll} />);
+    act(() => {
+      handle.trigger();
+    });
+    expect(onPoll).toHaveBeenCalledTimes(4);
+  });
 });

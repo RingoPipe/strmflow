@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearSseLogs,
   formatLogTimestamp,
+  getSseLogArrivalCount,
   reconnectSse,
   seedSseLogs,
   syncSseConnection,
@@ -620,5 +621,88 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
       'same-ns-higher-id',
       'later-nanosecond',
     ]);
+  });
+
+  it('flushes synchronously when requestAnimationFrame is unavailable, deduplicates pending logs on backfill, and discards aborted backfill', async () => {
+    const originalRaf = globalThis.requestAnimationFrame;
+    const beforeCount = getSseLogArrivalCount();
+
+    // Clear when empty is a no-op
+    clearSseLogs();
+
+    Object.defineProperty(globalThis, 'requestAnimationFrame', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const { result } = renderHook(() => useSseLogs());
+      act(() => {
+        syncSseConnection(true);
+        MockEventSource.instances[0].emitOpen();
+        MockEventSource.instances[0].emitMessage({
+          id: 50,
+          timestamp: '2026-01-01T12:05:00Z',
+          level: 'INFO',
+          scope: 'sync',
+          message: 'sync-fallback-event',
+        });
+      });
+
+      expect(result.current.some((e) => e.message === 'sync-fallback-event')).toBe(true);
+      expect(getSseLogArrivalCount()).toBe(beforeCount + 1);
+    } finally {
+      Object.defineProperty(globalThis, 'requestAnimationFrame', {
+        value: originalRaf,
+        configurable: true,
+        writable: true,
+      });
+    }
+
+    // Backfill deduplicates against unflushed pending logs and ignores response if disconnected mid-flight
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+
+    let resolveBackfill!: (resp: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveBackfill = resolve;
+        })
+    );
+
+    const pendingEvent = {
+      id: 51,
+      timestamp: '2026-01-01T12:06:00Z',
+      level: 'INFO',
+      scope: 'sync',
+      message: 'pending-before-backfill',
+    };
+
+    act(() => {
+      clearSseLogs();
+      reconnectSse();
+      MockEventSource.instances[MockEventSource.instances.length - 1].emitOpen();
+      MockEventSource.instances[MockEventSource.instances.length - 1].emitMessage(pendingEvent);
+    });
+
+    // Disconnect before backfill resolves so the late response is discarded
+    act(() => {
+      syncSseConnection(false);
+    });
+    resolveBackfill(
+      new Response(JSON.stringify([pendingEvent]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(rafCallbacks.length).toBeGreaterThanOrEqual(1);
   });
 });

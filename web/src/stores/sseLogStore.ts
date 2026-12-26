@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import {
-  getArrivalCountSnapshot,
   getConnectedSnapshot,
   getLogsSnapshot,
+  getSseLogArrivalCount,
   getStatusSnapshot,
   subscribeLogs,
   subscribeStatus,
@@ -19,7 +19,7 @@ export function useSseLogs(): DisplayLogEvent[] {
 }
 
 export function useSseLogArrivalCount(): number {
-  return useSyncExternalStore(subscribeLogs, getArrivalCountSnapshot, getArrivalCountSnapshot);
+  return useSyncExternalStore(subscribeLogs, getSseLogArrivalCount, getSseLogArrivalCount);
 }
 
 export function useSseStatus(): SseConnectionStatus {

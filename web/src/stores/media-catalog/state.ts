@@ -53,12 +53,6 @@ export function setMediaCatalogState(
   emit();
 }
 
-export function isAbortError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const name = (err as { name?: unknown }).name;
-  return name === 'AbortError';
-}
-
 export function abortInFlightCatalog(): void {
   catalogReqSeq += 1;
   if (catalogAbort) {

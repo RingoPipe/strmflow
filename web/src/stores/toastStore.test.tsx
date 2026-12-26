@@ -371,4 +371,37 @@ describe('toastStore timer tracking and cleanup', () => {
       });
     }
   });
+
+  it('upgrades a duplicate non-persistent error toast to persistent and preserves unrelated toasts', () => {
+    render(<ToastViewport />);
+
+    let infoId = 0;
+    let errId = 0;
+    act(() => {
+      infoId = notify('info', '后台任务已启动');
+      errId = notify('error', '同步超时', { persistent: false });
+    });
+    expect(getPendingToastTimerCount()).toBe(2);
+
+    // Duplicate persistent error upgrades existing error in place and clears its auto-dismiss timer
+    let dupId = 0;
+    act(() => {
+      dupId = notify('error', '同步超时', { persistent: true });
+    });
+    expect(dupId).toBe(errId);
+    expect(infoId).not.toBe(errId);
+    expect(getPendingToastTimerCount()).toBe(1);
+    expect(screen.getByText('后台任务已启动')).toBeInTheDocument();
+    expect(screen.getByText('×2')).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(TOAST_ERROR_AUTO_DISMISS_MS + TOAST_CLOSE_ANIMATION_MS);
+    });
+    expect(screen.queryByText('后台任务已启动')).not.toBeInTheDocument();
+    expect(screen.getByText('同步超时')).toBeInTheDocument();
+
+    act(() => {
+      clearAllToasts();
+    });
+  });
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type React from 'react';
+import { prefersReducedMotion } from '../utils/motion';
 
 // 150ms CSS exit animation + 30ms buffer so the fallback timer does not clip the final frame.
 export const MODAL_EXIT_DURATION_MS = 180;
@@ -12,13 +13,6 @@ export interface UseAnimatedPresenceResult {
   mounted: boolean;
   state: 'open' | 'closed';
   onAnimationEnd: (event: React.AnimationEvent<HTMLElement>) => void;
-}
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return false;
-  }
-  return Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
 }
 
 export function useAnimatedPresence(

@@ -107,10 +107,6 @@ export function getSseLogArrivalCount(): number {
   return arrivalCountSnapshot;
 }
 
-export function getArrivalCountSnapshot(): number {
-  return arrivalCountSnapshot;
-}
-
 export function subscribeStatus(listener: () => void) {
   statusListeners.add(listener);
   return () => {

@@ -1,3 +1,4 @@
+import { isAbortError } from '../../api/client';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
 import { tasksApi } from '../../api/tasks';
 import { notify } from '../toastStore';
@@ -7,7 +8,6 @@ import {
   abortInFlightCatalog,
   clearCatalogAbort,
   getMediaCatalogState,
-  isAbortError,
   isCurrentCatalogRequest,
   setMediaCatalogState,
   startCatalogRequest,
