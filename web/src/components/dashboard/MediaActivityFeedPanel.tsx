@@ -47,7 +47,8 @@ export function MediaActivityFeedPanel({
       <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
         <div className="inset-divider-list max-h-[420px] overflow-y-auto sf-no-scrollbar overscroll-y-contain">
           {isLoading ? (
-            <div className="p-4 space-y-3">
+            <div role="status" aria-busy="true" className="p-4 space-y-3">
+              <span className="sr-only">加载{title}...</span>
               {[0, 1, 2].map((idx) => (
                 <div key={idx} className="flex items-center gap-3.5">
                   <Skeleton className="h-10 w-8 rounded-[6px] shrink-0" />

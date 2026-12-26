@@ -20,7 +20,11 @@ export function MediaActivityRow({ rec, kind }: MediaActivityRowProps) {
 
   return (
     <div className="group flex items-center gap-3.5 px-4 py-3 hover:bg-surface-subtle/60 transition-colors duration-100">
-      <MediaActivityPosterThumb url={rec.poster_url} title={rec.media_title} tone={tone} />
+      <MediaActivityPosterThumb
+        url={rec.poster_url}
+        title={rec.media_title || rec.file_name}
+        tone={tone}
+      />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-1.5 min-w-0">
           {rec.emby_web_url ? (

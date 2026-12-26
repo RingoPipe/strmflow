@@ -124,4 +124,43 @@ describe('useDashboardMedia', () => {
       expect(getMediaSpy).toHaveBeenCalledWith(expect.objectContaining({ force: true }));
     });
   });
+
+  it('aborts in-flight response resolution after unmount and clears SWR cache on resetDashboardMediaCache', async () => {
+    let resolvePending: ((value: DashboardMediaResp) => void) | undefined;
+    const pendingPromise = new Promise<DashboardMediaResp>((resolve) => {
+      resolvePending = resolve;
+    });
+    const getMediaSpy = vi
+      .spyOn(authApi, 'getDashboardMedia')
+      .mockReturnValueOnce(pendingPromise)
+      .mockResolvedValueOnce(SNAPSHOT_2);
+
+    const first = renderHook(() => useDashboardMedia());
+    expect(first.result.current.loadingMedia).toBe(true);
+    first.unmount();
+
+    // Resolving after unmount (signal already aborted) must not populate the module cache
+    await act(async () => {
+      resolvePending?.(SNAPSHOT_1);
+      await Promise.resolve();
+    });
+
+    const second = renderHook(() => useDashboardMedia());
+    expect(second.result.current.mediaData).toBeNull();
+    expect(second.result.current.loadingMedia).toBe(true);
+    await waitFor(() => {
+      expect(second.result.current.mediaData).toEqual(SNAPSHOT_2);
+    });
+    second.unmount();
+
+    // Explicit cache reset starts next mount from loading state
+    resetDashboardMediaCache();
+    getMediaSpy.mockResolvedValueOnce(SNAPSHOT_1);
+    const third = renderHook(() => useDashboardMedia());
+    expect(third.result.current.mediaData).toBeNull();
+    expect(third.result.current.loadingMedia).toBe(true);
+    await waitFor(() => {
+      expect(third.result.current.mediaData).toEqual(SNAPSHOT_1);
+    });
+  });
 });

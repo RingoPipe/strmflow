@@ -9,8 +9,9 @@ interface MediaActivityPosterThumbProps {
 }
 
 export function MediaActivityPosterThumb({ url, title, tone }: MediaActivityPosterThumbProps) {
-  const [failed, setFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = url || undefined;
+  const failed = src !== undefined && failedSrc === src;
 
   if (src && !failed) {
     return (
@@ -18,7 +19,7 @@ export function MediaActivityPosterThumb({ url, title, tone }: MediaActivityPost
         src={src}
         alt={title}
         loading="lazy"
-        onError={() => setFailed(true)}
+        onError={() => setFailedSrc(src)}
         className="h-10 w-8 rounded-[6px] object-cover border border-border-subtle shrink-0 bg-surface-subtle"
       />
     );

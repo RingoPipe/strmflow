@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { DashboardMediaResp } from '../../types/dashboard';
 import { MediaPosterWall } from './MediaPosterWall';
@@ -43,7 +44,7 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
       />
     );
 
-    const strip = container.querySelector('.sf-no-scrollbar') as HTMLDivElement | null;
+    const strip = container.querySelector<HTMLDivElement>('.sf-no-scrollbar');
     expect(strip).not.toBeNull();
     if (!strip) return;
 
@@ -145,7 +146,7 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
       />
     );
 
-    const strip = container.querySelector('.sf-no-scrollbar') as HTMLDivElement | null;
+    const strip = container.querySelector<HTMLDivElement>('.sf-no-scrollbar');
     expect(strip).not.toBeNull();
     if (strip) {
       strip.scrollLeft = 240;
@@ -169,7 +170,7 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     expect(screen.getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: 'Movies' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByRole('button', { name: '展开全部 (10)' })).toBeInTheDocument();
-    const updatedStrip = container.querySelector('.sf-no-scrollbar') as HTMLDivElement | null;
+    const updatedStrip = container.querySelector<HTMLDivElement>('.sf-no-scrollbar');
     expect(updatedStrip?.scrollLeft).toBe(0);
 
     // Selecting an empty library and shrinking allLibraries to 1 hides the toolbar without trapping an empty wall
@@ -231,6 +232,8 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
         onNavigate={onNavigate}
       />
     );
+    const loadingStatus = screen.getByRole('status');
+    expect(loadingStatus).toHaveAttribute('aria-busy', 'true');
     expect(container.querySelectorAll('.aspect-\\[2\\/3\\]').length).toBe(8);
 
     rerender(
@@ -283,6 +286,7 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
 
     const embyLink = screen.getByRole('link', { name: '打开 Emby' });
     expect(embyLink).toHaveAttribute('href', 'https://emby.example.com');
+    expect(screen.queryByRole('link', { name: /Broken Movie/ })).not.toBeInTheDocument();
     expect(screen.getByText('-')).toBeInTheDocument();
     expect(screen.getByText('电影')).toBeInTheDocument();
 
@@ -290,5 +294,21 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     fireEvent.error(img);
     expect(screen.queryByRole('img', { name: 'Broken Movie' })).not.toBeInTheDocument();
     expect(screen.getByText('Anime')).toBeInTheDocument();
+  });
+
+  it('passes axe accessibility checks with toolbar, poster links, and empty states', async () => {
+    const { container } = render(
+      <MediaPosterWall
+        mediaData={makeMediaResp()}
+        loadingMedia={false}
+        allLibraries={['Anime', 'Movies']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });
