@@ -22,9 +22,7 @@ pub(crate) fn parse_specs_from_text(scan: &str, extract_group: bool) -> ParsedMe
         specs.resolution = res;
     }
     if let Some((source, end)) = extract_source(scan) {
-        if let Some(end) = end {
-            record_end(end);
-        }
+        record_end(end);
         specs.source = source;
     }
     if let Some((vcodec, end)) = extract_video_codec(scan) {

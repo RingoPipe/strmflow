@@ -53,6 +53,7 @@ pub(super) fn is_year_only_folder(seg: &str) -> bool {
 /// Parses a relative STRM/video path like
 /// `BanG.Dream!.YUME∞MITA (2026)/Season 1/BanG.Dream!.YUME∞MITA S01E13 1080p.mkv`
 /// into `(media_title, episode_label, file_name)`.
+#[must_use]
 pub fn parse_media_title_and_episode(rel_path: &str) -> (String, String, String) {
     let norm = rel_path.replace('\\', "/");
     let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
@@ -63,27 +64,26 @@ pub fn parse_media_title_and_episode(rel_path: &str) -> (String, String, String)
     let stem = Path::new(&file_name)
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or(&file_name)
-        .to_string();
+        .unwrap_or(&file_name);
 
     // Pick series/movie folder name (skip `Season N` / `Specials` / pure 4-digit year folder like `1905`)
     let mut folder_title = String::new();
     for seg in parts.iter().take(parts.len().saturating_sub(1)).rev() {
         if !is_season_folder(seg) && !is_year_only_folder(seg) {
-            folder_title = seg.to_string();
+            folder_title = (*seg).to_string();
             break;
         }
     }
     let raw_title = if folder_title.is_empty() {
-        stem.clone()
+        stem
     } else {
-        folder_title
+        folder_title.as_str()
     };
     // Strip trailing ` (2026)` year tag for cleaner display & Emby title matching
-    let clean_title = strip_trailing_year_tag(&raw_title);
+    let clean_title = strip_trailing_year_tag(raw_title);
 
     // Extract SxxExx / Exx / quality tag from filename stem
-    let ep_label = extract_episode_badge(&stem);
+    let ep_label = extract_episode_badge(stem);
     (clean_title, ep_label, file_name)
 }
 
@@ -132,7 +132,7 @@ pub(super) fn extract_episode_badge(stem: &str) -> String {
         ""
     };
     match (found_ep.is_empty(), quality.is_empty()) {
-        (false, false) => format!("{} · {}", found_ep, quality),
+        (false, false) => format!("{found_ep} · {quality}"),
         (false, true) => found_ep,
         (true, false) => quality.to_string(),
         (true, true) => String::new(),

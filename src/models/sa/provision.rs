@@ -27,28 +27,28 @@ pub struct SaProvisionRunReq {
     pub new_pool_name: String,
     #[serde(default)]
     pub account_ids: Vec<String>,
-    /// "generate_only" | "org_group" | "free_group" | "direct_sa"
+    /// `"generate_only"` | `"org_group"` | `"free_group"` | `"direct_sa"`
     #[serde(default)]
     pub auth_mode: String,
-    /// For "org_group": OAuth account of Cloud Identity / Workspace domain admin.
+    /// For `"org_group"`: OAuth account of Cloud Identity / Workspace domain admin.
     #[serde(default)]
     pub org_group_account_id: String,
-    /// For "org_group" or "free_group": target group email (e.g. sa-pool@example.com or xxx@googlegroups.com).
+    /// For `"org_group"` or `"free_group"`: target group email (e.g. `sa-pool@example.com` or `xxx@googlegroups.com`).
     #[serde(default)]
     pub group_email: String,
     #[serde(default)]
     pub group_name: String,
     #[serde(default = "crate::models::default_true")]
     pub create_group_if_missing: bool,
-    /// For "org_group", "free_group" (when `grant_group_to_drives=true`), or "direct_sa": Shared Drive Manager OAuth account.
+    /// For `"org_group"`, `"free_group"` (when `grant_group_to_drives=true`), or `"direct_sa"`: Shared Drive Manager OAuth account.
     #[serde(default)]
     pub drive_admin_account_id: String,
     #[serde(default)]
     pub drive_ids: Vec<String>,
-    /// "reader" | "fileOrganizer" | "contributor"
+    /// `"reader"` | `"fileOrganizer"` | `"contributor"`
     #[serde(default)]
     pub drive_role: String,
-    /// For "free_group": whether to also call Drive API to add `group_email` onto `drive_ids`.
+    /// For `"free_group"`: whether to also call Drive API to add `group_email` onto `drive_ids`.
     #[serde(default = "crate::models::default_true")]
     pub grant_group_to_drives: bool,
 }

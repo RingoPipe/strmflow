@@ -7,7 +7,6 @@ mod specs;
 mod types;
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 mod tests;
 
 pub(crate) use language::extract_language_from_text;

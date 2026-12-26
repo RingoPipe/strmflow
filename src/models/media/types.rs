@@ -7,7 +7,7 @@ pub struct MediaActivityRecord {
     pub created_at: String,
     pub task_id: String,
     pub task_name: String,
-    /// "added" | "updated" | "deleted" | "folder_deleted" | "spared"
+    /// `"added"` | `"updated"` | `"deleted"` | `"folder_deleted"` | `"spared"`
     pub action: String,
     pub media_title: String,
     pub episode_label: String,
@@ -85,6 +85,7 @@ pub struct ParsedMediaSpecs {
 }
 
 impl ParsedMediaSpecs {
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.resolution.is_empty()
             && self.source.is_empty()
@@ -96,6 +97,7 @@ impl ParsedMediaSpecs {
             && self.language.is_empty()
     }
 
+    #[must_use]
     pub fn video_tokens(&self) -> Vec<String> {
         let mut tokens: Vec<String> = Vec::new();
         if !self.resolution.is_empty() {
@@ -112,6 +114,7 @@ impl ParsedMediaSpecs {
         tokens
     }
 
+    #[must_use]
     pub fn spec_tokens(&self) -> Vec<String> {
         let mut tokens: Vec<String> = Vec::new();
         if !self.resolution.is_empty() {
@@ -135,6 +138,7 @@ impl ParsedMediaSpecs {
     }
 
     /// Combined quality label pairing source and resolution (e.g. `WEB-DL 1080p`, `REMUX 2160p`).
+    #[must_use]
     pub fn quality_label(&self) -> String {
         match (self.source.is_empty(), self.resolution.is_empty()) {
             (false, false) => format!("{} {}", self.source, self.resolution),
@@ -144,15 +148,17 @@ impl ParsedMediaSpecs {
         }
     }
 
+    #[must_use]
     pub fn video_summary_line(&self) -> String {
         self.video_tokens().join(" ")
     }
 
+    #[must_use]
     pub fn summary_line(&self) -> String {
         self.spec_tokens().join(" ")
     }
 
-    pub fn merge_fallback(&mut self, other: ParsedMediaSpecs) {
+    pub fn merge_fallback(&mut self, other: Self) {
         if self.resolution.is_empty() {
             self.resolution = other.resolution;
         }

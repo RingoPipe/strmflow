@@ -79,16 +79,9 @@ fn strip_trailing_square_brackets(mut s: &str) -> &str {
 
 fn strip_one_leading_delimiter(s: &str) -> &str {
     let trimmed = s.trim_start();
-    if let Some(rest) = trimmed.strip_prefix('-') {
-        return rest.trim_start();
-    }
-    if let Some(rest) = trimmed.strip_prefix('.') {
-        return rest.trim_start();
-    }
-    if let Some(rest) = trimmed.strip_prefix('_') {
-        return rest.trim_start();
-    }
     trimmed
+        .strip_prefix(['-', '.', '_'])
+        .map_or(trimmed, str::trim_start)
 }
 
 pub(super) fn extract_group_from_residual_tail(

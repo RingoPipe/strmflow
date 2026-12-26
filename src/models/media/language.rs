@@ -34,8 +34,7 @@ pub(super) fn extract_language_with_span(scan: &str) -> (String, Option<usize>) 
         let seg = caps
             .get(1)
             .or_else(|| caps.get(2))
-            .map(|m| m.as_str().trim())
-            .unwrap_or("");
+            .map_or("", |m| m.as_str().trim());
         let mut matched_seg = false;
         for raw_chunk in
             seg.split(|c: char| c.is_whitespace() || matches!(c, '&' | '+' | '/' | ',' | '_' | '|'))
@@ -76,7 +75,8 @@ pub(super) fn extract_language_with_span(scan: &str) -> (String, Option<usize>) 
         }
         if matched_seg {
             if let Some(full) = caps.get(0) {
-                max_end = Some(max_end.map_or(full.end(), |prev| prev.max(full.end())));
+                let end = full.end();
+                max_end = Some(max_end.map_or(end, |prev| prev.max(end)));
             }
         }
     }
