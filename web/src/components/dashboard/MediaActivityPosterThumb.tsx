@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Film, ShieldCheck, Trash2 } from 'lucide-react';
+import { sanitizePosterUrl } from './dashboardHelpers';
 import type { ActivityTone } from './mediaActivityHelpers';
 
 interface MediaActivityPosterThumbProps {
@@ -10,14 +11,16 @@ interface MediaActivityPosterThumbProps {
 
 export function MediaActivityPosterThumb({ url, title, tone }: MediaActivityPosterThumbProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const src = url?.trim() || undefined;
+  const src = sanitizePosterUrl(url);
   const failed = src !== undefined && failedSrc === src;
+  const safeAlt = typeof title === 'string' ? title.trim() : '';
 
   if (src && !failed) {
     return (
       <img
         src={src}
-        alt={title}
+        alt={safeAlt}
+        aria-hidden={safeAlt ? undefined : true}
         loading="lazy"
         decoding="async"
         onError={() => setFailedSrc(src)}

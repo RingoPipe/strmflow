@@ -1,6 +1,7 @@
 import { memo, useId } from 'react';
 import type { ModuleTabKey } from '../../types/common';
 import type { DashboardMediaResp } from '../../types/dashboard';
+import { sanitizeExternalHttpUrl, sanitizePosterUrl } from './dashboardHelpers';
 import { PosterWallCard } from './media-poster-wall/PosterWallCard';
 import {
   PosterWallDisconnectedState,
@@ -25,6 +26,7 @@ export const MediaPosterWall = memo(function MediaPosterWall({
 }: MediaPosterWallProps) {
   const headingId = useId();
   const wallListId = useId();
+  const safeLibraries = Array.isArray(allLibraries) ? allLibraries : [];
   const {
     activeLib,
     setSelectedLib,
@@ -35,7 +37,12 @@ export const MediaPosterWall = memo(function MediaPosterWall({
     posterErrUrls,
     handlePosterError,
     stripRef,
-  } = useMediaPosterWallState({ mediaData, allLibraries });
+  } = useMediaPosterWallState({ mediaData, allLibraries: safeLibraries });
+  const publicHost = Array.isArray(mediaData?.emby_summaries)
+    ? mediaData.emby_summaries
+        .map((summary) => sanitizeExternalHttpUrl(summary?.public_host))
+        .find((host): host is string => Boolean(host))
+    : undefined;
 
   return (
     <section aria-labelledby={headingId} className="space-y-3">
@@ -43,8 +50,8 @@ export const MediaPosterWall = memo(function MediaPosterWall({
         headingId={headingId}
         wallListId={wallListId}
         embyConnected={Boolean(mediaData?.emby_connected)}
-        publicHost={mediaData?.emby_summaries?.[0]?.public_host}
-        allLibraries={allLibraries}
+        publicHost={publicHost}
+        allLibraries={safeLibraries}
         activeLib={activeLib}
         onSelectLib={setSelectedLib}
         visibleCount={visibleWall.length}
@@ -73,9 +80,9 @@ export const MediaPosterWall = memo(function MediaPosterWall({
                 : 'flex gap-3 sm:gap-3.5 overflow-x-auto sf-no-scrollbar pb-0.5 focus-visible:outline-offset-2 rounded-lg'
             }
           >
-            {visibleWall.map((item) => {
-              const itemKey = `${item.server_id}-${item.item_id}`;
-              const trimmedUrl = item.poster_url?.trim() || undefined;
+            {visibleWall.map((item, idx) => {
+              const itemKey = `${item.server_id || 'srv'}-${item.item_id || idx}`;
+              const trimmedUrl = sanitizePosterUrl(item.poster_url);
               const imgBroken = Boolean(trimmedUrl && posterErrUrls[itemKey] === trimmedUrl);
               return (
                 <div

@@ -1,10 +1,20 @@
 import type { MediaActivityRecord } from '../../types/dashboard';
+import { formatShortTime } from '../../utils/format';
 import { formatActivitySecondaryLabel } from './dashboardHelpers';
 
 export type ActivityFeedKind = 'added' | 'deleted';
 export type ActivityTone = 'add' | 'del' | 'warn';
 
 export const MAX_ACTIVITY_FEED_ITEMS = 10;
+
+export function formatActivityTimestamp(ts?: string | null, nowMs?: number): string {
+  if (typeof ts !== 'string') return '-';
+  const trimmed = ts.trim();
+  if (!trimmed) return '-';
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return '-';
+  return formatShortTime(trimmed, nowMs);
+}
 
 export interface ActivityRowPresentation {
   tone: ActivityTone;
@@ -25,7 +35,9 @@ export function getActivityRowPresentation(
 
   const tone: ActivityTone = kind === 'added' ? 'add' : isSpared ? 'warn' : 'del';
   const secondaryLabel = formatActivitySecondaryLabel(rec);
-  const fullPathLabel = rec.rel_path || rec.file_name;
+  const relPath = typeof rec.rel_path === 'string' ? rec.rel_path.trim() : '';
+  const fileName = typeof rec.file_name === 'string' ? rec.file_name.trim() : '';
+  const fullPathLabel = relPath || fileName;
   const canExpandPath = Boolean(fullPathLabel && fullPathLabel !== secondaryLabel);
 
   const statusLabel =

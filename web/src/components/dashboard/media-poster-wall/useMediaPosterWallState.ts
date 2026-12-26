@@ -7,6 +7,8 @@ export interface UseMediaPosterWallStateParams {
   allLibraries: string[];
 }
 
+const MAX_TRACKED_POSTER_ERRORS = 200;
+
 export function useMediaPosterWallState({
   mediaData,
   allLibraries,
@@ -16,9 +18,10 @@ export function useMediaPosterWallState({
   const [posterErrUrls, setPosterErrUrls] = useState<Record<string, string>>({});
   const stripRef = useRef<HTMLDivElement>(null);
 
+  const safeLibraries = Array.isArray(allLibraries) ? allLibraries : [];
   const embyConnected = Boolean(mediaData?.emby_connected);
   const activeLib =
-    selectedLib === 'ALL' || allLibraries.includes(selectedLib) ? selectedLib : 'ALL';
+    selectedLib === 'ALL' || safeLibraries.includes(selectedLib) ? selectedLib : 'ALL';
 
   const visibleWall = useMemo(
     () => filterVisibleWall(mediaData, activeLib),
@@ -53,6 +56,13 @@ export function useMediaPosterWallState({
   const handlePosterError = useCallback((itemKey: string, failedUrl: string) => {
     setPosterErrUrls((prev) => {
       if (prev[itemKey] === failedUrl) return prev;
+      const entries = Object.entries(prev);
+      if (entries.length >= MAX_TRACKED_POSTER_ERRORS) {
+        const trimmed = Object.fromEntries(
+          entries.slice(entries.length - MAX_TRACKED_POSTER_ERRORS + 1)
+        );
+        return { ...trimmed, [itemKey]: failedUrl };
+      }
       return { ...prev, [itemKey]: failedUrl };
     });
   }, []);

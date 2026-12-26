@@ -7,6 +7,7 @@ import type { DriveRecord } from '../../types/drives';
 import type { PendingApprovalBatch, SyncTask } from '../../types/tasks';
 import { DashboardAttentionCard } from './DashboardAttentionCard';
 import { DashboardHeroCard } from './DashboardHeroCard';
+import { toSafeNonNegativeInt } from './dashboardHelpers';
 import { buildAttentionItems, getHeroStatusMeta } from './dashboardKpiHelpers';
 
 interface DashboardKpiGridProps {
@@ -88,7 +89,7 @@ export const DashboardKpiGrid = memo(function DashboardKpiGrid({
     <section aria-label="运行状态与关键指标" className="grid grid-cols-1 xl:grid-cols-12 gap-4">
       <DashboardHeroCard
         overview={overview}
-        debounceSeconds={config.server.debounce_seconds}
+        debounceSeconds={toSafeNonNegativeInt(config?.server?.debounce_seconds)}
         mediaData={mediaData}
         showMediaSkeleton={showMediaSkeleton}
         showOverviewSkeleton={showOverviewSkeleton}
@@ -102,9 +103,9 @@ export const DashboardKpiGrid = memo(function DashboardKpiGrid({
 
       <DashboardAttentionCard
         attentionItems={attentionItems}
-        totalDrives={overview?.total_drives ?? drives.length}
-        enabledTasks={overview?.enabled_tasks ?? 0}
-        activeIntegrations={activeIntegrations}
+        totalDrives={toSafeNonNegativeInt(overview?.total_drives ?? drives.length)}
+        enabledTasks={toSafeNonNegativeInt(overview?.enabled_tasks)}
+        activeIntegrations={toSafeNonNegativeInt(activeIntegrations)}
       />
     </section>
   );

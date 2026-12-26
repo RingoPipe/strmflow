@@ -1,5 +1,6 @@
 import { ExternalLink } from 'lucide-react';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { sanitizeExternalHttpUrl, toSafeNonNegativeInt } from '../dashboardHelpers';
 
 interface PosterWallHeaderProps {
   headingId: string;
@@ -16,7 +17,7 @@ interface PosterWallHeaderProps {
 }
 
 const filterButtonBaseCls =
-  'inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150';
+  'inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 max-w-[12rem] rounded-md px-2.5 py-1 font-medium transition-colors duration-150';
 
 function getFilterButtonCls(active: boolean) {
   return `${filterButtonBaseCls} ${
@@ -39,6 +40,8 @@ export function PosterWallHeader({
   isExpanded,
   onToggleExpand,
 }: PosterWallHeaderProps) {
+  const safeVisibleCount = toSafeNonNegativeInt(visibleCount);
+  const safePublicHost = sanitizeExternalHttpUrl(publicHost);
   const expandButton = canExpand ? (
     <button
       type="button"
@@ -47,7 +50,7 @@ export function PosterWallHeader({
       onClick={onToggleExpand}
       className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-border-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary focus-visible:outline-offset-2 transition-colors tabular-nums shrink-0"
     >
-      {isExpanded ? '收起为单行' : `展开全部 (${visibleCount})`}
+      {isExpanded ? '收起为单行' : `展开全部 (${safeVisibleCount})`}
     </button>
   ) : null;
 
@@ -66,7 +69,7 @@ export function PosterWallHeader({
               aria-live="polite"
               className="min-w-[26px] text-center rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ink-secondary tabular-nums"
             >
-              {visibleCount}
+              {safeVisibleCount}
             </span>
           )}
         </div>
@@ -74,9 +77,9 @@ export function PosterWallHeader({
         <div className="flex items-center gap-3 shrink-0">
           {allLibraries.length <= 1 && expandButton}
 
-          {publicHost && (
+          {safePublicHost && (
             <a
-              href={publicHost}
+              href={safePublicHost}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-ink-secondary hover:text-ink-primary focus-visible:outline-offset-2 transition-colors shrink-0"
@@ -109,9 +112,10 @@ export function PosterWallHeader({
                 key={lib}
                 pressed={activeLib === lib}
                 onClick={() => onSelectLib(lib)}
+                title={lib}
                 className={getFilterButtonCls(activeLib === lib)}
               >
-                {lib}
+                <span className="truncate">{lib}</span>
               </ToggleButton>
             ))}
           </ToggleButtonGroup>

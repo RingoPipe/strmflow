@@ -27,10 +27,12 @@ export function useDashboardMedia() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      forceNextRef.current = false;
     };
   }, []);
 
   const loadMedia = useCallback(async (signal: AbortSignal) => {
+    if (!mountedRef.current || signal.aborted) return;
     const force = forceNextRef.current;
     forceNextRef.current = false;
     const seq = ++requestSeqRef.current;
@@ -47,6 +49,10 @@ export function useDashboardMedia() {
       }
       const data = await authApi.getDashboardMedia(force ? { signal, force: true } : { signal });
       if (isCurrent()) {
+        if (!data || typeof data !== 'object') {
+          setMediaError('媒体数据格式异常');
+          return;
+        }
         cachedDashboardMedia = data;
         setMediaData(data);
         setMediaError(null);
@@ -71,6 +77,8 @@ export function useDashboardMedia() {
 
   const triggerMediaPoll = useCallback(
     (force = false) => {
+      if (!mountedRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (force) {
         forceNextRef.current = true;
       }

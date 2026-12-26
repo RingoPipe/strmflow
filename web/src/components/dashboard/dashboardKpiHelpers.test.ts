@@ -354,4 +354,46 @@ describe('dashboardKpiHelpers', () => {
     expect(onOpenApprovalsModal).toHaveBeenCalledTimes(1);
     expect(onNavigate).not.toHaveBeenCalled();
   });
+
+  it('guards against malformed arrays, non-finite counts, and whitespace mount names', () => {
+    const onNavigate = vi.fn();
+
+    const items = buildAttentionItems({
+      overview: makeOverview({
+        total_drives: Number.NaN,
+        recent_failed_workflows: Number.POSITIVE_INFINITY,
+        failed_mounts: [
+          {
+            rule_id: '   ',
+            rule_name: '   ',
+            healthy: false,
+            error: 'offline',
+            checked_at: '2026-05-01T10:00:00Z',
+          },
+        ],
+        watch_alerts: null as unknown as ReturnType<typeof makeOverview>['watch_alerts'],
+      }),
+      config: {
+        ...makeConfig(),
+        emby_servers: null as unknown as ReturnType<typeof makeConfig>['emby_servers'],
+      },
+      mediaData: null,
+      drives: null as unknown as ReturnType<typeof makeDrive>[],
+      tasks: [
+        makeTask({
+          id: 't-non-str',
+          enabled: true,
+          last_status: null as unknown as string,
+        }),
+      ],
+      approvals: null as unknown as PendingApprovalBatch[],
+      accountHealth: null as unknown as AccountHealthSnapshot[],
+      loadingMedia: false,
+      loadingOverview: false,
+      onNavigate,
+    });
+
+    expect(items.map((item) => item.key)).toEqual(['failed-mounts', 'no-drives']);
+    expect(items[0]?.detail).toBe('未命名挂载点探测失败，可能影响本地同步');
+  });
 });

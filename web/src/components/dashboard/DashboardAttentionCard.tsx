@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { ArrowRight, Check } from 'lucide-react';
+import { toSafeNonNegativeInt } from './dashboardHelpers';
 import type { AttentionItem } from './dashboardKpiHelpers';
 
 interface DashboardAttentionCardProps {
@@ -67,7 +68,9 @@ export function DashboardAttentionCard({
                     <span className="sr-only">{TONE_SR_PREFIX[item.tone]}</span>
                     <span className="truncate">{item.title}</span>
                   </div>
-                  <div className="text-[11.5px] text-ink-muted mt-0.5 truncate">{item.detail}</div>
+                  <div className="text-[11.5px] text-ink-muted mt-0.5 truncate" title={item.detail}>
+                    {item.detail}
+                  </div>
                 </div>
                 <ArrowRight
                   aria-hidden="true"
@@ -89,7 +92,8 @@ export function DashboardAttentionCard({
             当前没有需要处理的事项
           </div>
           <div className="relative z-10 mt-1 text-xs text-ink-muted tabular-nums">
-            网盘 {totalDrives} · 启用任务 {enabledTasks} · 联动 {activeIntegrations} 项
+            网盘 {toSafeNonNegativeInt(totalDrives)} · 启用任务 {toSafeNonNegativeInt(enabledTasks)}{' '}
+            · 联动 {toSafeNonNegativeInt(activeIntegrations)} 项
           </div>
         </div>
       )}

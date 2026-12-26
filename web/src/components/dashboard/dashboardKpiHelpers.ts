@@ -4,6 +4,7 @@ import type { AppConfig } from '../../types/config';
 import type { DashboardMediaResp, OverviewResp } from '../../types/dashboard';
 import type { DriveRecord } from '../../types/drives';
 import type { PendingApprovalBatch, SyncTask } from '../../types/tasks';
+import { toSafeNonNegativeInt } from './dashboardHelpers';
 
 export interface AttentionItem {
   key: string;
@@ -67,11 +68,15 @@ export function buildAttentionItems({
   onOpenApprovalsModal,
 }: BuildAttentionItemsParams): AttentionItem[] {
   const items: AttentionItem[] = [];
+  const safeApprovals = Array.isArray(approvals) ? approvals : [];
+  const safeDrives = Array.isArray(drives) ? drives : [];
+  const safeTasks = Array.isArray(tasks) ? tasks : [];
+  const safeAccountHealth = Array.isArray(accountHealth) ? accountHealth : [];
 
-  if (approvals.length > 0) {
-    const oversizedCount = approvals.filter((b) => b.kind === 'oversized_meta').length;
-    const migrationCount = approvals.filter((b) => b.kind === 'media_migration').length;
-    const deleteCount = approvals.length - oversizedCount - migrationCount;
+  if (safeApprovals.length > 0) {
+    const oversizedCount = safeApprovals.filter((b) => b?.kind === 'oversized_meta').length;
+    const migrationCount = safeApprovals.filter((b) => b?.kind === 'media_migration').length;
+    const deleteCount = safeApprovals.length - oversizedCount - migrationCount;
     const activeKinds = [deleteCount > 0, oversizedCount > 0, migrationCount > 0].filter(
       Boolean
     ).length;
@@ -111,11 +116,11 @@ export function buildAttentionItems({
     });
   }
 
-  const failedMounts = overview?.failed_mounts ?? [];
+  const failedMounts = Array.isArray(overview?.failed_mounts) ? overview.failed_mounts : [];
   if (failedMounts.length > 0) {
     const names = failedMounts
       .slice(0, 2)
-      .map((m) => m.rule_name || m.rule_id)
+      .map((m) => m?.rule_name?.trim() || m?.rule_id?.trim() || '未命名挂载点')
       .join('、');
     const suffix = failedMounts.length > 2 ? ` 等 ${failedMounts.length} 个挂载点` : '';
     items.push({
@@ -127,11 +132,13 @@ export function buildAttentionItems({
     });
   }
 
-  const watchAlerts = overview?.watch_alerts ?? [];
+  const watchAlerts = Array.isArray(overview?.watch_alerts) ? overview.watch_alerts : [];
   if (watchAlerts.length > 0) {
     const criticalCount = watchAlerts.filter(
       (w) =>
-        w.status === 'expired' || w.status === 'renewal_failed' || w.status === 'non_https_skipped'
+        w?.status === 'expired' ||
+        w?.status === 'renewal_failed' ||
+        w?.status === 'non_https_skipped'
     ).length;
     const expiringCount = watchAlerts.length - criticalCount;
     const detailParts: string[] = [];
@@ -146,7 +153,7 @@ export function buildAttentionItems({
     });
   }
 
-  const failedWorkflows = overview?.recent_failed_workflows ?? 0;
+  const failedWorkflows = toSafeNonNegativeInt(overview?.recent_failed_workflows);
   if (failedWorkflows > 0) {
     items.push({
       key: 'failed-workflows',
@@ -157,7 +164,7 @@ export function buildAttentionItems({
     });
   }
 
-  const deadAccounts = accountHealth.filter((acc) => acc.status === 'dead');
+  const deadAccounts = safeAccountHealth.filter((acc) => acc?.status === 'dead');
   if (deadAccounts.length > 0) {
     items.push({
       key: 'dead-accounts',
@@ -168,7 +175,7 @@ export function buildAttentionItems({
     });
   }
 
-  const coolingAccounts = accountHealth.filter((acc) => acc.status === 'cooling');
+  const coolingAccounts = safeAccountHealth.filter((acc) => acc?.status === 'cooling');
   if (coolingAccounts.length > 0) {
     items.push({
       key: 'cooling-accounts',
@@ -179,10 +186,11 @@ export function buildAttentionItems({
     });
   }
 
-  const restrictedAccounts = accountHealth.filter(
+  const restrictedAccounts = safeAccountHealth.filter(
     (acc) =>
-      acc.status === 'restricted' ||
-      (acc.status === 'healthy' && (acc.denied_drives?.length ?? 0) > 0)
+      acc?.status === 'restricted' ||
+      (acc?.status === 'healthy' &&
+        (Array.isArray(acc.denied_drives) ? acc.denied_drives.length : 0) > 0)
   );
   if (restrictedAccounts.length > 0) {
     items.push({
@@ -194,8 +202,11 @@ export function buildAttentionItems({
     });
   }
 
-  const failedTasks = tasks.filter(
-    (task) => task.enabled && FAILURE_STATUS_RE.test(task.last_status || '')
+  const failedTasks = safeTasks.filter(
+    (task) =>
+      Boolean(task?.enabled) &&
+      typeof task.last_status === 'string' &&
+      FAILURE_STATUS_RE.test(task.last_status)
   );
   if (failedTasks.length > 0) {
     items.push({
@@ -207,7 +218,8 @@ export function buildAttentionItems({
     });
   }
 
-  const hasEnabledEmby = config.emby_servers.some((srv) => srv.enabled);
+  const embyServers = Array.isArray(config?.emby_servers) ? config.emby_servers : [];
+  const hasEnabledEmby = embyServers.some((srv) => Boolean(srv?.enabled));
   if (hasEnabledEmby && !loadingMedia && mediaData !== null && !mediaData.emby_connected) {
     items.push({
       key: 'emby-offline',
@@ -218,7 +230,12 @@ export function buildAttentionItems({
     });
   }
 
-  if (!loadingOverview && overview !== null && overview.total_drives === 0 && drives.length === 0) {
+  if (
+    !loadingOverview &&
+    overview !== null &&
+    toSafeNonNegativeInt(overview.total_drives) === 0 &&
+    safeDrives.length === 0
+  ) {
     items.push({
       key: 'no-drives',
       title: '尚未配置云盘目录树',
