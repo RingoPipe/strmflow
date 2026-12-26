@@ -71,5 +71,10 @@ pub(super) fn merge_config_diff(
         &raw_incoming.strm_defaults,
         &raw_incoming.update,
     );
+    merge_field(
+        &mut live.health_monitor,
+        std::mem::take(&mut prepared.health_monitor),
+        &existing.health_monitor,
+    );
     auth_changed
 }

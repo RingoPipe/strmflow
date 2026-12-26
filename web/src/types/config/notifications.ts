@@ -31,6 +31,7 @@ export interface TelegramChannelConfig {
   notify_sync_task: boolean;
   notify_circuit_breaker: boolean;
   notify_emby_event: boolean;
+  notify_system_health?: boolean;
   filter_words: string;
   api_base_url?: string;
   message_thread_id?: number | null;
@@ -64,6 +65,7 @@ export interface WeChatChannelConfig {
   notify_sync_task: boolean;
   notify_circuit_breaker: boolean;
   notify_emby_event: boolean;
+  notify_system_health?: boolean;
   filter_words: string;
   msg_type?: 'auto' | 'markdown' | 'news' | 'text' | string;
   default_pic_url?: string;
@@ -77,4 +79,9 @@ export interface CustomMessageNotifyConfig {
   url: string;
   headers: Record<string, string>;
   body_template: string;
+  notify_realtime_strm?: boolean;
+  notify_sync_task?: boolean;
+  notify_circuit_breaker?: boolean;
+  notify_emby_event?: boolean;
+  notify_system_health?: boolean;
 }

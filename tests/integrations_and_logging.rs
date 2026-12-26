@@ -1515,6 +1515,7 @@ async fn test_alert_channels_wechat_token_cache_retry_custom_notify_and_broadcas
         url: format!("{}/notify/custom", base),
         headers: notify_headers,
         body_template: r#"{"t":"{{title}}","c":"{{content}}"}"#.to_string(),
+        ..Default::default()
     };
     dispatcher
         .send_custom_notify(&cm_post, "Alert \"1\"", "Line1\nLine2")
@@ -1528,6 +1529,7 @@ async fn test_alert_channels_wechat_token_cache_retry_custom_notify_and_broadcas
         url: format!("{}/notify/custom?t={{{{title}}}}&c={{{{content}}}}", base),
         headers: HashMap::new(),
         body_template: String::new(),
+        ..Default::default()
     };
     dispatcher
         .send_custom_notify(&cm_get, "Hello World", "A&B")
@@ -1541,6 +1543,7 @@ async fn test_alert_channels_wechat_token_cache_retry_custom_notify_and_broadcas
         url: "http://169.254.169.254/latest/meta-data/".to_string(),
         headers: HashMap::new(),
         body_template: r#"{"t":"{{title}}"}"#.to_string(),
+        ..Default::default()
     };
     assert!(dispatcher
         .send_custom_notify(&cm_blocked, "T", "C")

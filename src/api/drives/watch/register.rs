@@ -86,6 +86,7 @@ pub(in crate::api::drives) async fn register_drive_watch(
     match cas_result {
         Ok(true) => {
             crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
+            st.coord.clear_watch_health(&id);
             drive.watch_channel_id = reg.channel_id;
             drive.watch_resource_id = reg.resource_id;
             drive.watch_expiration = Some(reg.expiration_ms);

@@ -27,6 +27,8 @@ pub struct WeChatChannelConfig {
     pub notify_circuit_breaker: bool,
     #[serde(default = "crate::models::default_true")]
     pub notify_emby_event: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_system_health: bool,
     #[serde(default)]
     pub filter_words: String,
     #[serde(default = "default_wechat_msg_type")]
@@ -68,6 +70,7 @@ impl Default for WeChatChannelConfig {
             notify_sync_task: true,
             notify_circuit_breaker: true,
             notify_emby_event: true,
+            notify_system_health: true,
             filter_words: String::new(),
             msg_type: default_wechat_msg_type(),
             default_pic_url: String::new(),
@@ -90,6 +93,16 @@ pub struct CustomMessageNotifyConfig {
     pub headers: HashMap<String, String>,
     #[serde(default = "default_msg_template")]
     pub body_template: String,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_realtime_strm: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_sync_task: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_circuit_breaker: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_emby_event: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_system_health: bool,
 }
 
 fn default_custom_notify_name() -> String {
@@ -113,6 +126,11 @@ impl Default for CustomMessageNotifyConfig {
             url: String::new(),
             headers: HashMap::new(),
             body_template: default_msg_template(),
+            notify_realtime_strm: true,
+            notify_sync_task: true,
+            notify_circuit_breaker: true,
+            notify_emby_event: true,
+            notify_system_health: true,
         }
     }
 }

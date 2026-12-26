@@ -2,6 +2,23 @@ import type { ActiveJob } from './common';
 import type { EmbyLibraryBrief } from './config';
 import type { SyncExecutionStats } from './tasks';
 
+export interface MountProbeStatus {
+  rule_id: string;
+  rule_name: string;
+  healthy: boolean;
+  error?: string | null;
+  checked_at: string;
+}
+
+export interface WatchHealthSummary {
+  drive_id: string;
+  drive_name: string;
+  status: 'expired' | 'expiring_soon' | 'renewal_failed' | 'non_https_skipped' | string;
+  expires_at?: number | null;
+  remaining_hours?: number | null;
+  error?: string | null;
+}
+
 export interface OverviewResp {
   total_accounts: number;
   total_drives: number;
@@ -16,6 +33,9 @@ export interface OverviewResp {
   uptime_display: string;
   recent_history: [string, SyncExecutionStats][];
   active_jobs?: ActiveJob[];
+  failed_mounts?: MountProbeStatus[];
+  watch_alerts?: WatchHealthSummary[];
+  recent_failed_workflows?: number;
 }
 
 export interface MediaActivityRecord {

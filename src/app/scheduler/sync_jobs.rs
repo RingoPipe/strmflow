@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use strmflow::engine::{
     prune_watch_renewal_throttles, renew_drive_watch_channel_scheduled, should_renew_watch_channel,
@@ -128,13 +128,13 @@ pub(super) fn schedule_watch_drive_maintenance(
     // Fallback poll for webhook-watched drives and 6-day channel renewal
     let fallback_secs = cfg.server.fallback_poll_minutes.saturating_mul(60);
     let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
-    prune_watch_renewal_throttles(
-        coord,
-        drives
-            .iter()
-            .filter(|d| !d.watch_channel_id.is_empty())
-            .map(|d| d.drive_id.as_str()),
-    );
+    let active_watch_ids: HashSet<String> = drives
+        .iter()
+        .filter(|d| !d.watch_channel_id.is_empty())
+        .map(|d| d.drive_id.clone())
+        .collect();
+    prune_watch_renewal_throttles(coord, active_watch_ids.iter().map(String::as_str));
+    coord.prune_watch_failures(&active_watch_ids);
 
     for d in drives {
         if d.watch_channel_id.is_empty() {
@@ -188,25 +188,36 @@ pub(super) fn schedule_watch_drive_maintenance(
         }
 
         // Auto-renew Google Watch channel 24h before expiration
-        if should_renew_watch_channel(&d, now_epoch_ms)
-            && cfg.server.public_url.starts_with("https://")
-        {
-            let coord_bg = coord.clone();
-            let drive_id = d.drive_id.clone();
-            let public_url = cfg.server.public_url.clone();
-            let gd_webhook_path = cfg.server.gd_webhook_path.clone();
-            let gd_webhook_secret = cfg.server.gd_webhook_secret.clone();
-            let key = format!("watch_renew:{}", drive_id);
-            in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
-                let _ = renew_drive_watch_channel_scheduled(
-                    &coord_bg,
-                    &drive_id,
-                    &public_url,
-                    &gd_webhook_path,
-                    &gd_webhook_secret,
-                )
-                .await;
-            });
+        if should_renew_watch_channel(&d, now_epoch_ms) {
+            if cfg.server.public_url.starts_with("https://") {
+                let coord_bg = coord.clone();
+                let drive_id = d.drive_id.clone();
+                let public_url = cfg.server.public_url.clone();
+                let gd_webhook_path = cfg.server.gd_webhook_path.clone();
+                let gd_webhook_secret = cfg.server.gd_webhook_secret.clone();
+                let key = format!("watch_renew:{}", drive_id);
+                in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
+                    let _ = renew_drive_watch_channel_scheduled(
+                        &coord_bg,
+                        &drive_id,
+                        &public_url,
+                        &gd_webhook_path,
+                        &gd_webhook_secret,
+                    )
+                    .await;
+                });
+            } else {
+                let coord_bg = coord.clone();
+                let drive_id = d.drive_id.clone();
+                let drive_name = d.drive_name.clone();
+                let public_url = cfg.server.public_url.clone();
+                let key = format!("watch_non_https:{}", drive_id);
+                in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
+                    coord_bg
+                        .report_watch_non_https_skipped(&drive_id, &drive_name, &public_url)
+                        .await;
+                });
+            }
         }
     }
 }

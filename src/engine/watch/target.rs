@@ -75,6 +75,9 @@ pub(super) async fn load_watch_renewal_target(
                 "WatchRenew",
                 format!("读取网盘 '{}' Webhook 续期状态失败: {}", drive_id, err),
             );
+            coord
+                .report_watch_renewal_failure(drive_id, drive_id, &err.to_string())
+                .await;
             Err(err)
         }
     }
@@ -140,11 +143,12 @@ pub(super) fn prepare_watch_renewal_target(
                     drive.drive_name, account_id
                 ),
             );
-            return Err(anyhow!(
+            let reason = format!(
                 "网盘 '{}' 绑定的 Watch 账号 '{}' 不存在",
-                drive_id,
-                account_id
-            ));
+                drive_id, account_id
+            );
+            coord.notify_watch_failure_async(&drive.drive_id, &drive.drive_name, &reason);
+            return Err(anyhow!(reason));
         }
     };
 
@@ -179,10 +183,12 @@ pub(super) fn prepare_watch_renewal_target(
                 fresh_drive.drive_name
             ),
         );
-        return Err(anyhow!(
+        let reason = format!(
             "网盘 '{}' 缺少有效变更游标 (start_page_token)",
             fresh_drive.drive_id
-        ));
+        );
+        coord.notify_watch_failure_async(&fresh_drive.drive_id, &fresh_drive.drive_name, &reason);
+        return Err(anyhow!(reason));
     }
 
     Ok(PreparedWatchRenewal::Ready {

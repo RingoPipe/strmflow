@@ -73,5 +73,16 @@ impl GdrivePoolClient<'_> {
         if kind == PoolErrorKind::AuthDead {
             self.inner.tokens.write().remove(account_id);
         }
+        if matches!(kind, PoolErrorKind::AuthDead | PoolErrorKind::DailyQuota) {
+            let hook = self.inner.pool_error_hook.read().clone();
+            if let Some(hook) = hook {
+                hook(
+                    account_id.to_string(),
+                    drive_id.to_string(),
+                    kind,
+                    raw_err.chars().take(180).collect(),
+                );
+            }
+        }
     }
 }

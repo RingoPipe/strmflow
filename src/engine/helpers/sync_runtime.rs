@@ -69,42 +69,49 @@ impl SyncCoordinator {
         if group_id.is_empty() {
             return Ok(());
         }
-        let failure_alert = match cfg.mount_checks.iter().find(|r| r.id == group_id) {
-            None => Some(format!(
-                "任务 '{}' 关联的掉盘检测规则 '{}' 不存在，已中止执行",
-                task.name, group_id
-            )),
-            Some(rule) if !rule.enabled => Some(format!(
-                "任务 '{}' 关联的掉盘检测 '{}' ({}) 已禁用，已中止执行",
-                task.name, rule.name, group_id
-            )),
+        match cfg.mount_checks.iter().find(|r| r.id == group_id) {
+            None => {
+                let alert = format!(
+                    "任务 '{}' 关联的掉盘检测规则 '{}' 不存在，已中止执行",
+                    task.name, group_id
+                );
+                self.emit_log("ERROR", "MountGuard", &alert);
+                self.report_mount_guard_config_error(cfg, &task.id, group_id, &alert)
+                    .await;
+                bail!(alert);
+            }
+            Some(rule) if !rule.enabled => {
+                let alert = format!(
+                    "任务 '{}' 关联的掉盘检测 '{}' ({}) 已禁用，已中止执行",
+                    task.name, rule.name, group_id
+                );
+                self.emit_log("ERROR", "MountGuard", &alert);
+                self.report_mount_guard_config_error(cfg, &task.id, group_id, &alert)
+                    .await;
+                bail!(alert);
+            }
             Some(rule) => {
                 let policy = crate::path_confinement::MountSignFilePolicy::from_coordinator(self);
-                self.dispatcher
+                let probe_res = self
+                    .dispatcher
                     .check_mount_rule_with_policy(rule, policy)
-                    .await
-                    .err()
-                    .map(|e| {
-                        format!(
+                    .await;
+                match probe_res {
+                    Ok(_) => {
+                        self.clear_mount_guard_config_error(&task.id, group_id);
+                        self.report_mount_probe_result(cfg, rule, Ok(())).await;
+                    }
+                    Err(e) => {
+                        let msg = format!(
                             "任务 '{}' 关联的掉盘检测 '{}' 未通过，已中止执行：{}",
                             task.name, rule.name, e
-                        )
-                    })
+                        );
+                        self.emit_log("ERROR", "MountGuard", &msg);
+                        self.report_mount_probe_result(cfg, rule, Err(e)).await;
+                        bail!(msg);
+                    }
+                }
             }
-        };
-        if let Some(alert) = failure_alert {
-            self.emit_log("ERROR", "MountGuard", &alert);
-            let _ = self
-                .dispatcher
-                .broadcast_notification(
-                    cfg,
-                    &self.gdrive.get_client(),
-                    "circuit_breaker",
-                    "StrmFlow 掉盘拦截告警",
-                    &alert,
-                )
-                .await;
-            bail!(alert);
         }
         Ok(())
     }

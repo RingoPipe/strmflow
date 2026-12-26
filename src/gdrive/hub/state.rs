@@ -1,6 +1,7 @@
 use crate::gdrive::abort::{AbortReason, RequestAbortCtx};
 use crate::gdrive::auth::{AuthBackoffState, CachedSigningKey, CachedToken, GdriveAuthClient};
 use crate::gdrive::drive::GdriveDriveClient;
+use crate::gdrive::pool::PoolErrorKind;
 use crate::gdrive::transport::TransportState;
 use crate::outbound::OutboundPolicy;
 use parking_lot::{Mutex, RwLock};
@@ -42,6 +43,8 @@ pub(in crate::gdrive) struct TestOverrides {
     pub(in crate::gdrive) rate_limit_cooldown_override: Option<Duration>,
 }
 
+pub type PoolErrorHook = Arc<dyn Fn(String, String, PoolErrorKind, String) + Send + Sync>;
+
 pub(in crate::gdrive) struct HubInner {
     // Immutable base URLs (zero locks on hot path)
     pub(super) api_base_url: String,
@@ -66,6 +69,7 @@ pub(in crate::gdrive) struct HubInner {
     pub(in crate::gdrive) account_slots: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Instant>>>>,
     // Pool scheduling and health subsystem
     pub(in crate::gdrive) pool: Arc<Mutex<PoolState>>,
+    pub(in crate::gdrive) pool_error_hook: RwLock<Option<PoolErrorHook>>,
     pub(in crate::gdrive) clock_offset_ns: Arc<AtomicU64>,
     #[cfg(test)]
     pub(in crate::gdrive) test_overrides: RwLock<TestOverrides>,

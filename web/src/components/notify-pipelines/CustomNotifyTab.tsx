@@ -45,6 +45,35 @@ export function CustomNotifyTab({
             className={`${inputCls} font-mono text-xs`}
           />
         </FormRow>
+        <FormRow label="推送事件" group>
+          <div className="flex flex-wrap gap-5 pt-1">
+            <Switch
+              checked={value.notify_realtime_strm !== false}
+              onChange={(v) => onChange({ ...value, notify_realtime_strm: v })}
+              label="增量变更"
+            />
+            <Switch
+              checked={value.notify_sync_task !== false}
+              onChange={(v) => onChange({ ...value, notify_sync_task: v })}
+              label="全量任务"
+            />
+            <Switch
+              checked={value.notify_circuit_breaker !== false}
+              onChange={(v) => onChange({ ...value, notify_circuit_breaker: v })}
+              label="异常告警"
+            />
+            <Switch
+              checked={value.notify_emby_event !== false}
+              onChange={(v) => onChange({ ...value, notify_emby_event: v })}
+              label="Emby 入库"
+            />
+            <Switch
+              checked={value.notify_system_health !== false}
+              onChange={(v) => onChange({ ...value, notify_system_health: v })}
+              label="系统健康告警"
+            />
+          </div>
+        </FormRow>
         <FormRow
           label="请求头"
           tip="敏感请求头不回显，留空保留原值"

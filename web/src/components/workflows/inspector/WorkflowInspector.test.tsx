@@ -244,4 +244,109 @@ describe('WorkflowInspector', () => {
     });
     expect(nodeResults.violations).toEqual([]);
   });
+
+  it('supports system health trigger events with optional account, pool, and mount filters', async () => {
+    const user = userEvent.setup();
+    const configWithMount = makeConfig({
+      mount_checks: [
+        {
+          id: 'mc-1',
+          name: 'CloudDrive2 Mount',
+          enabled: true,
+          sign_file: '/mnt/cd2/.ready',
+          sign_file_url: '',
+        },
+      ],
+    });
+    const baseTrigger: WorkflowNode = {
+      id: 't-evt',
+      kind: 'trigger_event',
+      label: '系统健康触发',
+      x: 40,
+      y: 80,
+      config: { event_type: 'pool_degraded' },
+      on_error: 'stop',
+    };
+
+    const { props, rerenderWith } = renderInspector({
+      config: configWithMount,
+      selectedNode: baseTrigger,
+    });
+
+    const eventSelect = screen.getByLabelText('监听内部事件');
+    expect(eventSelect).toHaveValue('pool_degraded');
+    expect(screen.getByRole('option', { name: 'Google 账号池降级 / 异常' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Push Watch 通道续期失败' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '云盘挂载点掉盘' })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('限定账号 ID（留空不限）'), {
+      target: { value: 'acc-1' },
+    });
+    expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({ account_id: 'acc-1' });
+
+    fireEvent.change(screen.getByLabelText('限定账号池 ID（留空不限）'), {
+      target: { value: 'pool-1' },
+    });
+    expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({ pool_id: 'pool-1' });
+
+    rerenderWith({
+      config: configWithMount,
+      selectedNode: {
+        ...baseTrigger,
+        config: { event_type: 'pool_degraded', account_id: 'acc-1', pool_id: 'pool-1' },
+      },
+    });
+    await user.selectOptions(eventSelect, 'mount_dropped');
+    expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({
+      event_type: 'mount_dropped',
+      account_id: '',
+      pool_id: '',
+    });
+
+    rerenderWith({
+      config: configWithMount,
+      selectedNode: { ...baseTrigger, config: { event_type: 'mount_dropped' } },
+    });
+    await user.selectOptions(screen.getByLabelText('限定掉盘检测规则（留空不限）'), 'mc-1');
+    expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({ mount_rule_id: 'mc-1' });
+
+    rerenderWith({
+      config: configWithMount,
+      selectedNode: {
+        ...baseTrigger,
+        config: { event_type: 'mount_dropped', mount_rule_id: 'mc-1' },
+      },
+    });
+    await user.selectOptions(eventSelect, 'watch_renewal_failed');
+    expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({
+      event_type: 'watch_renewal_failed',
+      mount_rule_id: '',
+    });
+
+    rerenderWith({
+      config: configWithMount,
+      selectedNode: {
+        ...baseTrigger,
+        config: { event_type: 'watch_renewal_failed', drive_id: 'drv-1' },
+      },
+    });
+    await user.selectOptions(eventSelect, 'pool_degraded');
+    expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({
+      event_type: 'pool_degraded',
+      drive_id: '',
+    });
+
+    rerenderWith({
+      config: configWithMount,
+      selectedNode: {
+        ...baseTrigger,
+        config: { event_type: 'pool_degraded', account_id: 'acc-1' },
+      },
+    });
+    await user.selectOptions(eventSelect, 'drive_push_completed');
+    expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({
+      event_type: 'drive_push_completed',
+      account_id: '',
+    });
+  });
 });

@@ -55,10 +55,21 @@ mod tests {
         assert_eq!(cfg.logging.log_level, "info");
         assert!(cfg.telegram.use_google_proxy);
         assert!(cfg.telegram.notify_realtime_strm);
+        assert!(cfg.telegram.notify_system_health);
         assert_eq!(cfg.wechat.mode, "app");
         assert_eq!(cfg.wechat.touser, "@all");
         assert!(cfg.wechat.notify_sync_task);
+        assert!(cfg.wechat.notify_system_health);
         assert_eq!(cfg.custom_notify.method, "POST");
+        assert!(cfg.custom_notify.notify_realtime_strm);
+        assert!(cfg.custom_notify.notify_sync_task);
+        assert!(cfg.custom_notify.notify_circuit_breaker);
+        assert!(cfg.custom_notify.notify_emby_event);
+        assert!(cfg.custom_notify.notify_system_health);
+        assert_eq!(cfg.health_monitor.mount_probe_interval_secs, 300);
+        assert_eq!(cfg.health_monitor.alert_cooldown_secs, 900);
+        assert!((cfg.health_monitor.pool_healthy_ratio_threshold - 0.5).abs() < f64::EPSILON);
+        assert_eq!(cfg.health_monitor.watch_expiry_warn_hours, 12);
         assert_eq!(cfg.strm_defaults.default_strm_mode, StrmMode::Cloud);
         assert_eq!(
             cfg.strm_defaults.default_cloud_link_type,

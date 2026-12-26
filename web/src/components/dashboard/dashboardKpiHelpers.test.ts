@@ -100,4 +100,86 @@ describe('dashboardKpiHelpers', () => {
     expect(mixed[0]?.title).toBe('待办审批处理');
     expect(mixed[0]?.detail).toBe('1 个熔断删除 · 1 个超大元数据等待处理');
   });
+
+  it('separates media_migration approvals and surfaces failed mounts, watch alerts, and failed workflows', () => {
+    const onNavigate = vi.fn();
+
+    const migrationOnly = buildAttentionItems({
+      overview: makeOverview({ total_drives: 1 }),
+      config: makeConfig(),
+      mediaData: null,
+      drives: [makeDrive()],
+      tasks: [makeTask()],
+      approvals: [makeApproval({ id: 'b-mig', kind: 'media_migration' })],
+      accountHealth: [],
+      loadingMedia: false,
+      loadingOverview: false,
+      onNavigate,
+    });
+    expect(migrationOnly).toHaveLength(1);
+    expect(migrationOnly[0]?.title).toBe('媒体迁移待办审批');
+    expect(migrationOnly[0]?.detail).toBe('1 个媒体迁移批次等待审核放行');
+
+    const healthItems = buildAttentionItems({
+      overview: makeOverview({
+        total_drives: 1,
+        failed_mounts: [
+          {
+            rule_id: 'r1',
+            rule_name: 'CloudMount',
+            healthy: false,
+            error: 'missing sign file',
+            checked_at: '2026-05-01T10:00:00Z',
+          },
+        ],
+        watch_alerts: [
+          {
+            drive_id: 'drv-1',
+            drive_name: 'Media',
+            status: 'renewal_failed',
+            error: '403',
+          },
+          {
+            drive_id: 'drv-2',
+            drive_name: 'TV',
+            status: 'expiring_soon',
+            remaining_hours: 4,
+          },
+        ],
+        recent_failed_workflows: 2,
+      }),
+      config: makeConfig(),
+      mediaData: null,
+      drives: [makeDrive()],
+      tasks: [makeTask()],
+      approvals: [
+        makeApproval({ id: 'b-del' }),
+        makeApproval({ id: 'b-meta', kind: 'oversized_meta' }),
+        makeApproval({ id: 'b-mig', kind: 'media_migration' }),
+      ],
+      accountHealth: [],
+      loadingMedia: false,
+      loadingOverview: false,
+      onNavigate,
+    });
+
+    expect(healthItems.map((item) => item.key)).toEqual([
+      'approvals',
+      'failed-mounts',
+      'watch-alerts',
+      'failed-workflows',
+    ]);
+    expect(healthItems[0]?.detail).toBe('1 个熔断删除 · 1 个超大元数据 · 1 个媒体迁移等待处理');
+    expect(healthItems[1]?.tone).toBe('bad');
+    expect(healthItems[2]?.tone).toBe('bad');
+    expect(healthItems[2]?.detail).toBe('1 个通道失效或续期失败 · 1 个通道即将到期');
+    expect(healthItems[3]?.tone).toBe('warn');
+
+    healthItems[1]?.onAction();
+    expect(onNavigate).toHaveBeenCalledWith('storage');
+    healthItems[2]?.onAction();
+    expect(onNavigate).toHaveBeenCalledWith('drives');
+    healthItems[3]?.onAction();
+    expect(onNavigate).toHaveBeenCalledWith('workflows');
+  });
 });

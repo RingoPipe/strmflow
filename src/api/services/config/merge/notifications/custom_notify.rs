@@ -28,4 +28,29 @@ pub(super) fn merge_custom_notify_diff(
         prep.body_template,
         &existing.body_template,
     );
+    merge_field(
+        &mut live.notify_realtime_strm,
+        prep.notify_realtime_strm,
+        &existing.notify_realtime_strm,
+    );
+    merge_field(
+        &mut live.notify_sync_task,
+        prep.notify_sync_task,
+        &existing.notify_sync_task,
+    );
+    merge_field(
+        &mut live.notify_circuit_breaker,
+        prep.notify_circuit_breaker,
+        &existing.notify_circuit_breaker,
+    );
+    merge_field(
+        &mut live.notify_emby_event,
+        prep.notify_emby_event,
+        &existing.notify_emby_event,
+    );
+    merge_field(
+        &mut live.notify_system_health,
+        prep.notify_system_health,
+        &existing.notify_system_health,
+    );
 }

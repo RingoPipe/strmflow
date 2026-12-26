@@ -1,4 +1,4 @@
-use super::GoogleDriveHub;
+use super::{GoogleDriveHub, PoolErrorHook};
 use crate::gdrive::admin::GdriveAdminClient;
 use crate::gdrive::auth::GdriveAuthClient;
 use crate::gdrive::drive::GdriveDriveClient;
@@ -98,6 +98,10 @@ impl GoogleDriveHub {
 
     pub fn get_client(&self) -> Client {
         self.inner.get_client()
+    }
+
+    pub fn set_pool_error_hook(&self, hook: Option<PoolErrorHook>) {
+        *self.inner.pool_error_hook.write() = hook;
     }
 
     #[doc(hidden)]

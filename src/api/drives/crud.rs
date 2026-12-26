@@ -96,6 +96,7 @@ pub(super) async fn delete_drive(
 ) -> ApiResult<serde_json::Value> {
     let cleared_watch = st.coord.db.delete_drive(&id).await.map_err(internal_err)?;
     crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
+    st.coord.clear_watch_health(&id);
     if let Some(target) = cleared_watch {
         stop_cleared_watch_targets(&st.coord, &[target]).await;
     }

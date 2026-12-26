@@ -43,6 +43,11 @@ pub(in super::super) fn merge_telegram_diff(
         &existing.notify_emby_event,
     );
     merge_field(
+        &mut live.notify_system_health,
+        prep.notify_system_health,
+        &existing.notify_system_health,
+    );
+    merge_field(
         &mut live.filter_words,
         prep.filter_words,
         &existing.filter_words,

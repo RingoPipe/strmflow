@@ -15,7 +15,7 @@ mod workflows;
 pub use accounts::{CleanupDeleteAccountsOutcome, ServiceAccountImportItem};
 pub use drives::{
     ClearWatchChannelOutcome, ClearedWatchChannel, ClearedWatchTarget, DriveMetadataUpsert,
-    DriveSettingsUpdate, DriveSettingsUpdateOutcome, WatchChannelCas,
+    DriveSettingsUpdate, DriveSettingsUpdateOutcome, DriveWatchSnapshot, WatchChannelCas,
 };
 pub use nodes::{
     CloudTransferDbBatch, IncrementalCommitSideEffects, IncrementalDeleteEvent,

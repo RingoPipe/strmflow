@@ -422,6 +422,7 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
         method: "GET".into(),
         body_template: String::new(),
         headers: hdrs.clone(),
+        ..CustomMessageNotifyConfig::default()
     };
     let get_msg = dispatcher
         .send_custom_notify(&custom_get, "Hello World", "Line 1&2")
@@ -445,6 +446,7 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
         method: "POST".into(),
         body_template: r#"{"title":"{{title}}","body":"{{content}}"}"#.into(),
         headers: hdrs,
+        ..CustomMessageNotifyConfig::default()
     };
     let post_msg = dispatcher
         .send_custom_notify(&custom_post, "Say \"Hi\"", "Line1\nLine2")

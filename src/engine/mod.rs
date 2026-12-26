@@ -2,6 +2,7 @@ mod dedupe;
 mod emby_delete;
 mod full_sync;
 mod full_sync_exec;
+mod health_monitor;
 mod helpers;
 mod incremental;
 mod lifecycle;
@@ -24,6 +25,7 @@ pub use emby_delete::EmbyDeleteOutcome;
 pub use full_sync::{
     cleanup_orphaned_strm_artifacts, collect_task_strm_roots, StrmArtifactCleanupReport,
 };
+pub use health_monitor::{HealthMonitor, HealthTransition, MountProbeStatus, WatchHealthSummary};
 pub use helpers::CircuitBreakerScanRequirement;
 #[allow(unused_imports)]
 pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
@@ -69,7 +71,8 @@ pub(super) const MAX_SAMPLE_ACTIONS: usize = 100;
 pub(super) const MAX_CONSECUTIVE_TOKEN_DEFERRALS: usize = 3;
 
 /// Callback injected at startup (e.g. from `main.rs`) to forward internal engine events
-/// (`drive_push_completed`, `task_completed`, `circuit_breaker_triggered`) to the workflow
+/// (`drive_push_completed`, `task_completed`, `circuit_breaker_triggered`,
+/// `pool_degraded`, `watch_renewal_failed`, `mount_dropped`) to the workflow
 /// engine without introducing a compile-time dependency from `engine` to `workflow`.
 pub type InternalEventSink = Arc<
     dyn Fn(SyncCoordinator, String, Option<String>, Option<String>, serde_json::Value)
@@ -126,6 +129,7 @@ pub struct SyncCoordinator {
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
     background_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     watch_reconcile_state: Arc<Mutex<watch::WatchReconcileLoopState>>,
+    health_monitor: HealthMonitor,
     internal_event_sink: Option<InternalEventSink>,
     pub allowed_local_roots: Vec<PathBuf>,
     #[cfg(test)]
@@ -183,6 +187,18 @@ impl SyncCoordinator {
         }
         let log_writer = AsyncLogWriter::spawn(LOG_WRITER_CHANNEL_CAPACITY);
         let (default_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let health_monitor = HealthMonitor::new();
+        let hook_monitor = health_monitor.clone();
+        gdrive.set_pool_error_hook(Some(Arc::new(
+            move |account_id, drive_id, kind, raw_err| {
+                hook_monitor.enqueue_pool_error(health_monitor::PoolErrorSignal {
+                    account_id,
+                    drive_id,
+                    kind,
+                    raw_err,
+                });
+            },
+        )));
         let coord = Self {
             db,
             gdrive,
@@ -222,6 +238,7 @@ impl SyncCoordinator {
             shutdown_rx,
             background_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             watch_reconcile_state: Arc::new(Mutex::new(watch::WatchReconcileLoopState::default())),
+            health_monitor,
             internal_event_sink: None,
             allowed_local_roots: Vec::new(),
             #[cfg(test)]

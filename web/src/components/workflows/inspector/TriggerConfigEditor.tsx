@@ -1,4 +1,5 @@
 import { Copy, RefreshCw } from 'lucide-react';
+import type { CloudStatusRule } from '../../../types/config';
 import type { DriveRecord } from '../../../types/drives';
 import type { SyncTask } from '../../../types/tasks';
 import type { WorkflowNode } from '../../../types/workflows';
@@ -9,10 +10,48 @@ import { CRON_PRESETS } from './inspectorHelpers';
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 
+const EVENT_FILTER_KEYS = [
+  'drive_id',
+  'task_id',
+  'account_id',
+  'pool_id',
+  'mount_rule_id',
+] as const;
+
+type EventFilterKey = (typeof EVENT_FILTER_KEYS)[number];
+
+function allowedEventFilterKeys(eventType: string): readonly EventFilterKey[] {
+  switch (eventType) {
+    case 'pool_degraded':
+      return ['account_id', 'pool_id'];
+    case 'mount_dropped':
+      return ['mount_rule_id'];
+    case 'watch_renewal_failed':
+      return ['drive_id'];
+    default:
+      return ['drive_id', 'task_id'];
+  }
+}
+
+function buildEventTypePatch(
+  currentConfig: WorkflowNode['config'],
+  nextEventType: string
+): Record<string, unknown> {
+  const allowed = new Set<EventFilterKey>(allowedEventFilterKeys(nextEventType));
+  const patch: Record<string, unknown> = { event_type: nextEventType };
+  for (const key of EVENT_FILTER_KEYS) {
+    if (!allowed.has(key) && currentConfig[key]) {
+      patch[key] = '';
+    }
+  }
+  return patch;
+}
+
 interface TriggerConfigEditorProps {
   selectedNode: WorkflowNode;
   drives: DriveRecord[];
   tasks: SyncTask[];
+  mountChecks?: CloudStatusRule[];
   webhookUrl: string;
   visibleWebhookToken: string;
   rotatingToken: boolean;
@@ -25,6 +64,7 @@ export function TriggerConfigEditor({
   selectedNode,
   drives,
   tasks,
+  mountChecks = [],
   webhookUrl,
   visibleWebhookToken,
   rotatingToken,
@@ -103,50 +143,106 @@ export function TriggerConfigEditor({
         </div>
       );
 
-    case 'trigger_event':
+    case 'trigger_event': {
+      const eventType = selectedNode.config.event_type || 'drive_push_completed';
       return (
         <div className="space-y-2.5">
           <FormField label="监听内部事件" labelClassName={INSPECTOR_LABEL_CLS}>
             <FieldSelect
-              value={selectedNode.config.event_type || 'drive_push_completed'}
-              onChange={(e) => onUpdateConfig({ event_type: e.target.value })}
+              value={eventType}
+              onChange={(e) =>
+                onUpdateConfig(buildEventTypePatch(selectedNode.config, e.target.value))
+              }
               className={selectCls}
             >
               <option value="drive_push_completed">网盘 Push / 增量同步完成</option>
               <option value="task_completed">指定同步任务完成</option>
               <option value="circuit_breaker_triggered">防炸库熔断告警触发</option>
+              <option value="pool_degraded">Google 账号池降级 / 异常</option>
+              <option value="watch_renewal_failed">Push Watch 通道续期失败</option>
+              <option value="mount_dropped">云盘挂载点掉盘</option>
             </FieldSelect>
           </FormField>
-          <FormField label="限定网盘（留空不限）" labelClassName={INSPECTOR_LABEL_CLS}>
-            <FieldSelect
-              value={selectedNode.config.drive_id || ''}
-              onChange={(e) => onUpdateConfig({ drive_id: e.target.value })}
-              className={selectCls}
-            >
-              <option value="">任意网盘</option>
-              {drives.map((d) => (
-                <option key={d.drive_id} value={d.drive_id}>
-                  {d.drive_name}
-                </option>
-              ))}
-            </FieldSelect>
-          </FormField>
-          <FormField label="限定同步任务（留空不限）" labelClassName={INSPECTOR_LABEL_CLS}>
-            <FieldSelect
-              value={selectedNode.config.task_id || ''}
-              onChange={(e) => onUpdateConfig({ task_id: e.target.value })}
-              className={selectCls}
-            >
-              <option value="">任意任务</option>
-              {tasks.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </FieldSelect>
-          </FormField>
+          {eventType === 'pool_degraded' ? (
+            <>
+              <FormField label="限定账号 ID（留空不限）" labelClassName={INSPECTOR_LABEL_CLS}>
+                <FieldInput
+                  value={selectedNode.config.account_id || ''}
+                  onChange={(e) => onUpdateConfig({ account_id: e.target.value })}
+                  placeholder="留空匹配任意账号"
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </FormField>
+              <FormField label="限定账号池 ID（留空不限）" labelClassName={INSPECTOR_LABEL_CLS}>
+                <FieldInput
+                  value={selectedNode.config.pool_id || ''}
+                  onChange={(e) => onUpdateConfig({ pool_id: e.target.value })}
+                  placeholder="留空匹配任意账号池"
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </FormField>
+            </>
+          ) : eventType === 'mount_dropped' ? (
+            <FormField label="限定掉盘检测规则（留空不限）" labelClassName={INSPECTOR_LABEL_CLS}>
+              {mountChecks.length > 0 ? (
+                <FieldSelect
+                  value={selectedNode.config.mount_rule_id || ''}
+                  onChange={(e) => onUpdateConfig({ mount_rule_id: e.target.value })}
+                  className={selectCls}
+                >
+                  <option value="">任意掉盘检测规则</option>
+                  {mountChecks.map((rule) => (
+                    <option key={rule.id} value={rule.id}>
+                      {rule.name}
+                    </option>
+                  ))}
+                </FieldSelect>
+              ) : (
+                <FieldInput
+                  value={selectedNode.config.mount_rule_id || ''}
+                  onChange={(e) => onUpdateConfig({ mount_rule_id: e.target.value })}
+                  placeholder="留空匹配任意规则"
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              )}
+            </FormField>
+          ) : (
+            <>
+              <FormField label="限定网盘（留空不限）" labelClassName={INSPECTOR_LABEL_CLS}>
+                <FieldSelect
+                  value={selectedNode.config.drive_id || ''}
+                  onChange={(e) => onUpdateConfig({ drive_id: e.target.value })}
+                  className={selectCls}
+                >
+                  <option value="">任意网盘</option>
+                  {drives.map((d) => (
+                    <option key={d.drive_id} value={d.drive_id}>
+                      {d.drive_name}
+                    </option>
+                  ))}
+                </FieldSelect>
+              </FormField>
+              {eventType !== 'watch_renewal_failed' && (
+                <FormField label="限定同步任务（留空不限）" labelClassName={INSPECTOR_LABEL_CLS}>
+                  <FieldSelect
+                    value={selectedNode.config.task_id || ''}
+                    onChange={(e) => onUpdateConfig({ task_id: e.target.value })}
+                    className={selectCls}
+                  >
+                    <option value="">任意任务</option>
+                    {tasks.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </FieldSelect>
+                </FormField>
+              )}
+            </>
+          )}
         </div>
       );
+    }
 
     default:
       return null;

@@ -82,6 +82,11 @@ fn record_register_watch_failure(
             fresh_drive.drive_name, err
         ),
     );
+    coord.notify_watch_failure_async(
+        &fresh_drive.drive_id,
+        &fresh_drive.drive_name,
+        &err.to_string(),
+    );
 }
 
 pub(super) async fn register_replacement_watch_channel(

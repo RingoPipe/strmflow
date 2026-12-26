@@ -47,6 +47,7 @@ describe('WeChatChannelTab', () => {
     await user.click(screen.getByRole('switch', { name: '全量任务' }));
     await user.click(screen.getByRole('switch', { name: '异常告警' }));
     await user.click(screen.getByRole('switch', { name: 'Emby 入库' }));
+    await user.click(screen.getByRole('switch', { name: '系统健康告警' }));
     await user.type(screen.getByLabelText('屏蔽词过滤'), 'preview');
 
     expect(latest).toEqual({
@@ -62,6 +63,7 @@ describe('WeChatChannelTab', () => {
       notify_sync_task: true,
       notify_circuit_breaker: true,
       notify_emby_event: true,
+      notify_system_health: false,
       filter_words: 'preview',
     });
 
