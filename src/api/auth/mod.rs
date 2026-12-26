@@ -8,6 +8,10 @@ mod rate_limit;
 
 use super::ApiState;
 use axum::{
+    body::Body,
+    http::{header, HeaderValue, Request},
+    middleware::{self as axum_middleware, Next},
+    response::Response,
     routing::{get, post},
     Router,
 };
@@ -34,11 +38,20 @@ use rate_limit::{LoginRateLimits, LOGIN_PER_IP_MAX_FAILURES};
 #[cfg(test)]
 use std::net::{IpAddr, Ipv4Addr};
 
+async fn no_store_cache_control(req: Request<Body>, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    resp.headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert_with(|| HeaderValue::from_static("no-store"));
+    resp
+}
+
 pub(super) fn public_router() -> Router<ApiState> {
     Router::new()
         .route("/api/auth/login", post(handlers::auth_login))
         .route("/api/auth/logout", post(handlers::auth_logout))
         .route("/api/auth/status", get(handlers::auth_status))
+        .route_layer(axum_middleware::from_fn(no_store_cache_control))
 }
 
 #[cfg(test)]

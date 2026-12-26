@@ -20,6 +20,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::time::Instant;
 
+const MAX_LOGIN_USERNAME_LEN: usize = 256;
+const MAX_LOGIN_PASSWORD_LEN: usize = 1024;
+
 #[derive(Deserialize)]
 pub(super) struct LoginReq {
     username: String,
@@ -77,6 +80,13 @@ pub(super) async fn auth_login(
         return login_rate_limited_response(1);
     };
 
+    if req.username.len() > MAX_LOGIN_USERNAME_LEN || req.password.len() > MAX_LOGIN_PASSWORD_LEN {
+        st.login_rate_limiter
+            .lock()
+            .record_failure(peer_ip, Instant::now());
+        return err_resp(StatusCode::UNAUTHORIZED, "用户名或密码错误").into_response();
+    }
+
     let cfg = match st.coord.db.load_config() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -114,8 +124,12 @@ pub(super) async fn auth_login(
             created_at: now,
             expires_at: now + chrono::Duration::seconds(SESSION_TTL_SECS),
         };
+        let previous_token = extract_session_cookie(&headers).map(str::to_string);
         {
             let mut sessions = st.auth_sessions.lock();
+            if let Some(prev) = previous_token.as_deref() {
+                sessions.remove(prev);
+            }
             sessions.retain(|_, existing| !existing.is_expired(now));
             while sessions.len() >= MAX_ACTIVE_SESSIONS {
                 let Some(oldest_key) = sessions
@@ -445,5 +459,100 @@ mod unit_tests {
         assert!(!sessions.contains_key("tied-sess-001"));
         assert!(!sessions.contains_key("tied-sess-002"));
         assert!(sessions.contains_key("tied-sess-003"));
+    }
+
+    #[tokio::test]
+    async fn auth_login_rejects_oversized_credentials_rotates_session_and_sets_no_store() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".into();
+        cfg.auth.password = hash_password("RotatePass-123");
+        cfg.auth.api_token = "tok-rotate".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state.clone());
+
+        // Oversized password is rejected before PBKDF2 work and returns Cache-Control: no-store.
+        let huge_pwd = "a".repeat(MAX_LOGIN_PASSWORD_LEN + 1);
+        let oversized = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "username": "admin", "password": huge_pwd }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oversized.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            oversized
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // Seed an existing session and re-login with it; the old token must be rotated out.
+        let now = Utc::now();
+        state.auth_sessions.lock().insert(
+            "old-sess-token".into(),
+            AuthSession {
+                auth_fingerprint: auth_credentials_fingerprint(&cfg.auth),
+                created_at: now,
+                expires_at: now + chrono::Duration::seconds(300),
+            },
+        );
+        let relogin = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, "strmflow_session=old-sess-token")
+                    .body(Body::from(
+                        json!({ "username": "admin", "password": "RotatePass-123" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(relogin.status(), StatusCode::OK);
+        assert_eq!(
+            relogin
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        {
+            let sessions = state.auth_sessions.lock();
+            assert!(!sessions.contains_key("old-sess-token"));
+            assert_eq!(sessions.len(), 1);
+        }
+
+        // Auth status endpoint also sets Cache-Control: no-store.
+        let status_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_resp.status(), StatusCode::OK);
+        assert_eq!(
+            status_resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
     }
 }

@@ -87,10 +87,21 @@ pub(super) fn build_session_cookie(
     if secure {
         cookie.push_str("; Secure");
     }
-    header::HeaderValue::from_str(&cookie).expect("valid Set-Cookie header value")
+    header::HeaderValue::from_str(&cookie).unwrap_or_else(|_| {
+        if secure {
+            header::HeaderValue::from_static(
+                "strmflow_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure",
+            )
+        } else {
+            header::HeaderValue::from_static(
+                "strmflow_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+            )
+        }
+    })
 }
 
 pub(super) fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
+    let mut matched: Option<&str> = None;
     for raw in headers.get_all(header::COOKIE) {
         let Ok(cookie_str) = raw.to_str() else {
             continue;
@@ -101,13 +112,18 @@ pub(super) fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
             };
             if name.trim() == SESSION_COOKIE_NAME {
                 let token = val.trim();
-                if !token.is_empty() {
-                    return Some(token);
+                if token.is_empty() {
+                    continue;
+                }
+                match matched {
+                    None => matched = Some(token),
+                    Some(prev) if prev == token => {}
+                    Some(_) => return None,
                 }
             }
         }
     }
-    None
+    matched
 }
 
 pub(super) fn verify_bearer_token(headers: &HeaderMap, api_token: &str) -> bool {
@@ -360,5 +376,38 @@ mod unit_tests {
             HeaderValue::from_static("strmflow_session=does-not-exist"),
         );
         assert!(!verify_session_cookie(&state, &unknown, &cfg.auth));
+    }
+
+    #[test]
+    fn extract_session_cookie_fails_closed_on_conflicting_duplicates_and_builder_never_panics() {
+        let mut conflicting = HeaderMap::new();
+        conflicting.insert(
+            header::COOKIE,
+            HeaderValue::from_static("strmflow_session=tok-a; strmflow_session=tok-b"),
+        );
+        assert_eq!(extract_session_cookie(&conflicting), None);
+
+        let mut identical = HeaderMap::new();
+        identical.append(
+            header::COOKIE,
+            HeaderValue::from_static("strmflow_session=tok-same"),
+        );
+        identical.append(
+            header::COOKIE,
+            HeaderValue::from_static("strmflow_session=tok-same"),
+        );
+        assert_eq!(extract_session_cookie(&identical), Some("tok-same"));
+
+        // Invalid header characters fall back to a clearing Set-Cookie instead of panicking.
+        let fallback_plain = build_session_cookie("bad\r\nvalue", 3600, false);
+        assert_eq!(
+            fallback_plain.to_str().unwrap(),
+            "strmflow_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+        );
+        let fallback_secure = build_session_cookie("bad\nvalue", 3600, true);
+        assert_eq!(
+            fallback_secure.to_str().unwrap(),
+            "strmflow_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure"
+        );
     }
 }

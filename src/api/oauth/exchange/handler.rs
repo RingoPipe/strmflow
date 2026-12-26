@@ -1,8 +1,11 @@
 use super::parse::parse_manual_oauth_code_and_state;
 use super::token::{finish_oauth_exchange, OAuthExchangeError};
 use crate::api::config::{redact_account, resolve_oauth_draft_secrets};
-use crate::api::oauth::state::{prune_oauth_states, MAX_OAUTH_STATES};
-use crate::api::{err_resp, internal_err, ApiResult, ApiState};
+use crate::api::oauth::state::{
+    prune_oauth_states, validate_oauth_redirect_uri, validate_oauth_text_field,
+    MAX_OAUTH_CREDENTIAL_LEN, MAX_OAUTH_STATES,
+};
+use crate::api::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::models::{GoogleAccount, OAuthAppDraft};
 use axum::{extract::State, http::StatusCode, Json};
 use chrono::Utc;
@@ -68,6 +71,8 @@ pub(in super::super) async fn exchange_oauth_code_manual(
         } else if !existing_draft.redirect_uri.trim().is_empty() {
             draft.redirect_uri = existing_draft.redirect_uri.trim().to_string();
         }
+    } else {
+        draft.redirect_uri = draft.redirect_uri.trim().to_string();
     }
     if draft.client_id.trim().is_empty() || draft.client_secret.trim().is_empty() {
         return Err(err_resp(
@@ -75,6 +80,15 @@ pub(in super::super) async fn exchange_oauth_code_manual(
             "请先填写 Google OAuth Client ID 与 Client Secret（或选择复用已有 OAuth 账号凭证）",
         ));
     }
+    validate_oauth_redirect_uri(&draft.redirect_uri).map_err(bad_request_err)?;
+    validate_oauth_text_field("client_id", &draft.client_id, MAX_OAUTH_CREDENTIAL_LEN)
+        .map_err(bad_request_err)?;
+    validate_oauth_text_field(
+        "client_secret",
+        &draft.client_secret,
+        MAX_OAUTH_CREDENTIAL_LEN,
+    )
+    .map_err(bad_request_err)?;
     let acc = finish_oauth_exchange(&st, &draft, &extracted_code)
         .await
         .map_err(OAuthExchangeError::into_api_error)?;
@@ -172,5 +186,28 @@ mod unit_tests {
         let states = state.oauth_states.lock();
         assert!(states.contains_key("state-from-url"));
         assert!(states.contains_key("state-from-body"));
+    }
+
+    #[tokio::test]
+    async fn manual_exchange_rejects_unsafe_redirect_uri_before_outbound_call() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = build_test_api_state(tmp.path(), &AppConfig::default());
+
+        let err = exchange_oauth_code_manual(
+            State(state),
+            Json(ManualCodeExchangeReq {
+                code_or_url: "raw-auth-code".into(),
+                draft: Some(OAuthAppDraft {
+                    client_id: "cid-1".into(),
+                    client_secret: "sec-1".into(),
+                    redirect_uri: "javascript:alert(1)".into(),
+                    ..Default::default()
+                }),
+                state: None,
+            }),
+        )
+        .await
+        .expect_err("unsafe redirect_uri must fail with 400");
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
 }

@@ -1,4 +1,4 @@
-use super::super::{bad_request_err, internal_err, ApiResult, ApiState};
+use super::super::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use axum::{
     body::Bytes,
     extract::{Query, State},
@@ -6,6 +6,8 @@ use axum::{
     Json,
 };
 use serde::{de::DeserializeOwned, Deserialize};
+
+const MAX_UPDATE_BODY_BYTES: usize = 16 * 1024;
 
 fn parse_optional_update_channel(
     raw: Option<&str>,
@@ -27,6 +29,9 @@ fn parse_optional_json_body<T>(body: Bytes) -> Result<T, (StatusCode, Json<serde
 where
     T: DeserializeOwned + Default,
 {
+    if body.len() > MAX_UPDATE_BODY_BYTES {
+        return Err(err_resp(StatusCode::PAYLOAD_TOO_LARGE, "更新请求体过大"));
+    }
     if body.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(T::default());
     }

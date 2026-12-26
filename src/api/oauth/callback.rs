@@ -21,6 +21,19 @@ pub(super) struct OAuthCallbackQuery {
 
 pub(super) const OAUTH_CALLBACK_CSP: &str =
     "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
+const MAX_REFLECTED_OAUTH_ERROR_CHARS: usize = 256;
+
+fn truncate_oauth_error(input: &str) -> String {
+    let mut out = String::new();
+    for (idx, ch) in input.chars().enumerate() {
+        if idx >= MAX_REFLECTED_OAUTH_ERROR_CHARS {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
 
 pub(super) fn escape_html(input: &str) -> String {
     let mut escaped = String::with_capacity(input.len());
@@ -176,11 +189,12 @@ pub(super) async fn handle_oauth_callback(
 ) -> Response {
     let error = q.error.trim();
     if !error.is_empty() {
+        let bounded_error = truncate_oauth_error(error);
         return oauth_callback_html_response(
             StatusCode::OK,
             format!(
                 "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>Google 授权被拒绝: {}</h2><a href='/'>返回控制台</a></body></html>",
-                escape_html(error)
+                escape_html(&bounded_error)
             ),
         );
     }
@@ -225,7 +239,7 @@ pub(super) async fn handle_oauth_callback(
             StatusCode::OK,
             format!(
                 "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
-                escape_html(&e.message())
+                escape_html(&e.public_message())
             ),
         ),
     }
@@ -366,5 +380,29 @@ mod unit_tests {
             .await
             .expect("trailing slash dynamic callback should match");
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn handle_oauth_callback_bounds_reflected_error_length() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = build_test_api_state(tmp.path(), &AppConfig::default());
+        let oversized_error = "e".repeat(MAX_REFLECTED_OAUTH_ERROR_CHARS + 100);
+
+        let resp = handle_oauth_callback(
+            State(state),
+            Query(OAuthCallbackQuery {
+                code: String::new(),
+                state: String::new(),
+                error: oversized_error.clone(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("..."));
+        assert!(!body.contains(&oversized_error));
     }
 }

@@ -553,6 +553,8 @@ async fn test_config_http_routes_redaction_and_malformed_json_rejection() {
     cfg.auth.enabled = true;
     cfg.auth.api_token = "cfg-edge-token".into();
     cfg.google.proxy_url = "http://alice:supersecret@proxy.example.com:8080".into();
+    cfg.wechat.proxy_url = "https://wcuser:wcsecret@wc.example.com:8443".into();
+    cfg.telegram.api_base_url = "https://tguser:tgsecret@tg.example.com".into();
     cfg.telegram.bot_token = "123456:telegram-secret".into();
     cfg.update.watchtower_token = "wt-secret-token".into();
     let state = build_test_api_state(tmp.path(), &cfg);
@@ -571,16 +573,42 @@ async fn test_config_http_routes_redaction_and_malformed_json_rejection() {
         .await
         .unwrap();
     assert_eq!(get_resp.status(), StatusCode::OK);
+    assert_eq!(
+        get_resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
     let body = to_bytes(get_resp.into_body(), usize::MAX).await.unwrap();
     let body_text = String::from_utf8_lossy(&body);
     assert!(!body_text.contains("supersecret"));
+    assert!(!body_text.contains("wcsecret"));
+    assert!(!body_text.contains("tgsecret"));
     assert!(!body_text.contains("telegram-secret"));
     assert!(!body_text.contains("wt-secret-token"));
     let parsed: AppConfig = serde_json::from_slice(&body).unwrap();
     assert_eq!(parsed.google.proxy_url, "http://proxy.example.com:8080");
+    assert_eq!(parsed.wechat.proxy_url, "https://wc.example.com:8443");
+    assert_eq!(parsed.telegram.api_base_url, "https://tg.example.com");
     assert!(parsed.auth.api_token.is_empty());
     assert!(parsed.telegram.bot_token.is_empty());
     assert!(parsed.update.watchtower_token.is_empty());
+
+    // Excess folder_mappings count is rejected by validate_sync_task.
+    let mut too_many_mappings = SyncTask {
+        strm_output_dir: "/tmp/strm".into(),
+        ..Default::default()
+    };
+    too_many_mappings.folder_mappings = (0..257)
+        .map(|idx| TaskFolderMapping {
+            cloud_path: format!("/dir-{idx}"),
+            cloud_folder_id: String::new(),
+            strm_sub_dir: format!("dir-{idx}"),
+            local_mount_path: String::new(),
+        })
+        .collect();
+    assert!(validate_sync_task(&too_many_mappings).is_err());
 
     // Malformed JSON payload on PUT /api/config must fail with 400.
     let bad_put = app

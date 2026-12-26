@@ -1,7 +1,9 @@
 use super::account::apply_oauth_exchange_to_account;
-use crate::api::{bad_request_err, internal_err, ApiState};
+use crate::api::{bad_request_err, err_resp, ApiState};
 use crate::models::{GoogleAccount, OAuthAppDraft};
 use axum::{http::StatusCode, Json};
+
+const GENERIC_OAUTH_INTERNAL_ERR_MSG: &str = "内部服务错误，请查看服务端日志";
 
 pub(in super::super) enum OAuthExchangeError {
     Client(anyhow::Error),
@@ -9,16 +11,26 @@ pub(in super::super) enum OAuthExchangeError {
 }
 
 impl OAuthExchangeError {
-    pub(in super::super) fn message(&self) -> String {
+    pub(in super::super) fn public_message(&self) -> String {
         match self {
-            Self::Client(e) | Self::Internal(e) => e.to_string(),
+            Self::Client(e) => e.to_string(),
+            Self::Internal(e) => {
+                tracing::error!(error = %e, "OAuth token exchange internal error");
+                GENERIC_OAUTH_INTERNAL_ERR_MSG.to_string()
+            }
         }
     }
 
     pub(super) fn into_api_error(self) -> (StatusCode, Json<serde_json::Value>) {
         match self {
             Self::Client(e) => bad_request_err(e),
-            Self::Internal(e) => internal_err(e),
+            Self::Internal(e) => {
+                tracing::error!(error = %e, "OAuth token exchange internal error");
+                err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    GENERIC_OAUTH_INTERNAL_ERR_MSG,
+                )
+            }
         }
     }
 }
@@ -87,17 +99,22 @@ mod unit_tests {
     use super::*;
 
     #[test]
-    fn oauth_exchange_error_maps_client_to_400_and_internal_to_500() {
+    fn oauth_exchange_error_maps_client_to_400_and_sanitizes_internal_500() {
         let client_err = OAuthExchangeError::Client(anyhow::anyhow!("invalid_grant"));
-        assert_eq!(client_err.message(), "invalid_grant");
+        assert_eq!(client_err.public_message(), "invalid_grant");
         let (status, Json(body)) = client_err.into_api_error();
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"], "invalid_grant");
 
-        let internal_err = OAuthExchangeError::Internal(anyhow::anyhow!("sqlite busy"));
-        assert_eq!(internal_err.message(), "sqlite busy");
+        let internal_err = OAuthExchangeError::Internal(anyhow::anyhow!(
+            "sqlite busy: /var/lib/strmflow/secret.db"
+        ));
+        let public_msg = internal_err.public_message();
+        assert_eq!(public_msg, GENERIC_OAUTH_INTERNAL_ERR_MSG);
+        assert!(!public_msg.contains("sqlite"));
+        assert!(!public_msg.contains("secret.db"));
         let (status, Json(body)) = internal_err.into_api_error();
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(body.get("error").is_some());
+        assert_eq!(body["error"], GENERIC_OAUTH_INTERNAL_ERR_MSG);
     }
 }

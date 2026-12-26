@@ -1,11 +1,13 @@
-use super::state::insert_oauth_state;
+use super::state::{
+    generate_oauth_state_token, insert_oauth_state, validate_oauth_redirect_uri,
+    validate_oauth_text_field, MAX_OAUTH_CREDENTIAL_LEN, MAX_OAUTH_LOGIN_HINT_LEN,
+};
 use crate::api::config::resolve_oauth_draft_secrets;
-use crate::api::{err_resp, internal_err, ApiResult, ApiState};
+use crate::api::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::models::OAuthAppDraft;
 use axum::{extract::State, http::StatusCode, Json};
 use chrono::Utc;
 use serde_json::json;
-use uuid::Uuid;
 
 // OAuth Online Authorization Studio
 pub(super) async fn generate_oauth_url(
@@ -29,6 +31,17 @@ pub(super) async fn generate_oauth_url(
             "请先填写 Google OAuth Client ID 与 Client Secret（或选择复用已有 OAuth 账号凭证）",
         ));
     }
+    validate_oauth_redirect_uri(&draft.redirect_uri).map_err(bad_request_err)?;
+    validate_oauth_text_field("client_id", &draft.client_id, MAX_OAUTH_CREDENTIAL_LEN)
+        .map_err(bad_request_err)?;
+    validate_oauth_text_field(
+        "client_secret",
+        &draft.client_secret,
+        MAX_OAUTH_CREDENTIAL_LEN,
+    )
+    .map_err(bad_request_err)?;
+    validate_oauth_text_field("login_hint", &draft.login_hint, MAX_OAUTH_LOGIN_HINT_LEN)
+        .map_err(bad_request_err)?;
     let is_reauth = !draft.target_account_id.trim().is_empty();
     // Only persist global draft for normal "Add new OAuth account" flow; never pollute it with target_account_id
     if !is_reauth {
@@ -43,7 +56,7 @@ pub(super) async fn generate_oauth_url(
             .map_err(internal_err)?;
     }
 
-    let state_token = Uuid::new_v4().simple().to_string();
+    let state_token = generate_oauth_state_token();
     let resolved_scope =
         crate::gdrive::resolve_oauth_scopes(&draft.scope_mode, &draft.custom_scopes);
     // Build the authorization URL before recording state so URL errors cannot leak pending entries.
@@ -180,5 +193,39 @@ mod unit_tests {
         let states = state.oauth_states.lock();
         let stored = states.get(state_token).expect("pending state recorded");
         assert_eq!(stored.draft.redirect_uri, "https://custom.example.com/cb");
+    }
+
+    #[tokio::test]
+    async fn generate_oauth_url_rejects_unsafe_redirect_uri_without_persisting_state() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = build_test_api_state(tmp.path(), &AppConfig::default());
+
+        for bad_uri in [
+            "javascript:alert(1)",
+            "https://user:pass@panel.example.com/cb",
+            "https://panel.example.com/cb#fragment",
+            "ftp://panel.example.com/cb",
+        ] {
+            let draft = OAuthAppDraft {
+                client_id: "cid-1".into(),
+                client_secret: "sec-1".into(),
+                redirect_uri: bad_uri.into(),
+                scope_mode: "readonly".into(),
+                ..Default::default()
+            };
+            let err = generate_oauth_url(State(state.clone()), Json(draft))
+                .await
+                .expect_err("unsafe redirect_uri must return 400");
+            assert_eq!(err.0, StatusCode::BAD_REQUEST, "uri={bad_uri}");
+        }
+        assert!(state.oauth_states.lock().is_empty());
+        assert!(state
+            .coord
+            .db
+            .load_config()
+            .unwrap()
+            .oauth_draft
+            .client_id
+            .is_empty());
     }
 }

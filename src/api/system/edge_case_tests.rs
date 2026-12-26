@@ -414,3 +414,127 @@ async fn test_clear_file_logs_returns_503_when_blocking_fs_semaphore_closed() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_system_boundary_hardening_metrics_jobs_logs_updater_and_poster() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = test_config();
+    cfg.server.metrics_enabled = true;
+    cfg.server.metrics_loopback_only = false;
+    cfg.server.metrics_token = "scrape-dup-secret".into();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state.clone());
+
+    // Duplicate Authorization headers on /metrics must fail closed with 401 and no-store.
+    let dup_metrics = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .header(header::AUTHORIZATION, "Bearer scrape-dup-secret")
+                .header(header::AUTHORIZATION, "Bearer decoy")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_metrics.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        dup_metrics
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    // Valid /metrics response also sets Cache-Control: no-store.
+    let ok_metrics = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .header(header::AUTHORIZATION, "Bearer scrape-dup-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_metrics.status(), StatusCode::OK);
+    assert_eq!(
+        ok_metrics
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    // Oversized job ID returns 400.
+    let long_id = "j".repeat(129);
+    let bad_job = app
+        .clone()
+        .oneshot(authed_request(
+            "POST",
+            &format!("/api/jobs/{long_id}/pause"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(bad_job.status(), StatusCode::BAD_REQUEST);
+
+    // Oversized or control-char log level returns 400.
+    let long_level = "info,".repeat(64);
+    let bad_level = app
+        .clone()
+        .oneshot(authed_request(
+            "PUT",
+            "/api/logs/level",
+            Some(json!({ "level": long_level })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(bad_level.status(), StatusCode::BAD_REQUEST);
+
+    // Oversized updater request body returns 413 Payload Too Large.
+    let oversized_body = format!(r#"{{"channel":"{}"}}"#, "a".repeat(20 * 1024));
+    let too_large = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/system/update/check")
+                .header(header::AUTHORIZATION, format!("Bearer {TEST_TOKEN}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(oversized_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Oversized or traversal Emby poster path IDs return 400.
+    let long_item = "i".repeat(129);
+    let bad_poster_len = app
+        .clone()
+        .oneshot(authed_request(
+            "GET",
+            &format!("/api/emby/poster/srv-1/{long_item}"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(bad_poster_len.status(), StatusCode::BAD_REQUEST);
+
+    let bad_poster_traversal = app
+        .oneshot(authed_request(
+            "GET",
+            "/api/emby/poster/srv-1/..%2Fsecret",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(bad_poster_traversal.status(), StatusCode::BAD_REQUEST);
+
+    state.coord.shutdown_log_writer().await;
+}
