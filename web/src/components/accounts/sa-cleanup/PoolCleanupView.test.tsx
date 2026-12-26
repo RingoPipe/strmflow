@@ -155,6 +155,23 @@ describe('PoolCleanupView', () => {
       screen.getByLabelText('同步删除本号池分组（关联网盘自动解绑，不影响网盘本身）')
     );
     expect(ctrl.setDeletePool).toHaveBeenCalledWith(true);
+
+    // Stage 1 admin select & Stage 3 GCP account select
+    await user.selectOptions(screen.getByLabelText(/共享盘管理员/), 'acc-2');
+    expect(ctrl.setDriveAdminId).toHaveBeenCalledWith('acc-2');
+
+    await user.selectOptions(screen.getByLabelText(/GCP 建号账号/), 'acc-2');
+    expect(ctrl.setGcpAccountId).toHaveBeenCalledWith('acc-2');
+
+    // Stage 2 group email input
+    await user.type(screen.getByPlaceholderText(/sa-pool@your-domain\.com/), 'g');
+    expect(ctrl.setGroupEmail).toHaveBeenCalledWith('g');
+
+    // Stage 1 and Stage 3 master toggles
+    await user.click(screen.getByLabelText(/收回共享盘权限/));
+    expect(ctrl.setRevokeDrive).toHaveBeenCalledWith(false);
+    await user.click(screen.getByLabelText(/删除 GCP 云端 Service Account/));
+    expect(ctrl.setDeleteGcpSas).toHaveBeenCalledWith(false);
   });
 
   it('switches stage 2 to free Google Group notice with external link when isFreeGroupEmailInput is true', () => {

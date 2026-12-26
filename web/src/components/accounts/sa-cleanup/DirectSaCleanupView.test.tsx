@@ -137,6 +137,17 @@ describe('DirectSaCleanupView', () => {
 
     // Stage 1 controls: drive admin select shows readonly marker, drive checkboxes toggle
     expect(screen.getByText('Readonly OAuth (ro@example.com) [只读锁]')).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('共享盘管理员'), 'acc-2');
+    expect(ctrl.setDriveAdminId).toHaveBeenCalledWith('acc-2');
+
+    // Stage 3 GCP account select
+    await user.selectOptions(screen.getByLabelText('GCP 建号账号'), 'acc-2');
+    expect(ctrl.setGcpAccountId).toHaveBeenCalledWith('acc-2');
+
+    // Stage 2 master toggle
+    await user.click(screen.getByLabelText('从群组移出所选 SA'));
+    expect(ctrl.setRemoveOrgMembers).toHaveBeenCalledWith(true);
+
     const animeCheckbox = screen.getByLabelText('Anime TD');
     expect(animeCheckbox).not.toBeChecked();
     await user.click(animeCheckbox);
@@ -181,7 +192,11 @@ describe('DirectSaCleanupView', () => {
       '免费群组列表加载失败：List free groups timeout（仍可手动填写群组邮箱）'
     );
 
-    // Quick-fill free group button
+    // Quick-fill free group button & manual email input
+    const groupEmailInput = screen.getByDisplayValue('sa@example.com');
+    await user.type(groupEmailInput, 'x');
+    expect(ctrl.setGroupEmail).toHaveBeenCalledWith('sa@example.comx');
+
     const freeGroupChip = screen.getByRole('button', { name: 'team@googlegroups.com' });
     expect(freeGroupChip).toHaveClass('inline-flex', 'items-center', 'min-h-6', 'min-w-6');
     await user.click(freeGroupChip);

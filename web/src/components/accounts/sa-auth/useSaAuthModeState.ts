@@ -97,24 +97,27 @@ export function useSaAuthModeState({
     });
   };
 
-  const handleLoadFreeGroups = async (adminAccId = '', showToast = false) => {
-    await runLoadFreeGroups((signal) => accountsApi.listFreeGroups(adminAccId, { signal }), {
-      onSuccess: (list) => {
-        setFreeGroups(list);
-        if (showToast) {
-          notify(
-            list.length > 0 ? 'success' : 'info',
-            list.length > 0
-              ? `已读取 ${list.length} 个已有免费群组（来自共享盘权限反查/本地历史）`
-              : '暂未在已录入共享盘权限或本地历史中发现 @googlegroups.com 群组，可点击「查看我的免费群」直接查询'
-          );
-        }
-      },
-      onError: (e) => {
-        if (showToast) notify('error', getErrorMessage(e, '反查免费群组失败'));
-      },
-    });
-  };
+  const handleLoadFreeGroups = useCallback(
+    async (adminAccId = '', showToast = false) => {
+      await runLoadFreeGroups((signal) => accountsApi.listFreeGroups(adminAccId, { signal }), {
+        onSuccess: (list) => {
+          setFreeGroups(list);
+          if (showToast) {
+            notify(
+              list.length > 0 ? 'success' : 'info',
+              list.length > 0
+                ? `已读取 ${list.length} 个已有免费群组（来自共享盘权限反查/本地历史）`
+                : '暂未在已录入共享盘权限或本地历史中发现 @googlegroups.com 群组，可点击「查看我的免费群」直接查询'
+            );
+          }
+        },
+        onError: (e) => {
+          if (showToast) notify('error', getErrorMessage(e, '反查免费群组失败'));
+        },
+      });
+    },
+    [runLoadFreeGroups]
+  );
 
   useEffect(() => {
     if (isWizard && authMode === 'free_group') {
@@ -125,8 +128,7 @@ export function useSaAuthModeState({
     }
     cancelLoadFreeGroups();
     return undefined;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isWizard, authMode, driveAdminAccountId, cancelLoadFreeGroups]);
+  }, [isWizard, authMode, driveAdminAccountId, handleLoadFreeGroups, cancelLoadFreeGroups]);
 
   const handleCheckDrives = async () => {
     const validationErr = validateDriveCheckAccount(driveAdminAccountId);
