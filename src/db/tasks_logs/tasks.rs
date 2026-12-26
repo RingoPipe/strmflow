@@ -133,14 +133,18 @@ impl BlockingWriteDb {
                 "DELETE FROM task_delete_events WHERE task_id = ?1 AND recorded_at <= ?2",
                 params![task_id, cutoff],
             )?;
-            let total: i64 = tx.query_row(
-                "SELECT COALESCE(SUM(net_deletes), 0)
+            let mut stmt = tx.prepare(
+                "SELECT net_deletes
                  FROM task_delete_events
                  WHERE task_id = ?1 AND recorded_at > ?2",
-                params![task_id, cutoff],
-                |r| r.get(0),
             )?;
-            Ok(total.max(0) as usize)
+            let rows = stmt.query_map(params![task_id, cutoff], |r| r.get::<_, i64>(0))?;
+            let mut total = 0usize;
+            for row in rows {
+                let count = row?.max(0) as usize;
+                total = total.saturating_add(count);
+            }
+            Ok(total)
         })
     }
 

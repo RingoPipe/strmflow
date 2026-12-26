@@ -2,6 +2,7 @@ use crate::db::{deserialize_json_row, Database};
 use crate::models::{parse_media_title_and_episode, SyncExecutionStats};
 use anyhow::Result;
 use rusqlite::{params, Transaction};
+use std::collections::VecDeque;
 
 impl Database {
     /// Versioned one-time backfill from `sync_history` when `media_activity` is empty, capped at 600 rows.
@@ -37,7 +38,8 @@ impl Database {
             meta_gc_count: i64,
         }
 
-        let mut pending: Vec<BackfillRow> = Vec::new();
+        const MAX_BACKFILL_ROWS: usize = 600;
+        let mut pending: VecDeque<BackfillRow> = VecDeque::with_capacity(MAX_BACKFILL_ROWS);
         for (id, ts, js) in rows {
             let id_str = id.to_string();
             if let Some(st) =
@@ -66,7 +68,10 @@ impl Database {
                     } else {
                         0
                     };
-                    pending.push(BackfillRow {
+                    if pending.len() == MAX_BACKFILL_ROWS {
+                        pending.pop_front();
+                    }
+                    pending.push_back(BackfillRow {
                         created_at: ts.clone(),
                         task_id: st.task_id.clone(),
                         task_name: st.task_name.clone(),
@@ -79,11 +84,6 @@ impl Database {
                     });
                 }
             }
-        }
-        const MAX_BACKFILL_ROWS: usize = 600;
-        if pending.len() > MAX_BACKFILL_ROWS {
-            let drop_count = pending.len() - MAX_BACKFILL_ROWS;
-            pending.drain(..drop_count);
         }
 
         let mut insert_stmt = tx.prepare(

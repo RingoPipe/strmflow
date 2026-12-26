@@ -67,9 +67,11 @@ pub(super) fn finalize_merged_batch(
         }
     };
 
-    let total_items = to_save.delete_strm_paths.len()
-        + to_save.delete_folder_paths.len()
-        + to_save.delete_meta_paths.len();
+    let total_items = to_save
+        .delete_strm_paths
+        .len()
+        .saturating_add(to_save.delete_folder_paths.len())
+        .saturating_add(to_save.delete_meta_paths.len());
     if let Some(ref mut meta) = to_save.breaker_meta {
         if meta.source.is_none() {
             meta.source = Some("emby_webhook".to_string());

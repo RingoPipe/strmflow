@@ -332,3 +332,28 @@ async fn test_drain_and_close_readers_handles_duration_max_without_overflow() {
     assert!(db.drain_and_close_readers(Duration::MAX).await);
     assert_eq!(db.open_reader_connections(), 0);
 }
+
+#[test]
+fn test_reader_pool_close_and_drain_waits_for_last_guard_drop_before_zero_open_count() {
+    let pool = Arc::new(ReaderPool::new(vec![Connection::open_in_memory().unwrap()]));
+    let (acquired_tx, acquired_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+
+    let holder_pool = Arc::clone(&pool);
+    let holder = std::thread::spawn(move || {
+        let guard = holder_pool.acquire_with_metrics(false, true).unwrap();
+        acquired_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        drop(guard);
+    });
+    acquired_rx.recv().unwrap();
+
+    let closer_pool = Arc::clone(&pool);
+    let closer = std::thread::spawn(move || closer_pool.close_and_drain(Duration::from_secs(2)));
+
+    // Release the last reader guard after initiating shutdown drain.
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    assert!(closer.join().unwrap());
+    assert_eq!(pool.open_connection_count(), 0);
+}

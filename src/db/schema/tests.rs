@@ -151,3 +151,55 @@ fn test_fts5_bulk_rebuild_thresholds_are_overflow_safe() {
         usize::MAX
     ));
 }
+
+#[test]
+fn test_run_migrations_rejects_non_positive_duplicate_and_out_of_order_versions() {
+    fn noop_step(_tx: &rusqlite::Transaction<'_>) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    let bad_sequences: &[&[SchemaMigration]] = &[
+        &[SchemaMigration {
+            version: 0,
+            apply: noop_step,
+        }],
+        &[SchemaMigration {
+            version: -2,
+            apply: noop_step,
+        }],
+        &[
+            SchemaMigration {
+                version: 1,
+                apply: noop_step,
+            },
+            SchemaMigration {
+                version: 1,
+                apply: noop_step,
+            },
+        ],
+        &[
+            SchemaMigration {
+                version: 2,
+                apply: noop_step,
+            },
+            SchemaMigration {
+                version: 1,
+                apply: noop_step,
+            },
+        ],
+    ];
+
+    for steps in bad_sequences {
+        let err = Database::run_migrations(&mut conn, steps)
+            .expect_err("invalid migration version sequence must fail closed");
+        assert!(err.to_string().contains("Invalid migration sequence"));
+        let ver: i32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            ver, 0,
+            "user_version must stay unchanged on rejected sequence"
+        );
+    }
+}

@@ -6,9 +6,10 @@ use rusqlite::params;
 pub(in crate::db::tasks_logs) fn utc_day_bounds(now: DateTime<Utc>) -> (String, String) {
     let date = now.date_naive();
     let start_naive = date.and_hms_opt(0, 0, 0).expect("valid UTC midnight");
-    let end_naive = (date + chrono::Days::new(1))
-        .and_hms_opt(0, 0, 0)
-        .expect("valid next UTC midnight");
+    let end_naive = date
+        .succ_opt()
+        .and_then(|next| next.and_hms_opt(0, 0, 0))
+        .unwrap_or(chrono::NaiveDateTime::MAX);
     let start = DateTime::<Utc>::from_naive_utc_and_offset(start_naive, Utc);
     let end = DateTime::<Utc>::from_naive_utc_and_offset(end_naive, Utc);
     (start.to_rfc3339(), end.to_rfc3339())
@@ -25,7 +26,7 @@ pub(super) fn count_completed_runs_on_conn(
         params![day_start, next_day_start],
         |r| r.get(0),
     )?;
-    Ok((today as usize, total as usize))
+    Ok((today.max(0) as usize, total.max(0) as usize))
 }
 
 pub(super) fn map_media_activity_row(

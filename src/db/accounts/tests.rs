@@ -1017,3 +1017,78 @@ fn test_import_service_accounts_deduplicates_batch_emails_and_fails_on_corrupt_p
         .cleanup_remove_from_pool_tx("pool_corrupt", &HashSet::new(), true)
         .is_err());
 }
+
+#[test]
+fn test_cleanup_delete_accounts_deterministic_order_and_existing_pool_import_dedup() {
+    let tmp = TempDir::new().unwrap();
+    let db_handle = Database::open(&tmp.path().join("acc_det_order.db")).unwrap();
+    let db = db_handle.blocking();
+
+    for id in ["acc_c", "acc_a", "acc_b"] {
+        db.upsert_account(&make_test_account(id)).unwrap();
+    }
+    let targets: HashSet<String> = ["acc_c", "acc_a", "acc_b"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let outcome = db
+        .cleanup_delete_accounts_tx(&targets, true, false, "")
+        .unwrap();
+    assert_eq!(
+        outcome.deleted_accounts,
+        vec![
+            "acc_a".to_string(),
+            "acc_b".to_string(),
+            "acc_c".to_string()
+        ]
+    );
+
+    // Importing into an existing pool with overlapping members keeps pool.account_ids unique.
+    let pool = AccountPool {
+        id: "pool_existing".into(),
+        name: "ExistingPool".into(),
+        description: String::new(),
+        account_ids: Vec::new(),
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 0,
+        cooldown_base_secs: 15,
+        created_at: Utc::now(),
+    };
+    db.upsert_pool(&pool).unwrap();
+
+    let item_one = ServiceAccountImportItem {
+        email: "one@sa.example.com".into(),
+        default_label: "One".into(),
+        client_id: "cid-1".into(),
+        sa_private_key: "key-1".into(),
+        sa_project_id: "proj-1".into(),
+        sa_token_uri: "https://oauth2.googleapis.com/token".into(),
+        qps_limit: None,
+        read_only_lock: false,
+    };
+    let item_two = ServiceAccountImportItem {
+        email: "two@sa.example.com".into(),
+        default_label: "Two".into(),
+        client_id: "cid-2".into(),
+        sa_private_key: "key-2".into(),
+        sa_project_id: "proj-2".into(),
+        sa_token_uri: "https://oauth2.googleapis.com/token".into(),
+        qps_limit: None,
+        read_only_lock: false,
+    };
+
+    let (_, _, first_ids, attached) = db
+        .import_service_accounts_tx(std::slice::from_ref(&item_one), "pool_existing", "")
+        .unwrap();
+    assert_eq!(attached.as_deref(), Some("pool_existing"));
+    let (_, _, second_ids, attached2) = db
+        .import_service_accounts_tx(&[item_one, item_two], "pool_existing", "")
+        .unwrap();
+    assert_eq!(attached2.as_deref(), Some("pool_existing"));
+    assert_eq!(first_ids.len(), 1);
+    assert_eq!(second_ids.len(), 2);
+
+    let updated_pool = db.get_pool("pool_existing").unwrap().unwrap();
+    assert_eq!(updated_pool.account_ids.len(), 2);
+    assert_eq!(updated_pool.account_ids, second_ids);
+}

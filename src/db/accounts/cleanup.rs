@@ -107,8 +107,10 @@ impl BlockingWriteDb {
 
         let mut deleted_acc: Vec<String> = Vec::new();
         let mut skipped: Vec<serde_json::Value> = Vec::new();
+        let mut sorted_targets: Vec<&String> = targets.iter().collect();
+        sorted_targets.sort();
 
-        for aid in targets {
+        for aid in sorted_targets {
             if !allow_bound {
                 if let Some(dnames) = primary_drive_names.get(aid) {
                     let name = tx

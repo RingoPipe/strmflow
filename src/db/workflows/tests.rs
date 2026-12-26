@@ -443,8 +443,8 @@ fn test_workflow_limit_bounds_tie_breaking_hours_clamping_and_mismatched_recover
     // Extreme hours value clamps safely without overflowing chrono::Duration.
     assert!(bdb.count_recent_failed_workflows(i64::MAX).unwrap() <= 2);
 
-    // Recovery updates the row by SQL primary key even if JSON id mismatches.
-    let mut mismatched = sample_run("wrong-json-id", "wf-tie", "running", Utc::now());
+    // Recovery updates the row by SQL primary key and normalizes mismatched JSON workflow_id.
+    let mut mismatched = sample_run("wrong-json-id", "wrong-wf-id", "running", Utc::now());
     mismatched.node_runs = vec![sample_node_run("n1", "success")];
     {
         let conn = bdb.lock_writer();
@@ -464,5 +464,6 @@ fn test_workflow_limit_bounds_tie_breaking_hours_clamping_and_mismatched_recover
     assert_eq!(report.updated_workflows, 1);
     let latest = bdb.list_workflow_runs("wf-tie", 1).unwrap();
     assert_eq!(latest[0].id, "sql-run-id");
+    assert_eq!(latest[0].workflow_id, "wf-tie");
     assert_eq!(latest[0].status, "interrupted");
 }
