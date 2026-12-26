@@ -58,6 +58,10 @@ pub(in crate::integrations) async fn probe_local_outcome_with_timeout<F>(
 where
     F: FnOnce() -> LocalProbeOutcome + Send + 'static,
 {
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
+    if cancel.is_cancelled() {
+        bail!("本地标志文件检测已取消: {}", sign_file);
+    }
     let key = dedup_key.to_string();
     let mut rx = {
         let mut map = dispatcher.in_flight_local_probes.lock();
@@ -79,7 +83,12 @@ where
         }
     };
 
-    let result = match tokio::time::timeout(timeout, rx.wait_for(Option::is_some)).await {
+    let wait_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("本地标志文件检测已取消: {}", sign_file),
+        res = tokio::time::timeout(timeout, rx.wait_for(Option::is_some)) => res,
+    };
+    let result = match wait_res {
         Ok(Ok(val)) => match val.as_ref() {
             Some(Ok(LocalProbeOutcome::Present)) => Ok(format!("本地标志文件正常 ({})", sign_file)),
             Some(Ok(LocalProbeOutcome::Missing)) => {
@@ -209,10 +218,13 @@ pub(in crate::integrations) async fn check_mount_rule_with_policy_and_timeout(
             sanitized
         })?;
         let status = resp.status();
-        tokio::select! {
+        let cancelled_during_drain = tokio::select! {
             biased;
-            _ = cancel.cancelled() => {}
-            _ = drain_and_discard(resp, MAX_DRAIN_BYTES) => {}
+            _ = cancel.cancelled() => true,
+            _ = drain_and_discard(resp, MAX_DRAIN_BYTES) => false,
+        };
+        if cancelled_during_drain {
+            bail!("远程标志 URL 探活已取消");
         }
         if !status.is_success() && !status.is_redirection() {
             tracing::warn!(

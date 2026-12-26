@@ -532,3 +532,23 @@ async fn test_rclone_control_cancels_stalled_response_body_read() {
     canceller.await.unwrap();
     server.abort();
 }
+
+#[test]
+fn test_inspect_rclone_json_body_rejects_non_object_json_and_redacts_password() {
+    for raw in ["[]", r#""failed with secret-pass""#, "42", "true", "null"] {
+        let err = inspect_rclone_json_body(raw, "secret-pass")
+            .expect_err("non-object JSON must be rejected");
+        assert!(
+            err.contains("unexpected non-object JSON"),
+            "unexpected error for {}: {}",
+            raw,
+            err
+        );
+        assert!(
+            !err.contains("secret-pass"),
+            "password leaked in error for {}: {}",
+            raw,
+            err
+        );
+    }
+}

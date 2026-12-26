@@ -413,3 +413,141 @@ async fn test_mount_probe_remote_outcomes_empty_rule_and_panic_guard() {
 
     server.abort();
 }
+
+#[test]
+fn test_mapping_handles_empty_whitespace_and_unicode_paths() {
+    let rules = vec![PathRule {
+        from_prefix: "/云盘/剧集".to_string(),
+        to_prefix: "/mnt/媒体库/剧集".to_string(),
+    }];
+    let compiled = CompiledPathMappings::compile(&[], &rules);
+
+    let (empty_out, empty_matched) = compiled.apply("", &[]);
+    assert_eq!(empty_out, "");
+    assert!(!empty_matched);
+
+    let (ws_out, ws_matched) = compiled.apply("   ", &[]);
+    assert_eq!(ws_out, "   ");
+    assert!(!ws_matched);
+
+    let (cjk_out, cjk_matched) = compiled.apply(r"\云盘\剧集\葬送的芙莉莲\第01集 🎬.strm", &[]);
+    assert!(cjk_matched);
+    assert_eq!(cjk_out, "/mnt/媒体库/剧集/葬送的芙莉莲/第01集 🎬.strm");
+
+    let (rev_score, rev_mapped) = reverse_apply_prefix_rules_with_score(
+        r"\mnt\媒体库\剧集\葬送的芙莉莲\第01集 🎬.strm",
+        &rules,
+    )
+    .expect("reverse Unicode path mapping should match");
+    assert_eq!(rev_score, "/mnt/媒体库/剧集".len());
+    assert_eq!(rev_mapped, "/云盘/剧集/葬送的芙莉莲/第01集 🎬.strm");
+    assert_eq!(reverse_apply_prefix_rules_with_score("", &rules), None);
+}
+
+#[tokio::test]
+async fn test_mount_probe_cancels_local_probe_and_stalled_remote_drain() {
+    use crate::integrations::IntegrationDispatcher;
+    use crate::models::CloudStatusRule;
+    use axum::{body::Body, http::StatusCode, routing::get, Router};
+    use futures::stream;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::{watch, Notify};
+
+    // Local probe cancels promptly when dispatcher shutdown fires.
+    let (local_tx, local_rx) = watch::channel(false);
+    let local_disp = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(local_rx);
+    let (probe_started_tx, probe_started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let local_canceller = tokio::spawn(async move {
+        let _ = tokio::task::spawn_blocking(move || probe_started_rx.recv()).await;
+        local_tx.send_replace(true);
+    });
+    let local_err = tokio::time::timeout(
+        Duration::from_millis(600),
+        probe_local_outcome_with_timeout(
+            &local_disp,
+            "cancel-local-key",
+            "/mnt/cancel-sign",
+            Duration::from_secs(10),
+            move || {
+                let _ = probe_started_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(2));
+                LocalProbeOutcome::Present
+            },
+        ),
+    )
+    .await
+    .expect("local mount probe should cancel promptly")
+    .unwrap_err();
+    let _ = release_tx.send(());
+    local_canceller.await.unwrap();
+    assert!(
+        local_err.to_string().contains("已取消"),
+        "expected cancellation error, got: {}",
+        local_err
+    );
+
+    // Remote probe cancels as error (not false success) when shutdown fires during body drain.
+    let drain_started = Arc::new(Notify::new());
+    let drain_started_srv = Arc::clone(&drain_started);
+    let app = Router::new().route(
+        "/stall-drain",
+        get(move || {
+            let notify = Arc::clone(&drain_started_srv);
+            async move {
+                let body = Body::from_stream(stream::unfold(Some(notify), |state| async move {
+                    if let Some(n) = state {
+                        n.notify_one();
+                        return Some((Ok::<Vec<u8>, std::io::Error>(b"ok".to_vec()), None));
+                    }
+                    std::future::pending::<Option<(Result<Vec<u8>, std::io::Error>, _)>>().await
+                }));
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .body(body)
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (remote_tx, remote_rx) = watch::channel(false);
+    let remote_disp = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(remote_rx);
+    let drain_wait = Arc::clone(&drain_started);
+    let remote_canceller = tokio::spawn(async move {
+        drain_wait.notified().await;
+        remote_tx.send_replace(true);
+    });
+
+    let rule = CloudStatusRule {
+        id: "stall".into(),
+        name: "StallDrain".into(),
+        enabled: true,
+        sign_file: String::new(),
+        sign_file_url: format!("http://{}/stall-drain", addr),
+    };
+    let remote_err = tokio::time::timeout(
+        Duration::from_millis(600),
+        check_mount_rule_with_timeout(&remote_disp, &rule, Duration::from_secs(2)),
+    )
+    .await
+    .expect("remote mount probe should cancel promptly during body drain")
+    .unwrap_err();
+    assert!(
+        remote_err.to_string().contains("已取消"),
+        "expected cancellation error during drain, got: {}",
+        remote_err
+    );
+
+    remote_canceller.await.unwrap();
+    server.abort();
+}

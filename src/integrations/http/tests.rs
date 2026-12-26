@@ -636,3 +636,24 @@ async fn send_measured_with_retry_preserves_breaker_on_policy_block_and_cancels_
     };
     assert!(compute_backoff_delay(extreme, 2) > Duration::from_secs(1_000_000));
 }
+
+#[tokio::test]
+async fn send_measured_deferred_strips_url_and_secret_query_on_transport_error() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unused_port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let secret = "HTTP_QUERY_SECRET_91827";
+    let url = format!("http://127.0.0.1:{}/items?api_key={}", unused_port, secret);
+    let err = send_measured_deferred(IntegrationTarget::Emby, client.get(url))
+        .await
+        .expect_err("closed local port must return transport error");
+    assert!(err.url().is_none(), "reqwest error must not retain raw URL");
+    let msg = err.to_string();
+    assert!(
+        !msg.contains(secret) && !msg.contains("api_key="),
+        "transport error leaked secret query parameter: {}",
+        msg
+    );
+}

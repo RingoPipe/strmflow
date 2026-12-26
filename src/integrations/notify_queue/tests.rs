@@ -1666,3 +1666,97 @@ async fn test_emby_debounce_during_shutdown_flushes_without_leaking_debounce_tas
     );
     assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
 }
+
+#[tokio::test]
+async fn test_emby_debounce_reuses_single_timer_and_bounds_pending_batches() {
+    let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+    let received = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let received_srv = Arc::clone(&received);
+    let app = Router::new().route(
+        "/notify",
+        post(move |body: String| {
+            let received = Arc::clone(&received_srv);
+            async move {
+                received.lock().push(body);
+                axum::http::StatusCode::OK
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    dispatcher.notify_runtime.set_max_pending_emby_batches(2);
+
+    let cfg = custom_notify_config(format!("http://{}/notify", addr), 30);
+
+    // Multiple episodes for the same series/season reuse a single debounce timer task.
+    for ep in 1..=5 {
+        let card = EmbyMediaNotifyCard {
+            media_kind: "episode".to_string(),
+            title: "Series Alpha".to_string(),
+            series_id: "series-alpha".to_string(),
+            season_number: Some(1),
+            episode_numbers: vec![ep],
+            ..Default::default()
+        };
+        dispatcher.enqueue_emby_media_notification(
+            cfg.clone(),
+            dispatcher.lan_client.clone(),
+            card,
+        );
+    }
+    assert_eq!(dispatcher.notify_runtime.emby_batches.lock().len(), 1);
+    assert_eq!(
+        dispatcher.notify_runtime.debounce_tasks.lock().len(),
+        1,
+        "repeated upserts for the same key must not spawn extra debounce timers"
+    );
+
+    // Second distinct series fits within cap = 2.
+    let card_b = EmbyMediaNotifyCard {
+        media_kind: "episode".to_string(),
+        title: "Series Beta".to_string(),
+        series_id: "series-beta".to_string(),
+        season_number: Some(1),
+        episode_numbers: vec![1],
+        ..Default::default()
+    };
+    dispatcher.enqueue_emby_media_notification(cfg.clone(), dispatcher.lan_client.clone(), card_b);
+    assert_eq!(dispatcher.notify_runtime.emby_batches.lock().len(), 2);
+
+    // Third distinct series exceeds cap = 2 and evicts+flushes the oldest batch early.
+    let card_c = EmbyMediaNotifyCard {
+        media_kind: "episode".to_string(),
+        title: "Series Gamma".to_string(),
+        series_id: "series-gamma".to_string(),
+        season_number: Some(1),
+        episode_numbers: vec![1],
+        ..Default::default()
+    };
+    dispatcher.enqueue_emby_media_notification(cfg, dispatcher.lan_client.clone(), card_c);
+    assert_eq!(
+        dispatcher.notify_runtime.emby_batches.lock().len(),
+        2,
+        "pending Emby batches map must remain bounded at max_pending_emby_batches"
+    );
+
+    assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
+    let bodies = received.lock().clone();
+    assert_eq!(
+        bodies.len(),
+        3,
+        "all 3 batches (including evicted oldest) must be delivered, got: {:?}",
+        bodies
+    );
+    assert!(bodies
+        .iter()
+        .any(|b| b.contains("Series Alpha") && b.contains("S01 E01-E05")));
+    assert!(bodies.iter().any(|b| b.contains("Series Beta")));
+    assert!(bodies.iter().any(|b| b.contains("Series Gamma")));
+
+    server.abort();
+}

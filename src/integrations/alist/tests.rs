@@ -410,3 +410,76 @@ async fn notify_alist_cancels_stalled_success_body_read() {
 
     canceller.await.unwrap();
 }
+
+#[test]
+fn check_alist_json_code_rejects_non_object_json_and_redacts_token() {
+    for val in [
+        json!([]),
+        json!("error with secret-tok"),
+        json!(123),
+        json!(true),
+        json!(null),
+    ] {
+        let (code, msg) = check_alist_json_code(&val, "secret-tok")
+            .expect_err("non-object JSON must be rejected");
+        assert_eq!(code, -1);
+        assert!(msg.contains("unexpected non-object JSON"));
+        assert!(!msg.contains("secret-tok"));
+    }
+}
+
+#[tokio::test]
+async fn test_alist_cancels_stalled_response_on_dispatcher_shutdown() {
+    use axum::body::Body;
+    use futures::stream;
+    use std::time::Duration;
+    use tokio::sync::{watch, Notify};
+
+    let body_started = Arc::new(Notify::new());
+    let body_started_srv = Arc::clone(&body_started);
+    let app = Router::new().route(
+        "/api/public/settings",
+        get(move || {
+            let notify = Arc::clone(&body_started_srv);
+            async move {
+                let body = Body::from_stream(stream::unfold(Some(notify), |state| async move {
+                    if let Some(n) = state {
+                        n.notify_one();
+                        return Some((Ok::<Vec<u8>, std::io::Error>(b"{".to_vec()), None));
+                    }
+                    std::future::pending::<Option<(Result<Vec<u8>, std::io::Error>, _)>>().await
+                }));
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .body(body)
+                    .unwrap()
+            }
+        }),
+    );
+    let (base, _srv) = spawn_router(app).await;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let disp = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(shutdown_rx);
+
+    let body_wait = Arc::clone(&body_started);
+    let canceller = tokio::spawn(async move {
+        body_wait.notified().await;
+        shutdown_tx.send_replace(true);
+    });
+
+    let err = tokio::time::timeout(
+        Duration::from_millis(600),
+        test_alist(&disp, &make_target("StalledTest", &base, "")),
+    )
+    .await
+    .expect("stalled test_alist response should cancel promptly")
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("已取消"),
+        "expected cancellation error, got: {}",
+        err
+    );
+
+    canceller.await.unwrap();
+}

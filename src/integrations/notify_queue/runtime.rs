@@ -11,6 +11,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 pub(super) const NOTIFY_QUEUE_CAPACITY: usize = 512;
+pub(super) const MAX_PENDING_EMBY_BATCHES: usize = 256;
 pub(super) const AGGREGATOR_MAX_WAIT: Duration = Duration::from_secs(45);
 pub(super) const MAX_CONCURRENT_EMBY_BATCH_ENRICHMENTS: usize = 4;
 pub(super) const MAX_EXTRA_ENRICHMENT_IDS: usize = 16;
@@ -61,6 +62,7 @@ pub(crate) struct NotifyRuntime {
     pub(super) queue_depth: Arc<AtomicUsize>,
     pub(super) queue_capacity: usize,
     pub(super) next_batch_seq: AtomicU64,
+    pub(super) max_pending_emby_batches: AtomicUsize,
     pub(super) emby_batches: Arc<Mutex<HashMap<EmbyAggregateKey, PendingEmbyBatch>>>,
     pub(super) debounce_tasks: Mutex<tokio::task::JoinSet<()>>,
     pub(super) enrichment_semaphore: Arc<tokio::sync::Semaphore>,
@@ -89,6 +91,12 @@ impl NotifyRuntime {
         Self::with_capacity_and_state(queue_capacity.max(1), false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_max_pending_emby_batches(&self, max_batches: usize) {
+        self.max_pending_emby_batches
+            .store(max_batches.max(1), Ordering::Release);
+    }
+
     fn with_capacity_and_state(queue_capacity: usize, closed: bool) -> Self {
         let (default_shutdown_tx, shutdown_rx) = watch::channel(false);
         let (flush_tx, _) = watch::channel(closed);
@@ -101,6 +109,7 @@ impl NotifyRuntime {
             queue_depth: Arc::new(AtomicUsize::new(0)),
             queue_capacity,
             next_batch_seq: AtomicU64::new(1),
+            max_pending_emby_batches: AtomicUsize::new(MAX_PENDING_EMBY_BATCHES),
             emby_batches: Arc::new(Mutex::new(HashMap::new())),
             debounce_tasks: Mutex::new(tokio::task::JoinSet::new()),
             enrichment_semaphore: Arc::new(tokio::sync::Semaphore::new(

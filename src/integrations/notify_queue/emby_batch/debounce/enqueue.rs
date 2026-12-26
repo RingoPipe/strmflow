@@ -1,7 +1,9 @@
 use super::state::{flush_emby_batch_during_shutdown, upsert_pending_emby_batch};
 use super::timer::spawn_emby_debounce_timer;
 use crate::integrations::notifications::EmbyMediaNotifyCard;
-use crate::integrations::notify_queue::emby_batch::DeferredEmbyEnrichment;
+use crate::integrations::notify_queue::emby_batch::{
+    flush_pending_emby_batches, flush_single_pending_emby_batch, DeferredEmbyEnrichment,
+};
 use crate::integrations::notify_queue::emby_merge::{
     apply_uploaded_image_fallback, emby_aggregate_key,
 };
@@ -86,7 +88,24 @@ fn enqueue_emby_batch_inner(
         return;
     }
 
-    let (sleep_dur, expected_gen) =
-        upsert_pending_emby_batch(dispatcher, cfg, proxy_client, card, &key, enrichment);
-    spawn_emby_debounce_timer(dispatcher, key, sleep_dur, expected_gen);
+    let outcome = upsert_pending_emby_batch(dispatcher, cfg, proxy_client, card, &key, enrichment);
+    if let Some((evicted_key, evicted_batch)) = outcome.evicted {
+        tracing::warn!(
+            series = %evicted_key.series_key,
+            season = ?evicted_key.season_number,
+            "Pending Emby notification batch cap reached; flushing oldest batch early"
+        );
+        flush_single_pending_emby_batch(dispatcher, &evicted_key, evicted_batch);
+    }
+    if outcome.created {
+        spawn_emby_debounce_timer(
+            dispatcher,
+            key,
+            outcome.sleep_dur,
+            outcome.first_seen,
+            outcome.expected_gen,
+        );
+    } else if dispatcher.notify_runtime.is_shutting_down() {
+        flush_pending_emby_batches(dispatcher);
+    }
 }

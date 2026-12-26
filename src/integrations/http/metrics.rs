@@ -163,7 +163,7 @@ pub(in crate::integrations) async fn send_measured_deferred(
         Err(err) => {
             let outcome = classify_reqwest_error(&err);
             pending.record(outcome);
-            Err(err)
+            Err(err.without_url())
         }
     }
 }
