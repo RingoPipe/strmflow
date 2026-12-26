@@ -20,8 +20,30 @@ struct TokenBucketState {
 
 /// Per-drive token-bucket QPS limiter with randomized inter-request jitter,
 /// exponential 429 backoff, and cooperative `JobControl` cancellation.
+#[derive(Debug)]
 pub struct DriveRateLimiter {
     state: Mutex<TokenBucketState>,
+}
+
+struct SlotRollbackGuard<'a> {
+    state: &'a Mutex<TokenBucketState>,
+    prev_next: Instant,
+    reserved_next: Instant,
+    armed: bool,
+}
+
+impl Drop for SlotRollbackGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut st = self.state.lock();
+        if st.next_allowed_at == self.reserved_next {
+            let now = Instant::now();
+            let floor = st.backoff_until.map_or(now, |b| b.max(now));
+            st.next_allowed_at = self.prev_next.max(floor);
+        }
+    }
 }
 
 impl DriveRateLimiter {
@@ -55,13 +77,14 @@ impl DriveRateLimiter {
             }
         }
 
-        let wait_duration = {
+        let (wait_duration, prev_next, reserved_next) = {
             let mut st = self.state.lock();
             let now = Instant::now();
-            let interval = Duration::from_secs_f64(1.0 / st.qps_limit);
+            let interval = qps_to_interval(st.qps_limit);
             let jitter_ms = sample_jitter_ms(st.jitter_min_ms, st.jitter_max_ms);
             let jitter = Duration::from_millis(jitter_ms);
 
+            let prev_next = st.next_allowed_at;
             let mut target = st.next_allowed_at.max(now);
             if let Some(backoff) = st.backoff_until {
                 if backoff > target {
@@ -70,18 +93,42 @@ impl DriveRateLimiter {
             }
             let wait = target.saturating_duration_since(now).saturating_add(jitter);
             let step = interval.saturating_add(jitter);
-            st.next_allowed_at = target.checked_add(step).unwrap_or(target);
-            wait
+            let reserved_next = target.checked_add(step).unwrap_or(target);
+            st.next_allowed_at = reserved_next;
+            (wait, prev_next, reserved_next)
+        };
+
+        let mut guard = SlotRollbackGuard {
+            state: &self.state,
+            prev_next,
+            reserved_next,
+            armed: true,
         };
 
         if !sleep_cancellable(wait_duration, control).await {
             return false;
         }
-        if let Some(ctrl) = control {
-            if ctrl.wait_if_paused_or_cancelled().await {
+        loop {
+            if let Some(ctrl) = control {
+                if ctrl.wait_if_paused_or_cancelled().await {
+                    return false;
+                }
+            }
+            let remaining_backoff = {
+                let st = self.state.lock();
+                let now = Instant::now();
+                st.backoff_until
+                    .and_then(|until| until.checked_duration_since(now))
+                    .filter(|d| !d.is_zero())
+            };
+            let Some(remaining) = remaining_backoff else {
+                break;
+            };
+            if !sleep_cancellable(remaining, control).await {
                 return false;
             }
         }
+        guard.armed = false;
         true
     }
 
@@ -99,22 +146,29 @@ impl DriveRateLimiter {
             let exp_secs = (1u64 << attempt.min(5)).min(MAX_BACKOFF_SECS);
             Duration::from_secs(exp_secs)
         });
-        let extra_jitter = {
-            let st = self.state.lock();
-            Duration::from_millis(sample_jitter_ms(st.jitter_min_ms, st.jitter_max_ms))
-        };
-        let total = base_delay.saturating_add(extra_jitter);
-        {
+        let total = {
             let mut st = self.state.lock();
-            if let Some(until) = Instant::now().checked_add(total) {
+            let extra_jitter =
+                Duration::from_millis(sample_jitter_ms(st.jitter_min_ms, st.jitter_max_ms));
+            let capped = base_delay.saturating_add(extra_jitter).min(max_backoff);
+            if let Some(until) = Instant::now().checked_add(capped) {
                 st.backoff_until = Some(st.backoff_until.map_or(until, |prev| prev.max(until)));
                 if until > st.next_allowed_at {
                     st.next_allowed_at = until;
                 }
             }
-        }
+            capped
+        };
         sleep_cancellable(total, control).await
     }
+}
+
+fn qps_to_interval(qps_limit: f64) -> Duration {
+    if !qps_limit.is_finite() || qps_limit <= 0.0 {
+        return Duration::from_secs(1);
+    }
+    let secs = (1.0 / qps_limit).clamp(1.0 / MAX_QPS, 1.0 / MIN_QPS);
+    Duration::from_secs_f64(secs)
 }
 
 pub async fn sleep_cancellable(duration: Duration, control: Option<&JobControl>) -> bool {
@@ -155,7 +209,7 @@ fn sample_jitter_ms(min_ms: u64, max_ms: u64) -> u64 {
     rng.gen_range(min_ms..=max_ms)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct RateLimiterRegistry {
     limiters: Mutex<HashMap<String, Arc<DriveRateLimiter>>>,
 }
@@ -172,18 +226,25 @@ impl RateLimiterRegistry {
         jitter_min_ms: u64,
         jitter_max_ms: u64,
     ) -> Arc<DriveRateLimiter> {
-        let mut map = self.limiters.lock();
-        if let Some(existing) = map.get(drive_id) {
-            existing.update_limits(qps_limit, jitter_min_ms, jitter_max_ms);
-            return Arc::clone(existing);
+        let existing = {
+            let mut map = self.limiters.lock();
+            if let Some(found) = map.get(drive_id) {
+                Some(Arc::clone(found))
+            } else {
+                let limiter = Arc::new(DriveRateLimiter::new(
+                    qps_limit,
+                    jitter_min_ms,
+                    jitter_max_ms,
+                ));
+                map.insert(drive_id.to_string(), Arc::clone(&limiter));
+                return limiter;
+            }
+        };
+        if let Some(limiter) = existing {
+            limiter.update_limits(qps_limit, jitter_min_ms, jitter_max_ms);
+            return limiter;
         }
-        let limiter = Arc::new(DriveRateLimiter::new(
-            qps_limit,
-            jitter_min_ms,
-            jitter_max_ms,
-        ));
-        map.insert(drive_id.to_string(), Arc::clone(&limiter));
-        limiter
+        unreachable!("existing branch always returns")
     }
 }
 
@@ -403,6 +464,159 @@ mod tests {
         assert!(
             second_until >= first_until,
             "shorter retry_after must not shrink existing backoff_until"
+        );
+    }
+
+    #[test]
+    fn test_qps_to_interval_handles_zero_negative_and_non_finite() {
+        assert_eq!(qps_to_interval(0.0), Duration::from_secs(1));
+        assert_eq!(qps_to_interval(-2.5), Duration::from_secs(1));
+        assert_eq!(qps_to_interval(f64::NAN), Duration::from_secs(1));
+        assert_eq!(qps_to_interval(f64::INFINITY), Duration::from_secs(1));
+        assert_eq!(qps_to_interval(f64::NEG_INFINITY), Duration::from_secs(1));
+        assert_eq!(qps_to_interval(1000.0), Duration::from_millis(50));
+        assert_eq!(qps_to_interval(0.001), Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn test_backoff_total_capped_at_max_backoff_even_with_large_jitter() {
+        let limiter = DriveRateLimiter::new(5.0, 20_000, 30_000);
+        let cancelled = JobControl::new();
+        cancelled.cancel();
+
+        let before = Instant::now();
+        let completed = limiter
+            .backoff_on_rate_limit(
+                5,
+                Some(Duration::from_secs(MAX_BACKOFF_SECS)),
+                Some(&cancelled),
+            )
+            .await;
+        assert!(!completed);
+
+        let backoff_until = limiter
+            .state
+            .lock()
+            .backoff_until
+            .expect("backoff_until must be set");
+        let delta = backoff_until.saturating_duration_since(before);
+        assert!(
+            delta <= Duration::from_secs(MAX_BACKOFF_SECS + 1),
+            "base_delay + large jitter must remain capped at MAX_BACKOFF_SECS, got {:?}",
+            delta
+        );
+    }
+
+    async fn wait_for_next_allowed_advance(limiter: &DriveRateLimiter, initial: Instant) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while limiter.state.lock().next_allowed_at == initial {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("limiter.next_allowed_at must advance once acquire reserves its slot");
+    }
+
+    #[tokio::test]
+    async fn test_acquire_rollback_on_cancel_and_drop_restores_tail_slot() {
+        // Low QPS (0.2 => 5s interval) with 2s jitter so the first caller sleeps in acquire
+        // with wide Windows/CI headroom while cancel/abort still exits immediately.
+        let limiter = Arc::new(DriveRateLimiter::new(0.2, 2_000, 2_000));
+        let ctrl = Arc::new(JobControl::new());
+
+        let initial_next = limiter.state.lock().next_allowed_at;
+        let lim_bg = Arc::clone(&limiter);
+        let ctrl_bg = Arc::clone(&ctrl);
+        let handle = tokio::spawn(async move { lim_bg.acquire(Some(&ctrl_bg)).await });
+        wait_for_next_allowed_advance(&limiter, initial_next).await;
+        ctrl.cancel();
+
+        let acquired = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("cancel must unblock acquire")
+            .expect("task join");
+        assert!(!acquired);
+
+        // Tail reservation must have been rolled back instead of stranding next_allowed_at 7s ahead.
+        let remaining = limiter
+            .state
+            .lock()
+            .next_allowed_at
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining < Duration::from_secs(2),
+            "cancelled tail reservation should roll back, remaining={:?}",
+            remaining
+        );
+
+        // Dropping an in-flight acquire future directly must also roll back cleanly.
+        let before_drop_next = limiter.state.lock().next_allowed_at;
+        let lim_drop = Arc::clone(&limiter);
+        let drop_fut = tokio::spawn(async move { lim_drop.acquire(None).await });
+        wait_for_next_allowed_advance(&limiter, before_drop_next).await;
+        drop_fut.abort();
+        let _ = drop_fut.await;
+
+        let remaining_after_drop = limiter
+            .state
+            .lock()
+            .next_allowed_at
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining_after_drop < Duration::from_secs(2),
+            "dropped tail reservation should roll back, remaining={:?}",
+            remaining_after_drop
+        );
+    }
+
+    #[tokio::test]
+    async fn test_acquire_respects_backoff_triggered_mid_sleep() {
+        let limiter = Arc::new(DriveRateLimiter::new(20.0, 300, 300));
+        let initial_next = limiter.state.lock().next_allowed_at;
+        let lim_waiter = Arc::clone(&limiter);
+
+        let t0 = Instant::now();
+        let waiter = tokio::spawn(async move { lim_waiter.acquire(None).await });
+
+        wait_for_next_allowed_advance(&limiter, initial_next).await;
+        let cancelled = JobControl::new();
+        cancelled.cancel();
+        let _ = limiter
+            .backoff_on_rate_limit(0, Some(Duration::from_millis(600)), Some(&cancelled))
+            .await;
+
+        let ok = tokio::time::timeout(Duration::from_secs(4), waiter)
+            .await
+            .expect("waiter must finish after backoff window")
+            .expect("task join");
+        assert!(ok);
+        assert!(
+            t0.elapsed() >= Duration::from_millis(550),
+            "waiter must honor backoff triggered mid-sleep, elapsed={:?}",
+            t0.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_acquire_enforces_spacing_and_safe_debug() {
+        let registry = RateLimiterRegistry::new();
+        let limiter = registry.for_drive("concurrent-drv", 20.0, 0, 0);
+        let dbg = format!("{:?}", registry);
+        assert!(dbg.contains("concurrent-drv"));
+
+        let t0 = Instant::now();
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let lim = Arc::clone(&limiter);
+            handles.push(tokio::spawn(async move { lim.acquire(None).await }));
+        }
+        for h in handles {
+            assert!(h.await.expect("task join"));
+        }
+        assert!(
+            t0.elapsed() >= Duration::from_millis(120),
+            "4 concurrent acquires at 20 QPS should span >=120ms, got {:?}",
+            t0.elapsed()
         );
     }
 }

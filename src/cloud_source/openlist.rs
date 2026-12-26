@@ -25,6 +25,7 @@ const DOWNLOAD_TIMEOUT_SECS: u64 = 120;
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 const MAX_META_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RATE_LIMIT_RETRIES: usize = 4;
+const MAX_PAGES_PER_DIR: usize = 10_000;
 
 /// Generates a deterministic, collision-resistant `CloudNode.id` for an OpenList entry
 /// from `(drive_id, normalized_remote_path)` so IDs stay stable across pulls and never
@@ -51,6 +52,124 @@ fn join_openlist_url(host: &str, api_path: &str) -> String {
         format!("{}{}", base, api_path)
     } else {
         format!("{}/{}", base, api_path)
+    }
+}
+
+fn build_openlist_url(host: &str, api_path: &str) -> Result<String> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        bail!("OpenList 服务地址不能为空");
+    }
+    if trimmed.chars().any(char::is_control) || api_path.chars().any(char::is_control) {
+        bail!("OpenList 服务地址包含非法控制字符");
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| anyhow!("OpenList 服务地址格式无效"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        bail!("OpenList 服务地址仅支持 http 或 https 协议");
+    }
+    if parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
+        bail!("OpenList 服务地址缺少有效主机名");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("OpenList 服务地址不允许内嵌认证凭据");
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        bail!("OpenList 服务地址不允许包含查询参数或锚点");
+    }
+    Ok(join_openlist_url(trimmed, api_path))
+}
+
+fn validate_openlist_token(token: &str) -> Result<()> {
+    if token.is_empty() {
+        return Ok(());
+    }
+    if token.chars().any(char::is_control) || reqwest::header::HeaderValue::from_str(token).is_err()
+    {
+        bail!("OpenList 访问令牌包含非法字符");
+    }
+    Ok(())
+}
+
+fn validate_openlist_path_input(path: &str, label: &str) -> Result<()> {
+    if path.chars().any(char::is_control) {
+        bail!("OpenList {} 包含非法控制字符", label);
+    }
+    Ok(())
+}
+
+fn resolve_download_url(host: &str, raw_url: &str, full_remote: &str) -> Result<String> {
+    let trimmed = raw_url.trim();
+    if !trimmed.is_empty() {
+        if trimmed.chars().any(char::is_control) {
+            bail!("OpenList 文件直链包含非法控制字符");
+        }
+        if trimmed.starts_with("//") {
+            bail!("OpenList 文件直链不允许使用协议相对地址");
+        }
+        if trimmed.starts_with('/') {
+            return build_openlist_url(host, trimmed);
+        }
+        let parsed = url::Url::parse(trimmed).map_err(|_| anyhow!("OpenList 文件直链格式无效"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            bail!("OpenList 文件直链仅支持 http 或 https 协议");
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            bail!("OpenList 文件直链不允许内嵌认证凭据");
+        }
+        return Ok(trimmed.to_string());
+    }
+    let encoded = crate::strm::encode_url_path_preserving_slashes(full_remote);
+    build_openlist_url(host, &format!("/d{}", encoded))
+}
+
+fn redact_secrets_thorough(cfg: &OpenListSourceConfig, raw: &str) -> String {
+    let mut secrets: Vec<&str> = Vec::with_capacity(4);
+    let tok = cfg.token.trim();
+    if !tok.is_empty() {
+        secrets.push(tok);
+        if tok
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("bearer "))
+        {
+            let bare = tok[7..].trim();
+            if !bare.is_empty() {
+                secrets.push(bare);
+            }
+        }
+    }
+    let pwd = cfg.password.trim();
+    if !pwd.is_empty() {
+        secrets.push(cfg.password.as_str());
+        if pwd != cfg.password.as_str() {
+            secrets.push(pwd);
+        }
+    }
+    secrets.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
+
+    let mut out = raw.to_string();
+    for secret in secrets {
+        out = out.replace(secret, "***");
+    }
+    out
+}
+
+fn redact_and_truncate(cfg: &OpenListSourceConfig, raw: &str, max_chars: usize) -> String {
+    // Redact before truncating so secrets straddling the truncation boundary cannot leak a prefix.
+    let redacted = redact_secrets_thorough(cfg, raw);
+    truncate_body_for_log(&redacted, max_chars)
+}
+
+fn classify_http_status_error(context: &str, status: reqwest::StatusCode) -> anyhow::Error {
+    let code = status.as_u16();
+    match code {
+        401 | 403 => anyhow!(
+            "OpenList 认证失败 (HTTP {})，请检查访问令牌 Token 或目录密码",
+            code
+        ),
+        404 => anyhow!("{}：目标路径或接口不存在 (HTTP 404)", context),
+        429 => anyhow!("{}：触发上游限流 (HTTP 429)", context),
+        500..=599 => anyhow!("{}：上游服务异常 (HTTP {})", context, code),
+        _ => anyhow!("{} (HTTP {})", context, code),
     }
 }
 
@@ -240,11 +359,19 @@ impl OpenListProvider {
         if cfg.host.is_empty() {
             bail!("请填写 OpenList / Alist 服务地址");
         }
+        validate_openlist_token(&cfg.token)?;
+        validate_openlist_path_input(&raw_cfg.root_path, "根路径")?;
 
-        let settings_url = join_openlist_url(&cfg.host, "/api/public/settings");
+        let settings_url = build_openlist_url(&cfg.host, "/api/public/settings")
+            .map_err(|e| anyhow!("OpenList 服务地址校验失败: {}", e))?;
         self.dispatcher
             .validate_openlist_url(&settings_url)
-            .map_err(|e| anyhow!("OpenList 服务地址校验失败: {}", e))?;
+            .map_err(|e| {
+                anyhow!(
+                    "OpenList 服务地址校验失败: {}",
+                    redact_secrets_thorough(&cfg, &e.to_string())
+                )
+            })?;
 
         let settings_resp = self
             .dispatcher
@@ -258,47 +385,55 @@ impl OpenListProvider {
         let settings_status = settings_resp.status();
         let settings_bytes = read_bounded_bytes(settings_resp, MAX_JSON_BYTES).await?;
         if !settings_status.is_success() {
-            let snippet = cfg.redact_secrets_in(&truncate_body_for_log(
-                &String::from_utf8_lossy(&settings_bytes),
-                200,
-            ));
+            let snippet = redact_and_truncate(&cfg, &String::from_utf8_lossy(&settings_bytes), 200);
             tracing::warn!(
                 status = settings_status.as_u16(),
                 body_snippet = %snippet,
                 "OpenList /api/public/settings returned non-success status"
             );
-            bail!("OpenList 服务探测失败 (HTTP {})", settings_status.as_u16());
+            return Err(classify_http_status_error(
+                "OpenList 服务探测失败",
+                settings_status,
+            ));
         }
 
-        let settings_val: serde_json::Value = serde_json::from_slice(&settings_bytes)
-            .map_err(|e| anyhow!("OpenList settings 响应解析失败: {}", e))?;
-        let settings_code = settings_val
-            .get("code")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(200);
-        if settings_code != 200 {
-            let safe_msg = cfg.redact_secrets_in(
-                settings_val
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown error"),
+        let settings_env: OpenListEnvelope<serde_json::Value> =
+            serde_json::from_slice(&settings_bytes)
+                .map_err(|e| anyhow!("OpenList settings 响应解析失败: {}", e))?;
+        if settings_env.code != 200 {
+            let safe_msg = redact_and_truncate(
+                &cfg,
+                if settings_env.message.trim().is_empty() {
+                    "unknown error"
+                } else {
+                    &settings_env.message
+                },
+                128,
             );
             bail!(
                 "OpenList /api/public/settings 返回错误 (code {}): {}",
-                settings_code,
-                truncate_body_for_log(&safe_msg, 128)
+                settings_env.code,
+                safe_msg
             );
         }
-        let version = settings_val
-            .pointer("/data/version")
+        let version = settings_env
+            .data
+            .as_ref()
+            .and_then(|d| d.get("version"))
             .and_then(|v| v.as_str())
             .unwrap_or("unknown")
             .to_string();
 
-        let list_url = join_openlist_url(&cfg.host, "/api/fs/list");
+        let list_url = build_openlist_url(&cfg.host, "/api/fs/list")
+            .map_err(|e| anyhow!("OpenList 接口地址校验失败: {}", e))?;
         self.dispatcher
             .validate_openlist_url(&list_url)
-            .map_err(|e| anyhow!("OpenList 接口地址校验失败: {}", e))?;
+            .map_err(|e| {
+                anyhow!(
+                    "OpenList 接口地址校验失败: {}",
+                    redact_secrets_thorough(&cfg, &e.to_string())
+                )
+            })?;
 
         let root_path = cfg.normalized_root_path();
         let payload = json!({
@@ -323,19 +458,16 @@ impl OpenListProvider {
             .map_err(|e| anyhow!("OpenList 目录列表测试失败: {}", e.without_url()))?;
         let list_status = list_resp.status();
         let list_bytes = read_bounded_bytes(list_resp, MAX_JSON_BYTES).await?;
-        if list_status.as_u16() == 401 || list_status.as_u16() == 403 {
-            bail!(
-                "OpenList 认证失败 (HTTP {})，请检查访问令牌 Token 或目录密码",
-                list_status.as_u16()
-            );
-        }
         if !list_status.is_success() {
-            bail!("OpenList 目录列表测试失败 (HTTP {})", list_status.as_u16());
+            return Err(classify_http_status_error(
+                "OpenList 目录列表测试失败",
+                list_status,
+            ));
         }
         let env: OpenListEnvelope<OpenListListData> = serde_json::from_slice(&list_bytes)
             .map_err(|e| anyhow!("OpenList /api/fs/list 响应解析失败: {}", e))?;
         if env.code != 200 {
-            let safe_msg = cfg.redact_secrets_in(&truncate_body_for_log(&env.message, 128));
+            let safe_msg = redact_and_truncate(&cfg, &env.message, 128);
             if is_openlist_auth_error(env.code, &env.message) {
                 bail!("OpenList 认证失败 (code {}): {}", env.code, safe_msg);
             }
@@ -437,17 +569,16 @@ impl OpenListProvider {
                 );
             }
             if !status.is_success() {
-                bail!(
-                    "OpenList /api/fs/list 在路径 '{}' 返回 HTTP {}",
-                    remote_path,
-                    status.as_u16()
-                );
+                return Err(classify_http_status_error(
+                    &format!("OpenList /api/fs/list 在路径 '{}' 请求失败", remote_path),
+                    status,
+                ));
             }
 
             let env: OpenListEnvelope<OpenListListData> = serde_json::from_slice(&body_bytes)
                 .map_err(|e| anyhow!("OpenList /api/fs/list 响应解析失败: {}", e))?;
             if env.code != 200 {
-                let safe_msg = cfg.redact_secrets_in(&truncate_body_for_log(&env.message, 128));
+                let safe_msg = redact_and_truncate(cfg, &env.message, 128);
                 if is_openlist_rate_limit(env.code, &env.message) {
                     if attempt >= MAX_RATE_LIMIT_RETRIES {
                         bail!(
@@ -509,11 +640,19 @@ impl CloudSourceProvider for OpenListProvider {
             if cfg.host.is_empty() {
                 bail!("OpenList 网盘 '{}' 未配置服务地址", req.drive.drive_name);
             }
+            validate_openlist_token(&cfg.token)?;
+            validate_openlist_path_input(&cfg.root_path, "根路径")?;
 
-            let list_url = join_openlist_url(&cfg.host, "/api/fs/list");
+            let list_url = build_openlist_url(&cfg.host, "/api/fs/list")
+                .map_err(|e| anyhow!("OpenList 服务地址校验失败: {}", e))?;
             self.dispatcher
                 .validate_openlist_url(&list_url)
-                .map_err(|e| anyhow!("OpenList 服务地址校验失败: {}", e))?;
+                .map_err(|e| {
+                    anyhow!(
+                        "OpenList 服务地址校验失败: {}",
+                        redact_secrets_thorough(&cfg, &e.to_string())
+                    )
+                })?;
 
             let limiter = self.limiters.for_drive(
                 &req.drive.drive_id,
@@ -550,11 +689,13 @@ impl CloudSourceProvider for OpenListProvider {
                     else {
                         return Ok(None);
                     };
-                    pages_fetched += 1;
+                    pages_fetched = pages_fetched.saturating_add(1);
 
                     let entries = list_data.content.unwrap_or_default();
                     let batch_len = entries.len();
-                    fetched_in_dir += batch_len;
+                    fetched_in_dir = fetched_in_dir.saturating_add(batch_len);
+                    let mut valid_entries_in_page = 0usize;
+                    let mut new_nodes_in_page = 0usize;
 
                     for entry in entries {
                         let name = entry.name.trim();
@@ -572,11 +713,13 @@ impl CloudSourceProvider for OpenListProvider {
                             );
                             continue;
                         }
+                        valid_entries_in_page = valid_entries_in_page.saturating_add(1);
                         let child_remote_path = join_remote_child_path(&dir_path, name);
                         let node_id = openlist_node_id(&req.drive.drive_id, &child_remote_path);
                         if !seen_ids.insert(node_id.clone()) {
                             continue;
                         }
+                        new_nodes_in_page = new_nodes_in_page.saturating_add(1);
                         let modified_time = parse_rfc3339_epoch(entry.modified.as_deref());
                         let mime_type = if entry.is_dir {
                             FOLDER_MIME.to_string()
@@ -605,16 +748,20 @@ impl CloudSourceProvider for OpenListProvider {
                             trashed: false,
                         });
 
-                        if entry.is_dir && depth + 1 < cfg.max_depth {
+                        if entry.is_dir && depth.saturating_add(1) < cfg.max_depth {
                             if allow_prune && cached_tree.can_prune_dir(&node_id, modified_time) {
-                                pruned_dirs += 1;
+                                pruned_dirs = pruned_dirs.saturating_add(1);
                                 cached_tree.collect_descendants(
                                     &node_id,
                                     &mut nodes,
                                     &mut seen_ids,
                                 );
                             } else {
-                                queue.push_back((child_remote_path, node_id, depth + 1));
+                                queue.push_back((
+                                    child_remote_path,
+                                    node_id,
+                                    depth.saturating_add(1),
+                                ));
                             }
                         }
                     }
@@ -623,13 +770,35 @@ impl CloudSourceProvider for OpenListProvider {
                         cb(pages_fetched, nodes.len(), 1, false);
                     }
 
-                    let reached_end = batch_len == 0
+                    let repeated_page = valid_entries_in_page > 0 && new_nodes_in_page == 0;
+                    if repeated_page {
+                        tracing::warn!(
+                            drive_id = %req.drive.drive_id,
+                            dir = %dir_path,
+                            page,
+                            "Stopping OpenList pagination after page returned only duplicate entries"
+                        );
+                    }
+                    let natural_end = batch_len == 0
                         || batch_len < cfg.per_page
-                        || (list_data.total > 0 && fetched_in_dir >= list_data.total);
-                    if reached_end {
+                        || (list_data.total > 0 && fetched_in_dir >= list_data.total)
+                        || repeated_page;
+                    if natural_end {
                         break;
                     }
-                    page += 1;
+                    if page >= MAX_PAGES_PER_DIR {
+                        tracing::warn!(
+                            drive_id = %req.drive.drive_id,
+                            dir = %dir_path,
+                            max_pages = MAX_PAGES_PER_DIR,
+                            "Stopping OpenList pagination at MAX_PAGES_PER_DIR safety cap"
+                        );
+                        break;
+                    }
+                    let Some(next_page) = page.checked_add(1) else {
+                        break;
+                    };
+                    page = next_page;
                 }
             }
 
@@ -663,6 +832,9 @@ impl CloudSourceProvider for OpenListProvider {
             if cfg.host.is_empty() {
                 bail!("OpenList 网盘 '{}' 未配置服务地址", drive.drive_name);
             }
+            validate_openlist_token(&cfg.token)?;
+            validate_openlist_path_input(&cfg.root_path, "根路径")?;
+            validate_openlist_path_input(remote_path, "远程文件路径")?;
             let ctrl_ref = control.as_deref();
             if let Some(ctrl) = ctrl_ref {
                 if ctrl.wait_if_paused_or_cancelled().await {
@@ -680,10 +852,16 @@ impl CloudSourceProvider for OpenListProvider {
                 format!("{}{}", root, norm_rel)
             };
 
-            let get_url = join_openlist_url(&cfg.host, "/api/fs/get");
+            let get_url = build_openlist_url(&cfg.host, "/api/fs/get")
+                .map_err(|e| anyhow!("OpenList 下载地址校验失败: {}", e))?;
             self.dispatcher
                 .validate_openlist_url(&get_url)
-                .map_err(|e| anyhow!("OpenList 下载地址校验失败: {}", e))?;
+                .map_err(|e| {
+                    anyhow!(
+                        "OpenList 下载地址校验失败: {}",
+                        redact_secrets_thorough(&cfg, &e.to_string())
+                    )
+                })?;
 
             let limiter = self.limiters.for_drive(
                 &drive.drive_id,
@@ -726,12 +904,18 @@ impl CloudSourceProvider for OpenListProvider {
                 bail!("任务已取消");
             };
             if !status.is_success() {
-                bail!("OpenList /api/fs/get 返回 HTTP {}", status.as_u16());
+                return Err(classify_http_status_error(
+                    "OpenList /api/fs/get 请求失败",
+                    status,
+                ));
             }
             let env: OpenListEnvelope<OpenListGetData> = serde_json::from_slice(&bytes)
                 .map_err(|e| anyhow!("OpenList /api/fs/get 响应解析失败: {}", e))?;
             if env.code != 200 {
-                let safe_msg = cfg.redact_secrets_in(&truncate_body_for_log(&env.message, 128));
+                let safe_msg = redact_and_truncate(&cfg, &env.message, 128);
+                if is_openlist_auth_error(env.code, &env.message) {
+                    bail!("OpenList 认证失败 (code {}): {}", env.code, safe_msg);
+                }
                 bail!(
                     "OpenList 获取文件信息失败 (code {}): {}",
                     env.code,
@@ -743,20 +927,16 @@ impl CloudSourceProvider for OpenListProvider {
                 .data
                 .map(|d| d.raw_url.trim().to_string())
                 .unwrap_or_default();
-            let download_url = if !raw_url.is_empty() {
-                if raw_url.starts_with('/') {
-                    join_openlist_url(&cfg.host, &raw_url)
-                } else {
-                    raw_url
-                }
-            } else {
-                let encoded = crate::strm::encode_url_path_preserving_slashes(&full_remote);
-                join_openlist_url(&cfg.host, &format!("/d{}", encoded))
-            };
+            let download_url = resolve_download_url(&cfg.host, &raw_url, &full_remote)?;
 
             self.dispatcher
                 .validate_openlist_url(&download_url)
-                .map_err(|e| anyhow!("OpenList 文件直链校验失败: {}", e))?;
+                .map_err(|e| {
+                    anyhow!(
+                        "OpenList 文件直链校验失败: {}",
+                        redact_secrets_thorough(&cfg, &e.to_string())
+                    )
+                })?;
 
             let mut dl_req = self
                 .dispatcher
@@ -781,7 +961,10 @@ impl CloudSourceProvider for OpenListProvider {
                     .map_err(|e| anyhow!("OpenList 下载文件失败: {}", e.without_url()))?
             };
             if !dl_resp.status().is_success() {
-                bail!("OpenList 下载文件返回 HTTP {}", dl_resp.status().as_u16());
+                return Err(classify_http_status_error(
+                    "OpenList 下载文件失败",
+                    dl_resp.status(),
+                ));
             }
             if dl_resp
                 .content_length()
@@ -2363,6 +2546,324 @@ mod tests {
             .expect_err("cancelled download must return error");
         assert!(err.to_string().contains("取消"));
         assert!(!dst.exists(), "partial file must be removed on cancel");
+
+        srv.abort();
+    }
+
+    #[test]
+    fn test_build_openlist_url_token_and_download_url_security_boundaries() {
+        assert_eq!(
+            build_openlist_url("https://example.com/alist/", "/api/fs/list").unwrap(),
+            "https://example.com/alist/api/fs/list"
+        );
+        assert!(build_openlist_url("", "/api/fs/list").is_err());
+        assert!(build_openlist_url("ftp://example.com", "/api/fs/list").is_err());
+        assert!(build_openlist_url("http://user:secret@example.com", "/api/fs/list").is_err());
+        assert!(build_openlist_url("http://example.com?foo=bar", "/api/fs/list").is_err());
+        assert!(build_openlist_url("http://example.com#frag", "/api/fs/list").is_err());
+        assert!(build_openlist_url("http://example.com\r\nX: y", "/api/fs/list").is_err());
+
+        assert!(validate_openlist_token("").is_ok());
+        assert!(validate_openlist_token("Bearer valid-token.123").is_ok());
+        let bad_tok_err = validate_openlist_token("tok\r\nInjected: secret-val").unwrap_err();
+        assert!(!bad_tok_err.to_string().contains("secret-val"));
+
+        assert_eq!(
+            resolve_download_url(
+                "https://ol.example.com",
+                "https://cdn.example.com/file.nfo?sig=abc&exp=123",
+                "/file.nfo"
+            )
+            .unwrap(),
+            "https://cdn.example.com/file.nfo?sig=abc&exp=123"
+        );
+        assert_eq!(
+            resolve_download_url("https://ol.example.com/sub", "/d/a.nfo", "/a.nfo").unwrap(),
+            "https://ol.example.com/sub/d/a.nfo"
+        );
+        assert!(
+            resolve_download_url("https://ol.example.com", "//evil.example/a.nfo", "/a.nfo")
+                .is_err()
+        );
+        assert!(
+            resolve_download_url("https://ol.example.com", "file:///etc/passwd", "/a.nfo").is_err()
+        );
+        assert!(resolve_download_url(
+            "https://ol.example.com",
+            "https://user:pass@cdn.example.com/a.nfo",
+            "/a.nfo"
+        )
+        .is_err());
+        assert!(resolve_download_url(
+            "https://ol.example.com",
+            "https://cdn.example.com/a\rnfo",
+            "/a.nfo"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_redact_and_truncate_prevents_boundary_prefix_leak_and_strips_bearer() {
+        let cfg = OpenListSourceConfig {
+            host: "http://127.0.0.1:5244".to_string(),
+            token: "Bearer super-secret-jwt-token".to_string(),
+            password: "  spaced-dir-pass  ".to_string(),
+            ..Default::default()
+        };
+
+        // Secret straddling the 40-char truncation boundary must be redacted before truncation.
+        let padded = format!("{}super-secret-jwt-token tail", "a".repeat(32));
+        let safe = redact_and_truncate(&cfg, &padded, 40);
+        assert!(!safe.contains("super-se"));
+        assert!(safe.contains("***"));
+
+        let bearer_echo =
+            "auth failed for Bearer super-secret-jwt-token and [  spaced-dir-pass  ] / spaced-dir-pass";
+        let safe_echo = redact_and_truncate(&cfg, bearer_echo, 128);
+        assert!(!safe_echo.contains("super-secret-jwt-token"));
+        assert!(!safe_echo.contains("spaced-dir-pass"));
+        assert!(safe_echo.contains("[***]"));
+
+        // Whitespace-only passwords must not mask ordinary spaces in log output.
+        let ws_cfg = OpenListSourceConfig {
+            host: "http://127.0.0.1:5244".to_string(),
+            password: "   ".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            redact_and_truncate(&ws_cfg, "plain   spaced message", 64),
+            "plain   spaced message"
+        );
+
+        // When password is a substring of token, longest-first ordering must fully redact the token.
+        let overlap_cfg = OpenListSourceConfig {
+            host: "http://127.0.0.1:5244".to_string(),
+            token: "Bearer alist-1234-secret-token".to_string(),
+            password: "1234".to_string(),
+            ..Default::default()
+        };
+        let overlap_msg =
+            "header=Bearer alist-1234-secret-token bare=alist-1234-secret-token pwd=1234";
+        let safe_overlap = redact_and_truncate(&overlap_cfg, overlap_msg, 128);
+        assert_eq!(safe_overlap, "header=*** bare=*** pwd=***");
+        assert!(!safe_overlap.contains("alist-"));
+        assert!(!safe_overlap.contains("secret-token"));
+        assert!(!safe_overlap.contains("1234"));
+    }
+
+    #[tokio::test]
+    async fn test_openlist_pull_tree_terminates_on_repeated_pages_without_total() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_srv = Arc::clone(&calls);
+
+        let app = Router::new().route(
+            "/api/fs/list",
+            post(move || {
+                calls_srv.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    // Always return the same 2 entries with total=0 to simulate a broken server ignoring `page`.
+                    Json(json!({
+                        "code": 200,
+                        "message": "success",
+                        "data": {
+                            "total": 0,
+                            "content": [
+                                {"name": "a.mkv", "size": 100, "is_dir": false},
+                                {"name": "b.mkv", "size": 200, "is_dir": false}
+                            ]
+                        }
+                    }))
+                }
+            }),
+        );
+
+        let (host, srv) = spawn_mock_server(app).await;
+        let drive = sample_openlist_drive(&host, "/");
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+
+        let res = provider
+            .pull_tree(TreePullRequest {
+                drive: &drive,
+                control: None,
+                on_progress: None,
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: None,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(res.nodes.len(), 2);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "pagination must stop immediately on the first repeated page"
+        );
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_openlist_malformed_empty_and_http_error_classification() {
+        let settings_mode = Arc::new(AtomicUsize::new(0));
+        let settings_mode_srv = Arc::clone(&settings_mode);
+        let list_mode = Arc::new(AtomicUsize::new(0));
+        let list_mode_srv = Arc::clone(&list_mode);
+        let list_calls = Arc::new(AtomicUsize::new(0));
+        let list_calls_srv = Arc::clone(&list_calls);
+        let get_mode = Arc::new(AtomicUsize::new(0));
+        let get_mode_srv = Arc::clone(&get_mode);
+
+        let app = Router::new()
+            .route(
+                "/api/public/settings",
+                get(move || {
+                    let m = settings_mode_srv.load(Ordering::SeqCst);
+                    async move {
+                        match m {
+                            0 => (axum::http::StatusCode::OK, "".to_string()),
+                            1 => (axum::http::StatusCode::OK, "{not-json".to_string()),
+                            2 => (axum::http::StatusCode::OK, "{}".to_string()),
+                            _ => (
+                                axum::http::StatusCode::OK,
+                                json!({"code": 200, "data": {"version": "v3.41.0"}}).to_string(),
+                            ),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/fs/list",
+                post(move || {
+                    list_calls_srv.fetch_add(1, Ordering::SeqCst);
+                    let m = list_mode_srv.load(Ordering::SeqCst);
+                    async move {
+                        match m {
+                            0 => (
+                                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                "slow down".to_string(),
+                            ),
+                            1 => (axum::http::StatusCode::NOT_FOUND, "missing".to_string()),
+                            2 => (
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                "down".to_string(),
+                            ),
+                            3 => (axum::http::StatusCode::FORBIDDEN, "forbidden".to_string()),
+                            _ => (axum::http::StatusCode::OK, "not-valid-json".to_string()),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/fs/get",
+                post(move || {
+                    let m = get_mode_srv.load(Ordering::SeqCst);
+                    async move {
+                        match m {
+                            0 => (axum::http::StatusCode::FORBIDDEN, "denied".to_string()),
+                            1 => (axum::http::StatusCode::OK, "".to_string()),
+                            _ => (
+                                axum::http::StatusCode::OK,
+                                json!({"code": 200, "data": {"raw_url": "//evil.example/a.nfo"}})
+                                    .to_string(),
+                            ),
+                        }
+                    }
+                }),
+            );
+
+        let (host, srv) = spawn_mock_server(app).await;
+        let provider = OpenListProvider::new(
+            test_dispatcher_allowing_loopback(),
+            Arc::new(RateLimiterRegistry::new()),
+        );
+        let cfg = OpenListSourceConfig {
+            host: host.clone(),
+            ..Default::default()
+        };
+
+        // Empty body, malformed JSON, and missing `code` on /api/public/settings all fail safely.
+        settings_mode.store(0, Ordering::SeqCst);
+        assert!(provider.test_connection_config(&cfg).await.is_err());
+
+        settings_mode.store(1, Ordering::SeqCst);
+        assert!(provider.test_connection_config(&cfg).await.is_err());
+
+        settings_mode.store(2, Ordering::SeqCst);
+        let missing_code_err = provider.test_connection_config(&cfg).await.unwrap_err();
+        assert!(missing_code_err.to_string().contains("code 0"));
+
+        // Interactive test_connection_config must fail fast on 429 without retrying, and classify 404/503/403.
+        settings_mode.store(3, Ordering::SeqCst);
+        list_calls.store(0, Ordering::SeqCst);
+        list_mode.store(0, Ordering::SeqCst);
+        let err_429 = provider.test_connection_config(&cfg).await.unwrap_err();
+        assert!(err_429.to_string().contains("HTTP 429"));
+        assert_eq!(list_calls.load(Ordering::SeqCst), 1);
+
+        list_mode.store(1, Ordering::SeqCst);
+        let err_404 = provider.test_connection_config(&cfg).await.unwrap_err();
+        assert!(err_404.to_string().contains("HTTP 404"));
+
+        list_mode.store(2, Ordering::SeqCst);
+        let err_503 = provider.test_connection_config(&cfg).await.unwrap_err();
+        assert!(err_503.to_string().contains("HTTP 503"));
+
+        list_mode.store(3, Ordering::SeqCst);
+        let err_403 = provider.test_connection_config(&cfg).await.unwrap_err();
+        assert!(err_403.to_string().contains("HTTP 403"));
+
+        list_mode.store(4, Ordering::SeqCst);
+        let err_bad_json = provider.test_connection_config(&cfg).await.unwrap_err();
+        assert!(err_bad_json.to_string().contains("响应解析失败"));
+
+        // pull_tree fails cleanly on HTTP 404 and malformed JSON.
+        let drive = sample_openlist_drive(&host, "/");
+        list_mode.store(1, Ordering::SeqCst);
+        let pull_404 = provider
+            .pull_tree(TreePullRequest {
+                drive: &drive,
+                control: None,
+                on_progress: None,
+                on_log: None,
+                gdrive_params: None,
+                openlist_cached_tree: None,
+            })
+            .await
+            .err()
+            .expect("pull_tree HTTP 404 must fail");
+        assert!(pull_404.to_string().contains("HTTP 404"));
+
+        // download_file_to_path rejects control chars, HTTP 403, empty JSON, and protocol-relative raw_url.
+        let tmp = tempfile::tempdir().unwrap();
+        let ctrl_err = provider
+            .download_file_to_path(&drive, "bad\npath.nfo", &tmp.path().join("x.nfo"), None)
+            .await
+            .unwrap_err();
+        assert!(ctrl_err.to_string().contains("控制字符"));
+
+        get_mode.store(0, Ordering::SeqCst);
+        let get_403 = provider
+            .download_file_to_path(&drive, "a.nfo", &tmp.path().join("a.nfo"), None)
+            .await
+            .unwrap_err();
+        assert!(get_403.to_string().contains("HTTP 403"));
+
+        get_mode.store(1, Ordering::SeqCst);
+        assert!(provider
+            .download_file_to_path(&drive, "a.nfo", &tmp.path().join("a.nfo"), None)
+            .await
+            .is_err());
+
+        get_mode.store(2, Ordering::SeqCst);
+        let proto_rel_err = provider
+            .download_file_to_path(&drive, "a.nfo", &tmp.path().join("a.nfo"), None)
+            .await
+            .unwrap_err();
+        assert!(proto_rel_err.to_string().contains("协议相对地址"));
 
         srv.abort();
     }
