@@ -60,6 +60,54 @@ fn test_login_rate_limiter_per_ip_backoff_and_reset() {
 }
 
 #[test]
+fn test_login_rate_limiter_caps_exponential_backoff_and_isolates_ipv6() {
+    let mut limiter = LoginRateLimiter::with_limits(LoginRateLimits {
+        per_ip_window: Duration::from_secs(600),
+        per_ip_max_failures: 2,
+        base_lockout_secs: 10,
+        max_lockout_secs: 35,
+        global_window: Duration::from_secs(600),
+        global_max_failures: 100,
+        global_lockout_secs: 60,
+        max_entries: 16,
+        prune_interval: Duration::from_secs(60),
+    });
+    let base = Instant::now();
+    let v6_a: IpAddr = "2001:db8::1".parse().unwrap();
+    let v6_b: IpAddr = "2001:db8::2".parse().unwrap();
+
+    // Repeated failures double lockout (10s -> 20s -> capped at 35s) without exceeding max_lockout_secs.
+    limiter.record_failure(v6_a, base);
+    limiter.record_failure(v6_a, base + Duration::from_secs(1));
+    assert_eq!(
+        limiter.check_throttled(v6_a, base + Duration::from_secs(1)),
+        Some(10)
+    );
+    assert_eq!(
+        limiter.check_throttled(v6_b, base + Duration::from_secs(1)),
+        None
+    );
+
+    let t2 = base + Duration::from_secs(12);
+    limiter.record_failure(v6_a, t2);
+    assert_eq!(limiter.check_throttled(v6_a, t2), Some(20));
+
+    let t3 = t2 + Duration::from_secs(21);
+    limiter.record_failure(v6_a, t3);
+    assert_eq!(limiter.check_throttled(v6_a, t3), Some(35));
+
+    let t4 = t3 + Duration::from_secs(36);
+    limiter.record_failure(v6_a, t4);
+    assert_eq!(limiter.check_throttled(v6_a, t4), Some(35));
+
+    // Success clears active IPv6 lockout while keeping another IPv6 peer's state untouched.
+    limiter.record_failure(v6_b, t4);
+    limiter.record_success(v6_a);
+    assert_eq!(limiter.check_throttled(v6_a, t4), None);
+    assert!(limiter.per_ip.contains_key(&v6_b));
+}
+
+#[test]
 fn test_login_rate_limiter_global_limit_and_memory_bounds() {
     let mut limiter = LoginRateLimiter::with_limits(LoginRateLimits {
         per_ip_window: Duration::from_secs(30),

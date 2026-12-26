@@ -259,6 +259,76 @@ fn test_select_and_begin_from_pool_fuses_selection_and_inflight_tracking() {
     );
 }
 
+#[tokio::test]
+async fn test_concurrent_pool_cancellation_releases_all_inflight_guards() {
+    let hub = GoogleDriveHub::new("", 0.2).unwrap();
+    let mut accounts = Vec::with_capacity(4);
+    for idx in 0..4 {
+        let mut acc = make_acc(&format!("cancel-pool-{}", idx), false);
+        acc.qps_limit = Some(0.2);
+        // Consume initial burst slot so subsequent callers park on rate-slot wait.
+        assert!(hub
+            .inner
+            .acquire_rate_slot_for_controlled(&acc, None)
+            .await
+            .is_ok());
+        accounts.push(acc);
+    }
+
+    let ctrl = Arc::new(crate::job_control::JobControl::new());
+    let entered = Arc::new(tokio::sync::Barrier::new(17));
+    let mut handles = Vec::with_capacity(16);
+    for worker in 0..16 {
+        let hub = hub.clone();
+        let acc = accounts[worker % accounts.len()].clone();
+        let ctrl = ctrl.clone();
+        let entered = entered.clone();
+        handles.push(tokio::spawn(async move {
+            let _guard = hub.pool().begin_account_call(&acc.id);
+            entered.wait().await;
+            let res = hub
+                .inner
+                .acquire_rate_slot_for_controlled(
+                    &acc,
+                    Some(RequestAbortCtx::from_control(Some(&ctrl))),
+                )
+                .await;
+            assert_eq!(res, Err(AbortReason::UserCancelled));
+        }));
+    }
+
+    // All 16 workers hold inflight guards before cancellation fires.
+    tokio::time::timeout(Duration::from_secs(2), entered.wait())
+        .await
+        .expect("all workers should enter inflight section");
+    let peak_inflight: usize = hub
+        .pool()
+        .get_account_health_snapshots(&accounts)
+        .iter()
+        .map(|s| s.inflight)
+        .sum();
+    assert_eq!(peak_inflight, 16);
+
+    ctrl.cancel();
+    for h in handles {
+        tokio::time::timeout(Duration::from_secs(2), h)
+            .await
+            .expect("cancelled worker must exit promptly")
+            .expect("cancelled worker must not panic");
+    }
+
+    let final_inflight: usize = hub
+        .pool()
+        .get_account_health_snapshots(&accounts)
+        .iter()
+        .map(|s| s.inflight)
+        .sum();
+    assert_eq!(
+        final_inflight, 0,
+        "all inflight guards must be released after concurrent cancellation"
+    );
+}
+
 /// Reproducible warm-path contention benchmark (256 concurrent workers + concurrent reconfigure).
 /// Run with:
 /// `cargo test --locked --lib gdrive::tests::concurrency::bench_hub_warm_path_contention -- --ignored --nocapture`

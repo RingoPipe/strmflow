@@ -427,6 +427,7 @@ async fn test_csrf_put_delete_same_site_null_origin_and_x_forwarded_host() {
 
     // Matching X-Forwarded-Host -> 200 OK
     let matching_xfh_resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -441,4 +442,75 @@ async fn test_csrf_put_delete_same_site_null_origin_and_x_forwarded_host() {
         .await
         .unwrap();
     assert_eq!(matching_xfh_resp.status(), StatusCode::OK);
+
+    // Safe GET request with cross-origin cookie is not blocked by CSRF guard
+    let cross_origin_get = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/config")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "https://evil.example")
+                .header("sec-fetch-site", "cross-site")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_origin_get.status(), StatusCode::OK);
+
+    // Malformed Origin header fails closed with 403 Forbidden
+    let malformed_origin_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/logs/clear-mem")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "not-a-valid-origin")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(malformed_origin_resp.status(), StatusCode::FORBIDDEN);
+
+    // Duplicate Origin headers fail closed with 403 Forbidden
+    let dup_origin_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/logs/clear-mem")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "http://127.0.0.1:8686")
+                .header(header::ORIGIN, "https://evil.example")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_origin_resp.status(), StatusCode::FORBIDDEN);
+
+    // Comma-separated X-Forwarded-Proto uses first entry and case-insensitive host matching
+    let xfp_match_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/logs/clear-mem")
+                .header(header::HOST, "APP.EXAMPLE")
+                .header("x-forwarded-proto", "https, http")
+                .header(header::ORIGIN, "https://app.example")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(xfp_match_resp.status(), StatusCode::OK);
 }

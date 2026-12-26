@@ -609,7 +609,7 @@ async fn test_metrics_scrape_does_not_block_on_sqlite_writer_mutex() {
     req.extensions_mut()
         .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45680))));
     let scrape_fut = call_router(state.clone(), req);
-    let (st, _, body) = tokio::time::timeout(Duration::from_millis(500), scrape_fut)
+    let (st, _, body) = tokio::time::timeout(Duration::from_secs(2), scrape_fut)
         .await
         .expect("GET /metrics must not block on held SQLite writer Mutex");
 

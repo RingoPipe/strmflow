@@ -47,9 +47,9 @@ async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
     let df_trigger = done_flag.clone();
     let dn_trigger = done_notify.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
         df_trigger.store(true, Ordering::SeqCst);
-        dn_trigger.notify_waiters();
+        dn_trigger.notify_one();
     });
     let started2 = Instant::now();
     let res2 = hub
@@ -380,9 +380,9 @@ async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
     let df_trigger = done_flag.clone();
     let dn_trigger = done_notify.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
         df_trigger.store(true, Ordering::SeqCst);
-        dn_trigger.notify_waiters();
+        dn_trigger.notify_one();
     });
     let started2 = Instant::now();
     let outcome2 = hub
@@ -1475,10 +1475,16 @@ async fn test_strict_json_ok_rejects_oversized_body_and_respects_abort_ctx() {
     let addr = listener.local_addr().unwrap();
     let oversize_hits = Arc::new(AtomicUsize::new(0));
     let oversize_hits_srv = oversize_hits.clone();
+    let stall_entered = Arc::new(tokio::sync::Notify::new());
+    let stall_entered_srv = stall_entered.clone();
+    let stall_release = Arc::new(tokio::sync::Notify::new());
+    let stall_release_srv = stall_release.clone();
 
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let oversize_hits = oversize_hits_srv.clone();
+            let stall_entered = stall_entered_srv.clone();
+            let stall_release = stall_release_srv.clone();
             tokio::spawn(async move {
                 let mut req_buf = [0u8; 4096];
                 let n = stream.read(&mut req_buf).await.unwrap_or(0);
@@ -1496,7 +1502,9 @@ async fn test_strict_json_ok_rejects_oversized_body_and_respects_abort_ctx() {
                 } else {
                     let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"partial\":";
                     let _ = stream.write_all(resp.as_bytes()).await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let _ = stream.flush().await;
+                    stall_entered.notify_one();
+                    stall_release.notified().await;
                 }
             });
         }
@@ -1531,8 +1539,9 @@ async fn test_strict_json_ok_rejects_oversized_body_and_respects_abort_ctx() {
 
     let ctrl = Arc::new(crate::job_control::JobControl::new());
     let ctrl_trigger = ctrl.clone();
+    let stall_entered_wait = stall_entered.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        stall_entered_wait.notified().await;
         ctrl_trigger.cancel();
     });
     let started = Instant::now();
@@ -1546,6 +1555,7 @@ async fn test_strict_json_ok_rejects_oversized_body_and_respects_abort_ctx() {
         )
         .await
         .unwrap();
+    stall_release.notify_one();
     assert!(matches!(
         outcome,
         ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
@@ -1553,6 +1563,73 @@ async fn test_strict_json_ok_rejects_oversized_body_and_respects_abort_ctx() {
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "stalled body read should abort promptly on JobControl::cancel()"
+    );
+}
+
+#[tokio::test]
+async fn test_precancelled_abort_ctx_short_circuits_all_http_verbs_with_zero_hits() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let base_url = spawn_mock_http_server(move |_| {
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        (200, r#"{"ok":true}"#.to_string(), 0)
+    })
+    .await;
+    let url = format!("{}/drive/v3/files", base_url);
+
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    let mut acc = make_acc("precancel-acc", false);
+    acc.qps_limit = Some(100.0);
+    hub.seed_test_access_token(&acc.id, "cached_tok");
+
+    let ctrl = crate::job_control::JobControl::new();
+    ctrl.cancel();
+    let user_ctx = RequestAbortCtx::from_control(Some(&ctrl));
+    let body = json!({ "name": "test" });
+
+    assert!(matches!(
+        hub.inner
+            .get_json_with_retry_controlled(&acc, &url, &[], Some(user_ctx))
+            .await
+            .unwrap(),
+        ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
+    ));
+    assert!(matches!(
+        hub.inner
+            .post_json_with_retry_controlled(&acc, &url, &[], &body, Some(user_ctx))
+            .await
+            .unwrap(),
+        ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
+    ));
+    assert!(matches!(
+        hub.inner
+            .patch_json_with_retry_controlled(&acc, &url, &[], &body, Some(user_ctx))
+            .await
+            .unwrap(),
+        ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
+    ));
+    assert!(matches!(
+        hub.inner
+            .delete_generic_with_retry_controlled(&acc, &url, &[], Some(user_ctx))
+            .await
+            .unwrap(),
+        ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
+    ));
+
+    let done_flag = AtomicBool::new(true);
+    let peer_ctx = RequestAbortCtx::new(None, Some(&done_flag), None);
+    assert!(matches!(
+        hub.inner
+            .get_json_with_retry_controlled(&acc, &url, &[], Some(peer_ctx))
+            .await
+            .unwrap(),
+        ControlledJsonOutcome::Aborted(AbortReason::PeerAborted)
+    ));
+
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "pre-cancelled abort_ctx must short-circuit before sending any HTTP request"
     );
 }
 

@@ -14,11 +14,14 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
     let payload_srv = Arc::new(payload.clone());
     let slow_started = Arc::new(tokio::sync::Notify::new());
     let slow_started_srv = slow_started.clone();
+    let slow_release = Arc::new(tokio::sync::Notify::new());
+    let slow_release_srv = slow_release.clone();
 
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let p = payload_srv.clone();
             let notify = slow_started_srv.clone();
+            let release = slow_release_srv.clone();
             tokio::spawn(async move {
                 let mut req_buf = [0u8; 4096];
                 let n = stream.read(&mut req_buf).await.unwrap_or(0);
@@ -53,7 +56,7 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
                     let _ = stream.write_all(&vec![0x42u8; 4096]).await;
                     let _ = stream.flush().await;
                     notify.notify_one();
-                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    release.notified().await;
                 }
             });
         }
@@ -186,6 +189,7 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
     .await
     .unwrap_or(false);
     assert!(cleaned, "cancelled download must clean up .part file");
+    slow_release.notify_one();
 }
 
 #[tokio::test]

@@ -578,3 +578,24 @@ fn test_merge_preserved_config_secrets_regenerates_empty_gd_webhook_secret() {
     );
     assert_eq!(merged_ws.server.gd_webhook_secret.len(), 32);
 }
+
+#[test]
+fn test_merge_preserved_config_secrets_honors_explicit_moviepilot_clear_flag() {
+    let mut existing = AppConfig::default();
+    existing.moviepilot.host = "http://127.0.0.1:3000".into();
+    existing.moviepilot.api_key = "INERT_MP_EXISTING_KEY".into();
+
+    // Blank api_key with clear_api_key=false preserves existing key.
+    let mut keep_req = redact_config(existing.clone());
+    assert!(keep_req.moviepilot.api_key.is_empty());
+    assert!(!keep_req.moviepilot.clear_api_key);
+    let kept = merge_preserved_config_secrets(keep_req.clone(), &existing);
+    assert_eq!(kept.moviepilot.api_key, "INERT_MP_EXISTING_KEY");
+    assert!(!kept.moviepilot.clear_api_key);
+
+    // Explicit clear_api_key=true clears the persisted key and resets the transient flag.
+    keep_req.moviepilot.clear_api_key = true;
+    let cleared = merge_preserved_config_secrets(keep_req, &existing);
+    assert!(cleared.moviepilot.api_key.is_empty());
+    assert!(!cleared.moviepilot.clear_api_key);
+}
