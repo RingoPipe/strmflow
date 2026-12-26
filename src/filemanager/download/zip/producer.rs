@@ -95,14 +95,8 @@ pub(in crate::filemanager::download) async fn produce_zip_archive(
     let feed_result: Result<()> = async {
         for entry in entries {
             check_cancelled(ctx.cancel)?;
-            let (archive_path, planned_size) = match entry {
-                ArchiveSourceEntry::Local {
-                    archive_path, size, ..
-                }
-                | ArchiveSourceEntry::Cloud {
-                    archive_path, size, ..
-                } => (archive_path, *size),
-            };
+            let archive_path = entry.archive_path();
+            let planned_size = entry.size();
             let use_deflate =
                 format == FmArchiveFormat::Zip && !is_precompressed_media_ext(archive_path);
             let exact_size = if format == FmArchiveFormat::ZipStore {

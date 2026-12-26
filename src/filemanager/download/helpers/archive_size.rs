@@ -1,43 +1,19 @@
 use super::super::{ArchiveSourceEntry, FmArchiveFormat, ZIP64_THRESHOLD_BYTES};
 use std::path::Path;
 
+const PRECOMPRESSED_MEDIA_EXTS: &[&str] = &[
+    "mkv", "mp4", "m4v", "ts", "m2ts", "webm", "mov", "avi", "flv", "wmv", "mp3", "aac", "flac",
+    "m4a", "opus", "ogg", "jpg", "jpeg", "png", "webp", "gif", "avif", "zip", "rar", "7z", "gz",
+    "xz", "zst",
+];
+
 pub(in crate::filemanager::download) fn is_precompressed_media_ext(path: &str) -> bool {
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(
-        ext.as_str(),
-        "mkv"
-            | "mp4"
-            | "m4v"
-            | "ts"
-            | "m2ts"
-            | "webm"
-            | "mov"
-            | "avi"
-            | "flv"
-            | "wmv"
-            | "mp3"
-            | "aac"
-            | "flac"
-            | "m4a"
-            | "opus"
-            | "ogg"
-            | "jpg"
-            | "jpeg"
-            | "png"
-            | "webp"
-            | "gif"
-            | "avif"
-            | "zip"
-            | "rar"
-            | "7z"
-            | "gz"
-            | "xz"
-            | "zst"
-    )
+    let Some(ext) = Path::new(path).extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    PRECOMPRESSED_MEDIA_EXTS
+        .iter()
+        .any(|candidate| ext.eq_ignore_ascii_case(candidate))
 }
 
 pub(in crate::filemanager::download) fn round_up_512(n: u64) -> u64 {
@@ -55,14 +31,8 @@ pub(in crate::filemanager::download) fn should_use_zip64(entries: &[ArchiveSourc
     }
     let mut est: u64 = 22;
     for entry in entries {
-        let (name_len, size) = match entry {
-            ArchiveSourceEntry::Local {
-                archive_path, size, ..
-            }
-            | ArchiveSourceEntry::Cloud {
-                archive_path, size, ..
-            } => (archive_path.len() as u64, *size),
-        };
+        let name_len = entry.archive_path().len() as u64;
+        let size = entry.size();
         if size >= u32::MAX as u64 {
             return true;
         }
@@ -90,14 +60,8 @@ pub(in crate::filemanager::download) fn compute_exact_archive_size(
             let mut total: u64 = if use_zip64 { 98 } else { 22 };
             let per_entry_fixed: u64 = if use_zip64 { 148 } else { 92 };
             for entry in entries {
-                let (name_len, size) = match entry {
-                    ArchiveSourceEntry::Local {
-                        archive_path, size, ..
-                    }
-                    | ArchiveSourceEntry::Cloud {
-                        archive_path, size, ..
-                    } => (archive_path.len() as u64, *size),
-                };
+                let name_len = entry.archive_path().len() as u64;
+                let size = entry.size();
                 total = total
                     .checked_add(per_entry_fixed)?
                     .checked_add(name_len)?
@@ -109,14 +73,8 @@ pub(in crate::filemanager::download) fn compute_exact_archive_size(
         FmArchiveFormat::Tar => {
             let mut total: u64 = 1024;
             for entry in entries {
-                let (name_len, size) = match entry {
-                    ArchiveSourceEntry::Local {
-                        archive_path, size, ..
-                    }
-                    | ArchiveSourceEntry::Cloud {
-                        archive_path, size, ..
-                    } => (archive_path.len() as u64, *size),
-                };
+                let name_len = entry.archive_path().len() as u64;
+                let size = entry.size();
                 if name_len > 100 {
                     total = total
                         .checked_add(512)?

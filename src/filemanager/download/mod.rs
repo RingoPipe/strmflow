@@ -104,6 +104,22 @@ enum ArchiveSourceEntry {
     },
 }
 
+impl ArchiveSourceEntry {
+    fn archive_path(&self) -> &str {
+        match self {
+            Self::Local { archive_path, .. } | Self::Cloud { archive_path, .. } => {
+                archive_path.as_str()
+            }
+        }
+    }
+
+    fn size(&self) -> u64 {
+        match self {
+            Self::Local { size, .. } | Self::Cloud { size, .. } => *size,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PreparedArchivePlan {
     pub filename: String,
