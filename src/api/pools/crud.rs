@@ -1,4 +1,9 @@
-use super::super::{err_resp, internal_err, ApiResult, ApiState};
+use super::super::{err_resp, ApiResult, ApiState};
+use super::{
+    pool_internal_err, validate_pool_id, validate_pool_identifier, validate_pool_text,
+    MAX_POOL_ACCOUNT_IDS, MAX_POOL_CONCURRENCY, MAX_POOL_DESCRIPTION_CHARS, MAX_POOL_ID_CHARS,
+    MAX_POOL_NAME_CHARS,
+};
 use crate::models::{AccountPool, PoolScheduleStrategy};
 use axum::{
     extract::{Path as AxumPath, Query, State},
@@ -8,6 +13,7 @@ use axum::{
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -47,11 +53,20 @@ pub(super) async fn list_pools(State(st): State<ApiState>) -> ApiResult<serde_js
         .run_blocking(|db| {
             let pools = db.list_pools()?;
             let accts = db.list_accounts()?;
-            let drive_roles = db.list_account_drive_roles().unwrap_or_default();
+            let drive_roles = match db.list_account_drive_roles() {
+                Ok(roles) => roles,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "Failed to load account drive roles while listing pools"
+                    );
+                    Vec::new()
+                }
+            };
             Ok((pools, accts, drive_roles))
         })
         .await
-        .map_err(internal_err)?;
+        .map_err(pool_internal_err)?;
     let health = st.coord.gdrive.pool().get_account_health_snapshots(&accts);
     Ok(Json(json!({
         "pools": pools,
@@ -60,46 +75,74 @@ pub(super) async fn list_pools(State(st): State<ApiState>) -> ApiResult<serde_js
     })))
 }
 
+fn dedup_and_validate_account_ids(
+    account_ids: Vec<String>,
+) -> Result<Vec<String>, (StatusCode, Json<serde_json::Value>)> {
+    if account_ids.len() > MAX_POOL_ACCOUNT_IDS {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("单个号池最多包含 {MAX_POOL_ACCOUNT_IDS} 个账号"),
+        ));
+    }
+    let mut seen = HashSet::with_capacity(account_ids.len());
+    let mut dedup_ids = Vec::with_capacity(account_ids.len());
+    for aid in account_ids {
+        let trimmed = aid.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let validated = validate_pool_identifier(trimmed, MAX_POOL_ID_CHARS, "账号 ID")?;
+        if seen.insert(validated.to_string()) {
+            dedup_ids.push(validated.to_string());
+        }
+    }
+    Ok(dedup_ids)
+}
+
 async fn save_pool_inner(
     st: &ApiState,
     id_opt: Option<String>,
     req: UpsertPoolReq,
 ) -> ApiResult<AccountPool> {
-    let name = req.name.trim();
+    let name = validate_pool_text(&req.name, MAX_POOL_NAME_CHARS, true, "号池名称")?;
     if name.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "请填写号池名称"));
     }
-    let existing = if let Some(pid) = id_opt.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        st.coord.db.get_pool(pid).await.map_err(internal_err)?
+    let description = validate_pool_text(
+        &req.description,
+        MAX_POOL_DESCRIPTION_CHARS,
+        false,
+        "号池描述",
+    )?;
+    let normalized_id = match id_opt {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_pool_id(&raw)?.to_string()),
+        _ => None,
+    };
+    let dedup_ids = dedup_and_validate_account_ids(req.account_ids)?;
+    let existing = if let Some(pid) = normalized_id.as_deref() {
+        st.coord.db.get_pool(pid).await.map_err(pool_internal_err)?
     } else {
         None
     };
-    let mut dedup_ids = Vec::new();
-    for aid in req.account_ids {
-        let a = aid.trim().to_string();
-        if !a.is_empty() && !dedup_ids.contains(&a) {
-            dedup_ids.push(a);
-        }
-    }
     let pool = AccountPool {
         id: existing
             .as_ref()
             .map(|e| e.id.clone())
-            .or_else(|| {
-                id_opt
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            })
+            .or(normalized_id)
             .unwrap_or_else(|| format!("pool-{}", Uuid::new_v4().simple())),
         name: name.to_string(),
-        description: req.description.trim().to_string(),
+        description: description.to_string(),
         account_ids: dedup_ids,
         strategy: req.strategy,
-        max_concurrency: req.max_concurrency,
+        max_concurrency: req.max_concurrency.min(MAX_POOL_CONCURRENCY),
         cooldown_base_secs: req.cooldown_base_secs.clamp(5, 600),
         created_at: existing.map_or_else(Utc::now, |e| e.created_at),
     };
-    st.coord.db.upsert_pool(&pool).await.map_err(internal_err)?;
+    st.coord
+        .db
+        .upsert_pool(&pool)
+        .await
+        .map_err(pool_internal_err)?;
     st.coord.emit_log(
         "INFO",
         "AccountPool",
@@ -126,7 +169,8 @@ pub(super) async fn upsert_pool_by_id(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<UpsertPoolReq>,
 ) -> ApiResult<AccountPool> {
-    save_pool_inner(&st, Some(id), req).await
+    let validated_id = validate_pool_id(&id)?.to_string();
+    save_pool_inner(&st, Some(validated_id), req).await
 }
 
 pub(super) async fn delete_pool(
@@ -134,18 +178,18 @@ pub(super) async fn delete_pool(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<DeletePoolQuery>,
 ) -> ApiResult<serde_json::Value> {
-    let pid = id.trim();
+    let pid = validate_pool_id(&id)?;
     st.coord
         .db
         .get_pool(pid)
         .await
-        .map_err(internal_err)?
+        .map_err(pool_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
     let (deleted_sa_count, unbound_drives) = st
         .sa_provision()
         .delete_pool_with_options(pid, q.delete_sa_members)
         .await
-        .map_err(internal_err)?;
+        .map_err(pool_internal_err)?;
     Ok(Json(json!({
         "ok": true,
         "deleted_sa_count": deleted_sa_count,
@@ -429,5 +473,130 @@ mod unit_tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn upsert_and_delete_pool_enforce_input_bounds_and_id_sanitization() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "pool-bounds-token".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        // Overlong name, control chars in name, overlong description, and traversal ID return 400.
+        let oversized_ids: Vec<String> = (0..=MAX_POOL_ACCOUNT_IDS)
+            .map(|i| format!("acc-{i}"))
+            .collect();
+        for (label, payload) in [
+            (
+                "overlong name",
+                json!({ "name": "a".repeat(MAX_POOL_NAME_CHARS + 1) }),
+            ),
+            ("control char in name", json!({ "name": "Pool\nInjected" })),
+            (
+                "overlong description",
+                json!({ "name": "Valid", "description": "d".repeat(MAX_POOL_DESCRIPTION_CHARS + 1) }),
+            ),
+            (
+                "traversal pool id",
+                json!({ "id": "../escape", "name": "Valid" }),
+            ),
+            (
+                "control char account id",
+                json!({ "name": "Valid", "account_ids": ["acc\0bad"] }),
+            ),
+            (
+                "too many account_ids",
+                json!({ "name": "Valid", "account_ids": oversized_ids }),
+            ),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/pools")
+                        .header(header::AUTHORIZATION, "Bearer pool-bounds-token")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "case={label}");
+        }
+
+        // Whitespace-only path ID on PUT and DELETE is rejected with 400.
+        for (method, uri, body) in [
+            (
+                "PUT",
+                "/api/pools/%20%20",
+                Body::from(json!({ "name": "Valid" }).to_string()),
+            ),
+            ("DELETE", "/api/pools/%20%20", Body::empty()),
+        ] {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::AUTHORIZATION, "Bearer pool-bounds-token");
+            if method == "PUT" {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+            }
+            let resp = app
+                .clone()
+                .oneshot(builder.body(body).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+        }
+
+        // max_concurrency preserves 0 (auto) and clamps values above MAX_POOL_CONCURRENCY.
+        let auto_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pools")
+                    .header(header::AUTHORIZATION, "Bearer pool-bounds-token")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "name": "Auto Pool", "max_concurrency": 0 }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(auto_resp.status(), StatusCode::OK);
+        assert_eq!(read_json_body(auto_resp).await["max_concurrency"], 0);
+
+        let high_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pools")
+                    .header(header::AUTHORIZATION, "Bearer pool-bounds-token")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "name": "High Pool", "max_concurrency": 9999 }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(high_resp.status(), StatusCode::OK);
+        assert_eq!(
+            read_json_body(high_resp).await["max_concurrency"],
+            MAX_POOL_CONCURRENCY
+        );
+    }
+
+    #[test]
+    fn pool_internal_err_omits_raw_internal_details() {
+        let (status, Json(body)) = pool_internal_err("sqlite constraint failed: secret_col");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let msg = body["error"].as_str().unwrap_or_default();
+        assert!(!msg.contains("sqlite"));
+        assert!(!msg.contains("secret_col"));
     }
 }

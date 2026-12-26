@@ -1,5 +1,6 @@
 use super::cleanup::stop_watch_channel_best_effort;
-use crate::api::{err_resp, internal_err, ApiResult, ApiState};
+use crate::api::drives::{drive_internal_err, validate_drive_id};
+use crate::api::{err_resp, ApiResult, ApiState};
 use crate::db::WatchChannelCas;
 use crate::models::DriveRecord;
 use axum::{
@@ -11,23 +12,34 @@ use axum::{
 fn build_watch_callback_url(public_url: &str, webhook_path: &str) -> String {
     format!(
         "{}/{}",
-        public_url.trim_end_matches('/'),
-        webhook_path.trim_start_matches('/')
+        public_url.trim().trim_end_matches('/'),
+        webhook_path.trim().trim_start_matches('/')
     )
+}
+
+fn has_valid_https_public_url(public_url: &str) -> bool {
+    let trimmed = public_url.trim();
+    if !trimmed.starts_with("https://") || trimmed.starts_with("https:///") {
+        return false;
+    }
+    url::Url::parse(trimmed)
+        .ok()
+        .is_some_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| !h.is_empty()))
 }
 
 pub(in crate::api::drives) async fn register_drive_watch(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<DriveRecord> {
-    let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    if cfg.server.public_url.trim().is_empty() || !cfg.server.public_url.starts_with("https://") {
+    let drive_id = validate_drive_id(&id)?;
+    let cfg = st.coord.db.load_config().map_err(drive_internal_err)?;
+    if !has_valid_https_public_url(&cfg.server.public_url) {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
             "注册 Google Drive Webhook 要求在「系统全局设置」填写以 https:// 开头的公网回调域名",
         ));
     }
-    let id_for_db = id.clone();
+    let id_for_db = drive_id.to_string();
     let (drive_opt, acc_opt) = st
         .coord
         .db
@@ -40,7 +52,7 @@ pub(in crate::api::drives) async fn register_drive_watch(
             Ok((Some(drive), acc))
         })
         .await
-        .map_err(internal_err)?;
+        .map_err(drive_internal_err)?;
     let mut drive = drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     if !drive.provider_type.capabilities().supports_push_watch {
         return Err(err_resp(
@@ -73,7 +85,7 @@ pub(in crate::api::drives) async fn register_drive_watch(
             &cfg.server.gd_webhook_secret,
         )
         .await
-        .map_err(internal_err)?;
+        .map_err(drive_internal_err)?;
 
     let cas_result = st
         .coord
@@ -91,8 +103,8 @@ pub(in crate::api::drives) async fn register_drive_watch(
 
     match cas_result {
         Ok(true) => {
-            crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
-            st.coord.clear_watch_health(&id);
+            crate::engine::clear_watch_renewal_throttle(&st.coord, drive_id);
+            st.coord.clear_watch_health(drive_id);
             drive.watch_channel_id = reg.channel_id;
             drive.watch_resource_id = reg.resource_id;
             drive.watch_expiration = Some(reg.expiration_ms);
@@ -122,7 +134,7 @@ pub(in crate::api::drives) async fn register_drive_watch(
                 "Failed to stop leaked watch channel after DB persistence error",
             )
             .await;
-            return Err(internal_err(err));
+            return Err(drive_internal_err(err));
         }
     }
 
@@ -150,16 +162,16 @@ pub(in crate::api::drives) async fn register_drive_watch(
     let drive = st
         .coord
         .db
-        .get_drive(&id)
+        .get_drive(drive_id)
         .await
-        .map_err(internal_err)?
+        .map_err(drive_internal_err)?
         .unwrap_or(drive);
-    Ok(Json(drive))
+    Ok(Json(drive.redacted_for_api()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::build_watch_callback_url;
+    use super::{build_watch_callback_url, has_valid_https_public_url};
 
     #[test]
     fn build_watch_callback_url_normalizes_slashes() {
@@ -175,5 +187,18 @@ mod tests {
             build_watch_callback_url("https://example.com", "gd-webhook"),
             "https://example.com/gd-webhook"
         );
+    }
+
+    #[test]
+    fn has_valid_https_public_url_rejects_empty_http_and_hostless_urls() {
+        assert!(has_valid_https_public_url("https://example.com"));
+        assert!(has_valid_https_public_url(
+            "  https://example.com:8443/base  "
+        ));
+        assert!(!has_valid_https_public_url(""));
+        assert!(!has_valid_https_public_url("   "));
+        assert!(!has_valid_https_public_url("http://example.com"));
+        assert!(!has_valid_https_public_url("https://"));
+        assert!(!has_valid_https_public_url("https:///only-path"));
     }
 }

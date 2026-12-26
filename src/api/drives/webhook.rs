@@ -70,12 +70,17 @@ impl WebhookGraceState {
         if ttl.is_zero() {
             return;
         }
-        let expires_at = now + ttl;
-        if let Some(path) = prev_path.filter(|p| !p.trim().is_empty()) {
-            self.previous_path = Some(WebhookGraceEntry {
-                value: path,
-                expires_at,
-            });
+        let Some(expires_at) = now.checked_add(ttl) else {
+            return;
+        };
+        if let Some(path) = prev_path {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() {
+                self.previous_path = Some(WebhookGraceEntry {
+                    value: trimmed.to_string(),
+                    expires_at,
+                });
+            }
         }
         if let Some(secret) = prev_secret {
             let trimmed = secret.trim();

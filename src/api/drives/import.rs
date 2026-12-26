@@ -1,5 +1,9 @@
+use super::{
+    validate_drive_text, validate_optional_identifier, MAX_DRIVE_IDENTIFIER_CHARS,
+    MAX_IMPORT_PATH_CHARS,
+};
 use crate::api::services::drives::{import_existing_sqlite_tree_service, ImportSqliteTreeInput};
-use crate::api::{service_err, ApiResult, ApiState};
+use crate::api::{bad_request_err, service_err, ApiResult, ApiState};
 use axum::{extract::State, Json};
 use serde::Deserialize;
 use serde_json::json;
@@ -32,11 +36,23 @@ pub(super) async fn import_existing_sqlite_tree_impl(
     fs_timeout: Duration,
     #[cfg(test)] on_sqlite_scan: Option<Box<dyn FnOnce() + Send>>,
 ) -> ApiResult<serde_json::Value> {
+    let sqlite_path =
+        validate_drive_text(&req.sqlite_path, MAX_IMPORT_PATH_CHARS, true, "SQLite 路径")?
+            .to_string();
+    if sqlite_path.is_empty() {
+        return Err(bad_request_err("请提供 SQLite 快照路径"));
+    }
+    let account_id =
+        validate_optional_identifier(&req.account_id, MAX_DRIVE_IDENTIFIER_CHARS, "账号 ID")?
+            .to_string();
+    if account_id.is_empty() {
+        return Err(bad_request_err("请提供归属账号 ID"));
+    }
     let outcome = import_existing_sqlite_tree_service(
         &st.coord,
         ImportSqliteTreeInput {
-            sqlite_path: req.sqlite_path,
-            account_id: req.account_id,
+            sqlite_path,
+            account_id,
             import_root: st.import_root.clone(),
             blocking_fs_semaphore: Arc::clone(&st.blocking_fs_semaphore),
             fs_timeout,

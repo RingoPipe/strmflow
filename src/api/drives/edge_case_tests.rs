@@ -606,3 +606,309 @@ async fn test_watch_register_stop_and_cleanup_edge_cases() {
     )
     .await;
 }
+
+#[test]
+fn test_drive_internal_err_and_webhook_duration_overflow_safety() {
+    let (status, axum::Json(body)) =
+        super::drive_internal_err("sqlite error: internal_table_name token=secret");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let msg = body["error"].as_str().unwrap_or_default();
+    assert!(!msg.contains("sqlite"));
+    assert!(!msg.contains("secret"));
+
+    let mut state = WebhookGraceState::default();
+    let t0 = Instant::now();
+    // Huge TTL must not panic on Instant overflow.
+    state.record_config_change_at(
+        Some("  /hook-overflow  ".into()),
+        Some("sec".into()),
+        t0,
+        Duration::MAX,
+    );
+    assert!(!state.matches_grace_path_at("/hook-overflow", t0));
+
+    // Leading/trailing whitespace in prev_path is normalized on record.
+    state.record_config_change_at(
+        Some("  /hook-trimmed  ".into()),
+        None,
+        t0,
+        Duration::from_secs(60),
+    );
+    assert!(state.matches_grace_path_at("/hook-trimmed", t0));
+}
+
+#[tokio::test]
+async fn test_drives_input_bounds_and_sanitization_hardening() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = build_test_api_state(tmp.path(), &test_config());
+    let app = build_router(state.clone());
+
+    // Blank, overlong, or control-char drive_name, invalid drive_id, and oversized config return 400.
+    let huge_cfg = " ".repeat(super::MAX_PROVIDER_CONFIG_JSON_BYTES + 1);
+    for (label, payload) in [
+        (
+            "blank drive_name",
+            json!({ "drive_id": "gd-1", "account_id": "acc-1", "drive_name": "   " }),
+        ),
+        (
+            "control char in drive_name",
+            json!({ "drive_id": "gd-1", "account_id": "acc-1", "drive_name": "Bad\nName" }),
+        ),
+        (
+            "overlong drive_name",
+            json!({
+                "drive_id": "gd-1",
+                "account_id": "acc-1",
+                "drive_name": "n".repeat(super::MAX_DRIVE_NAME_CHARS + 1)
+            }),
+        ),
+        (
+            "traversal drive_id",
+            json!({ "drive_id": "../evil", "account_id": "acc-1", "drive_name": "Valid" }),
+        ),
+        (
+            "oversized provider_config_json",
+            json!({
+                "provider_type": "openlist",
+                "drive_name": "OL Huge",
+                "provider_config_json": huge_cfg
+            }),
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request("POST", "/api/drives", Some(payload)))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "case={label}");
+    }
+
+    // Seed a drive to test update bounds and concurrency mode validation.
+    state
+        .coord
+        .db
+        .upsert_drive(&sample_gd_drive("gd-bounds", "acc-1"))
+        .await
+        .unwrap();
+
+    for (label, payload) in [
+        (
+            "invalid pull_concurrency_mode",
+            json!({ "pull_concurrency_mode": "turbo", "remark": "" }),
+        ),
+        (
+            "overlong remark",
+            json!({ "remark": "r".repeat(super::MAX_DRIVE_REMARK_CHARS + 1) }),
+        ),
+        (
+            "control char in pool_id",
+            json!({ "pool_id": "pool\0bad", "remark": "" }),
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request(
+                "PUT",
+                "/api/drives/gd-bounds",
+                Some(payload),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "case={label}");
+    }
+
+    // Valid manual mode clamps pull_concurrency and pull_stream_cap to MAX_PULL_CONCURRENCY.
+    let resp = app
+        .clone()
+        .oneshot(authed_request(
+            "PUT",
+            "/api/drives/gd-bounds",
+            Some(json!({
+                "pull_concurrency_mode": "MANUAL",
+                "pull_concurrency": 99999,
+                "pull_stream_cap": 99999,
+                "remark": "bounded"
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = response_json(resp).await;
+    assert_eq!(body["drive"]["pull_concurrency_mode"], "manual");
+    assert_eq!(
+        body["drive"]["pull_concurrency"],
+        super::MAX_PULL_CONCURRENCY
+    );
+    assert_eq!(
+        body["drive"]["pull_stream_cap"],
+        super::MAX_PULL_CONCURRENCY
+    );
+
+    // Blank path IDs are rejected with 400 on delete and browse.
+    for (method, uri) in [
+        ("DELETE", "/api/drives/%20%20"),
+        ("GET", "/api/drives/%20%20/browse"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request(method, uri, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn test_browse_missing_drive_404_and_cross_drive_isolation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = build_test_api_state(tmp.path(), &test_config());
+
+    state
+        .coord
+        .db
+        .upsert_drive(&sample_gd_drive("drv-a", "acc-1"))
+        .await
+        .unwrap();
+    state
+        .coord
+        .db
+        .upsert_drive(&sample_gd_drive("drv-b", "acc-1"))
+        .await
+        .unwrap();
+    state
+        .coord
+        .db
+        .upsert_nodes_batch(&[crate::models::CloudNode {
+            id: "node-secret-b".into(),
+            drive_id: "drv-b".into(),
+            parent_id: "drv-b".into(),
+            name: "PrivateFolderB".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            mime_type: String::new(),
+            modified_time: 0,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }])
+        .await
+        .unwrap();
+
+    let app = build_router(state);
+
+    // Browsing a missing drive returns 404 instead of an empty 200 payload.
+    let missing = app
+        .clone()
+        .oneshot(authed_request("GET", "/api/drives/no-such/browse", None))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // Whitespace parent_id falls back to the drive root.
+    let ws = app
+        .clone()
+        .oneshot(authed_request(
+            "GET",
+            "/api/drives/drv-a/browse?parent_id=%20%20",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ws.status(), StatusCode::OK);
+    let ws_body = response_json(ws).await;
+    assert_eq!(ws_body["parent_id"], "drv-a");
+    assert_eq!(ws_body["current_path"], "/Drive drv-a");
+
+    // Passing a node ID belonging to drv-b while browsing drv-a must not leak drv-b's path.
+    let cross = app
+        .oneshot(authed_request(
+            "GET",
+            "/api/drives/drv-a/browse?parent_id=node-secret-b",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cross.status(), StatusCode::OK);
+    let cross_body = response_json(cross).await;
+    assert_eq!(cross_body["current_path"], "/");
+    assert_eq!(cross_body["items"], json!([]));
+}
+
+#[tokio::test]
+async fn test_dedupe_and_import_validation_boundaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = build_test_api_state(tmp.path(), &test_config());
+    state
+        .coord
+        .db
+        .upsert_drive(&sample_gd_drive("drv-val", "acc-1"))
+        .await
+        .unwrap();
+    let app = build_router(state);
+
+    for (label, payload) in [
+        (
+            "path_prefix traversal",
+            json!({ "path_prefix": "/movies/../secret" }),
+        ),
+        (
+            "path_prefix backslash",
+            json!({ "path_prefix": r"movies\sub" }),
+        ),
+        (
+            "path_prefix control char",
+            json!({ "path_prefix": "movies\0bad" }),
+        ),
+        (
+            "concurrency above limit",
+            json!({ "concurrency": super::MAX_DEDUPE_CONCURRENCY + 1 }),
+        ),
+        (
+            "invalid write_pool_id",
+            json!({ "write_pool_id": "../pool" }),
+        ),
+    ] {
+        for uri in [
+            "/api/drives/drv-val/dedupe",
+            "/api/drives/drv-val/dedupe/start",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(authed_request("POST", uri, Some(payload.clone())))
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "case={label} uri={uri}"
+            );
+        }
+    }
+
+    for (label, payload) in [
+        (
+            "blank sqlite_path",
+            json!({ "sqlite_path": "  ", "account_id": "acc-1" }),
+        ),
+        (
+            "blank account_id",
+            json!({ "sqlite_path": "snap.db", "account_id": "   " }),
+        ),
+        (
+            "traversal account_id",
+            json!({ "sqlite_path": "snap.db", "account_id": "../acc" }),
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request(
+                "POST",
+                "/api/drives/import-bench-db",
+                Some(payload),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "case={label}");
+    }
+}

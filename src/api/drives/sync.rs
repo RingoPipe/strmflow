@@ -1,4 +1,7 @@
-use crate::api::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
+use super::{
+    drive_internal_err, validate_drive_id, validate_optional_identifier, MAX_NODE_ID_CHARS,
+};
+use crate::api::{bad_request_err, err_resp, ApiResult, ApiState};
 use crate::models::{CloudProviderType, DriveRecord, SyncExecutionStats};
 use axum::{
     extract::{Path as AxumPath, Query, State},
@@ -21,24 +24,33 @@ pub(super) async fn trigger_pull_tree(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<PullTreeQuery>,
 ) -> ApiResult<serde_json::Value> {
+    let drive_id = validate_drive_id(&id)?;
     let drive = st
         .coord
         .db
-        .get_drive(&id)
+        .get_drive(drive_id)
         .await
-        .map_err(internal_err)?
+        .map_err(drive_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
+    let continue_round = q.continue_calibrate && !q.recalibrate;
+    if st.coord.has_active_job("tree_pull", drive_id) {
+        return Ok(Json(json!({
+            "started": false,
+            "recalibrate": q.recalibrate,
+            "continue_calibrate": continue_round,
+            "message": "该网盘已在全量拉取目录树中，请勿重复启动"
+        })));
+    }
     if q.recalibrate && !drive.is_openlist() {
         st.coord
             .db
-            .reset_drive_calibration(&id)
+            .reset_drive_calibration(drive_id)
             .await
-            .map_err(internal_err)?;
+            .map_err(drive_internal_err)?;
     }
-    let continue_round = q.continue_calibrate && !q.recalibrate;
     let started = st
         .coord
-        .spawn_pull_drive_full_tree_ex(&id, continue_round)
+        .spawn_pull_drive_full_tree_ex(drive_id, continue_round)
         .await
         .map_err(bad_request_err)?;
     Ok(Json(json!({
@@ -63,12 +75,13 @@ pub(super) async fn recalibrate_drive(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<DriveRecord> {
+    let drive_id = validate_drive_id(&id)?.to_string();
     let existing = st
         .coord
         .db
-        .get_drive(&id)
+        .get_drive(&drive_id)
         .await
-        .map_err(internal_err)?
+        .map_err(drive_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     if existing.provider_type != CloudProviderType::GoogleDrive {
         return Err(bad_request_err("当前网盘源类型不支持拉树并发探顶校对"));
@@ -77,11 +90,11 @@ pub(super) async fn recalibrate_drive(
         .coord
         .db
         .run_blocking_write(move |db| {
-            db.reset_drive_calibration(&id)?;
-            db.get_drive(&id)
+            db.reset_drive_calibration(&drive_id)?;
+            db.get_drive(&drive_id)
         })
         .await
-        .map_err(internal_err)?
+        .map_err(drive_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     st.coord.emit_log(
         "INFO",
@@ -105,12 +118,13 @@ pub(super) async fn trigger_drive_incremental(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<DryRunQuery>,
 ) -> ApiResult<Vec<SyncExecutionStats>> {
+    let drive_id = validate_drive_id(&id)?;
     let drive = st
         .coord
         .db
-        .get_drive(&id)
+        .get_drive(drive_id)
         .await
-        .map_err(internal_err)?
+        .map_err(drive_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     if !drive
         .provider_type
@@ -123,7 +137,7 @@ pub(super) async fn trigger_drive_incremental(
     }
     let res = st
         .coord
-        .run_drive_incremental_sync(&id, "ManualIncremental", q.dry_run)
+        .run_drive_incremental_sync(drive_id, "ManualIncremental", q.dry_run)
         .await
         .map_err(bad_request_err)?;
     Ok(Json(res))
@@ -140,24 +154,40 @@ pub(super) async fn browse_drive_tree(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<BrowseQuery>,
 ) -> ApiResult<serde_json::Value> {
-    let target_pid = if q.parent_id.is_empty() {
-        id.clone()
+    let drive_id = validate_drive_id(&id)?.to_string();
+    let trimmed_parent =
+        validate_optional_identifier(&q.parent_id, MAX_NODE_ID_CHARS, "父节点 ID")?;
+    let target_pid = if trimmed_parent.is_empty() {
+        drive_id.clone()
     } else {
-        q.parent_id.clone()
+        trimmed_parent.to_string()
     };
     let target_pid_for_db = target_pid.clone();
     let (current_path, children) = st
         .coord
         .db
         .run_blocking(move |db| {
+            let Some(_drive) = db.get_drive(&drive_id)? else {
+                return Ok(None);
+            };
+            let belongs_to_drive = if target_pid_for_db == drive_id {
+                true
+            } else {
+                db.get_node(&target_pid_for_db)?
+                    .is_some_and(|node| node.drive_id == drive_id)
+            };
+            if !belongs_to_drive {
+                return Ok(Some(("/".to_string(), Vec::new())));
+            }
             let current_path = db
                 .resolve_node_path(&target_pid_for_db)?
                 .unwrap_or_else(|| "/".to_string());
-            let children = db.browse_children(&id, &target_pid_for_db)?;
-            Ok((current_path, children))
+            let children = db.browse_children(&drive_id, &target_pid_for_db)?;
+            Ok(Some((current_path, children)))
         })
         .await
-        .map_err(internal_err)?;
+        .map_err(drive_internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     Ok(Json(json!({
         "parent_id": target_pid,
         "current_path": current_path,

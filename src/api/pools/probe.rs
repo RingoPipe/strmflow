@@ -1,4 +1,7 @@
-use super::super::{err_resp, internal_err, service_err, services, ApiResult, ApiState};
+use super::super::{err_resp, service_err, services, ApiResult, ApiState};
+use super::{
+    pool_internal_err, validate_pool_id, validate_pool_identifier, MAX_POOL_DRIVE_ID_CHARS,
+};
 use crate::gdrive::GoogleDriveHub;
 use crate::models::{mask_email, GoogleAccount};
 use axum::{
@@ -19,16 +22,24 @@ pub(super) struct ProbePoolRolesReq {
     pub drive_id: String,
 }
 
+fn sanitize_probe_message(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(180)
+        .collect()
+}
+
 pub(super) async fn reset_pool_health(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
+    let pid = validate_pool_id(&id)?;
     let pool = st
         .coord
         .db
-        .get_pool(&id)
+        .get_pool(pid)
         .await
-        .map_err(internal_err)?
+        .map_err(pool_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
     st.coord.gdrive.reset_accounts_health(&pool.account_ids);
     Ok(Json(
@@ -67,7 +78,7 @@ async fn probe_single_account(
                 "email": mask_email(&acc.email),
                 "ok": false,
                 "latency_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                "message": msg.chars().take(180).collect::<String>(),
+                "message": sanitize_probe_message(&msg),
             })
         }
     }
@@ -77,23 +88,24 @@ pub(super) async fn test_pool_accounts(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
+    let pid = validate_pool_id(&id)?.to_string();
     let (pool, members) = st
         .coord
         .db
         .run_blocking(move |db| {
-            let Some(pool) = db.get_pool(&id)? else {
+            let Some(pool) = db.get_pool(&pid)? else {
                 return Ok(None);
             };
-            let mut members = Vec::new();
-            for aid in &pool.account_ids {
-                if let Some(acc) = db.get_account(aid)? {
-                    members.push(acc);
-                }
-            }
+            let acc_map = db.get_accounts_by_ids(&pool.account_ids)?;
+            let members: Vec<GoogleAccount> = pool
+                .account_ids
+                .iter()
+                .filter_map(|aid| acc_map.get(aid).cloned())
+                .collect();
             Ok(Some((pool, members)))
         })
         .await
-        .map_err(internal_err)?
+        .map_err(pool_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
 
     let sem = Arc::new(tokio::sync::Semaphore::new(POOL_ACCOUNT_TEST_CONCURRENCY));
@@ -110,7 +122,7 @@ pub(super) async fn test_pool_accounts(
                 join_set.abort_all();
                 break;
             }
-            permit = sem.clone().acquire_owned() => permit.map_err(internal_err)?,
+            permit = sem.clone().acquire_owned() => permit.map_err(pool_internal_err)?,
         };
         if st.is_shutting_down() {
             drop(permit);
@@ -173,10 +185,16 @@ pub(super) async fn probe_pool_drive_roles(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<ProbePoolRolesReq>>,
 ) -> ApiResult<serde_json::Value> {
-    let req_drive_id = body.map_or_else(String::new, |Json(b)| b.drive_id.trim().to_string());
+    let pid = validate_pool_id(&id)?;
+    let req_drive_id = match body {
+        Some(Json(b)) if !b.drive_id.trim().is_empty() => {
+            validate_pool_identifier(&b.drive_id, MAX_POOL_DRIVE_ID_CHARS, "网盘 ID")?.to_string()
+        }
+        _ => String::new(),
+    };
     let outcome = services::pools::probe_pool_drive_roles_service(
         &st.coord,
-        &id,
+        pid,
         &req_drive_id,
         st.shutdown_rx.clone(),
     )
@@ -434,5 +452,67 @@ mod unit_tests {
             "first@demo.iam.gserviceaccount.com"
         );
         assert!(results[0]["message"].as_str().unwrap().chars().count() <= 180);
+    }
+
+    #[tokio::test]
+    async fn pool_probe_endpoints_reject_invalid_ids_and_sanitize_messages() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "probe-val-token".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        // Blank path IDs return 400 across all probe endpoints.
+        for uri in [
+            "/api/pools/%20%20/reset-health",
+            "/api/pools/%20%20/test",
+            "/api/pools/%20%20/probe-roles",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, "Bearer probe-val-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "uri={uri}");
+        }
+
+        // Invalid drive_id with traversal or control characters returns 400.
+        for bad_drive in [
+            "../secret",
+            "drv\nforged",
+            &"d".repeat(MAX_POOL_DRIVE_ID_CHARS + 1),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/pools/pool-1/probe-roles")
+                        .header(header::AUTHORIZATION, "Bearer probe-val-token")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(json!({ "drive_id": bad_drive }).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "drive_id={bad_drive:?}"
+            );
+        }
+
+        let sanitized = sanitize_probe_message("line1\nline2\r\t\0ok");
+        assert!(!sanitized.chars().any(char::is_control));
+        assert!(sanitized.contains("line1"));
+        assert!(sanitized.contains("ok"));
     }
 }
