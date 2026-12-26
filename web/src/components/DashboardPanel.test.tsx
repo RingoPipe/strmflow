@@ -235,6 +235,36 @@ describe('DashboardPanel accessibility', () => {
     expect(mediaLink).toHaveClass('rounded-lg');
     expect(mediaLink).not.toHaveClass('focus:outline-none', 'focus-visible:outline-none');
   });
+
+  it('announces media load failures in a role="alert" banner and recovers via retry button', async () => {
+    let attempt = 0;
+    fetchMock.mockImplementation(() => {
+      attempt += 1;
+      if (attempt === 1) {
+        return Promise.reject(new Error('Emby gateway timeout'));
+      }
+      return Promise.resolve(jsonResponse(makeMediaResp()));
+    });
+
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      drives: [],
+      tasks: [],
+    });
+    render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveAttribute('aria-live', 'assertive');
+    expect(alert).toHaveTextContent('媒体数据加载失败：Emby gateway timeout');
+
+    const retryBtn = screen.getByRole('button', { name: '重试' });
+    await act(async () => {
+      retryBtn.click();
+    });
+
+    await screen.findByText('暂无新增入库动态');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });
 
 describe('DashboardPanel decomposed sections', () => {

@@ -1,6 +1,7 @@
 import type { ModuleTabKey } from '../../types/common';
 import type { DashboardMediaResp, OverviewResp } from '../../types/dashboard';
 import { Skeleton } from '../ui/Status';
+import { toSafeNonNegativeInt } from './dashboardHelpers';
 import type { HeroStatusMeta } from './dashboardKpiHelpers';
 
 interface DashboardHeroCardProps {
@@ -40,6 +41,27 @@ export function DashboardHeroCard({
   statusMeta,
   onNavigate,
 }: DashboardHeroCardProps) {
+  const safeUptime = overview?.uptime_display?.trim() || '-';
+  const safeIndexedNodes = toSafeNonNegativeInt(overview?.total_indexed_nodes);
+  const safeDebounce = toSafeNonNegativeInt(debounceSeconds);
+  const safeAccounts = toSafeNonNegativeInt(overview?.total_accounts);
+  const safeEpisodes = toSafeNonNegativeInt(totalEpisodes);
+  const safeSeries = toSafeNonNegativeInt(totalSeries);
+  const safeMovies = toSafeNonNegativeInt(totalMovies);
+  const safeTodayAdded = toSafeNonNegativeInt(mediaData?.today_added_count);
+  const safeTodayDeleted = toSafeNonNegativeInt(mediaData?.today_deleted_count);
+  const recentAddedCount = Array.isArray(mediaData?.recent_added)
+    ? mediaData.recent_added.length
+    : 0;
+  const recentDeletedCount = Array.isArray(mediaData?.recent_deleted)
+    ? mediaData.recent_deleted.length
+    : 0;
+  const safeActiveWatches = toSafeNonNegativeInt(overview?.active_watches);
+  const safeTotalDrives = toSafeNonNegativeInt(overview?.total_drives);
+  const safeEnabledTasks = toSafeNonNegativeInt(overview?.enabled_tasks);
+  const safeTotalTasks = toSafeNonNegativeInt(overview?.total_tasks);
+  const safeActiveIntegrations = toSafeNonNegativeInt(activeIntegrations);
+
   return (
     <div className="surface-hero xl:col-span-8 rounded-2xl border border-border-default p-5 sm:p-6 flex flex-col justify-between min-h-[200px]">
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
@@ -56,16 +78,14 @@ export function DashboardHeroCard({
           <span aria-hidden="true" className="text-ink-subtle/60">
             ·
           </span>
-          <span className="tabular-nums">连续运行 {overview?.uptime_display || '-'}</span>
+          <span className="tabular-nums">连续运行 {safeUptime}</span>
           <span aria-hidden="true" className="text-ink-subtle/60">
             ·
           </span>
-          <span className="tabular-nums">
-            已索引 {(overview?.total_indexed_nodes ?? 0).toLocaleString()} 节点
-          </span>
+          <span className="tabular-nums">已索引 {safeIndexedNodes.toLocaleString()} 节点</span>
         </span>
         <span className="text-xs text-ink-muted tabular-nums">
-          防抖 {debounceSeconds}s · 授权账号 {overview?.total_accounts ?? 0}
+          防抖 {safeDebounce}s · 授权账号 {safeAccounts}
         </span>
       </div>
 
@@ -81,16 +101,16 @@ export function DashboardHeroCard({
             <>
               <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
                 <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-primary">
-                  {mediaData?.emby_connected ? totalEpisodes.toLocaleString() : '-'}
+                  {mediaData?.emby_connected ? safeEpisodes.toLocaleString() : '-'}
                 </span>
                 <span className="text-[13px] font-medium text-ink-muted">集</span>
               </div>
               <div className="mt-2.5 text-[12.5px] font-medium text-ink-secondary group-hover:text-ink-primary transition-colors">
                 Emby 媒体库规模
               </div>
-              <div className="mt-0.5 text-xs text-ink-muted">
+              <div className="mt-0.5 text-xs text-ink-muted tabular-nums">
                 {mediaData?.emby_connected
-                  ? `剧集 ${totalSeries} 部 · 电影 ${totalMovies} 部`
+                  ? `剧集 ${safeSeries} 部 · 电影 ${safeMovies} 部`
                   : '暂未接入 Emby 服务器'}
               </div>
             </>
@@ -108,21 +128,20 @@ export function DashboardHeroCard({
             <>
               <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
                 <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-success">
-                  +{mediaData?.today_added_count ?? 0}
+                  +{safeTodayAdded}
                 </span>
                 <span aria-hidden="true" className="text-lg font-normal text-ink-subtle/60">
                   /
                 </span>
                 <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-danger">
-                  -{mediaData?.today_deleted_count ?? 0}
+                  -{safeTodayDeleted}
                 </span>
               </div>
               <div className="mt-2.5 text-[12.5px] font-medium text-ink-secondary group-hover:text-ink-primary transition-colors">
                 今日媒体变更
               </div>
               <div className="mt-0.5 text-xs text-ink-muted tabular-nums">
-                近期待查：新增 {mediaData?.recent_added.length ?? 0} · 删除{' '}
-                {mediaData?.recent_deleted.length ?? 0}
+                近期待查：新增 {recentAddedCount} · 删除 {recentDeletedCount}
               </div>
             </>
           )}
@@ -139,19 +158,16 @@ export function DashboardHeroCard({
             <>
               <div className="flex flex-wrap items-baseline gap-1 tabular-nums">
                 <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-primary">
-                  {overview?.active_watches ?? 0}
+                  {safeActiveWatches}
                 </span>
-                <span className="text-lg font-normal text-ink-muted">
-                  /{overview?.total_drives ?? 0}
-                </span>
+                <span className="text-lg font-normal text-ink-muted">/{safeTotalDrives}</span>
                 <span className="ml-1 text-[12.5px] font-medium text-ink-muted">在线</span>
               </div>
               <div className="mt-2.5 text-[12.5px] font-medium text-ink-secondary group-hover:text-ink-primary transition-colors">
                 Push 通道与同步任务
               </div>
               <div className="mt-0.5 text-xs text-ink-muted tabular-nums">
-                任务 {overview?.enabled_tasks ?? 0}/{overview?.total_tasks ?? 0} · 联动{' '}
-                {activeIntegrations} 项
+                任务 {safeEnabledTasks}/{safeTotalTasks} · 联动 {safeActiveIntegrations} 项
               </div>
             </>
           )}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MediaActivityRecord } from '../../types/dashboard';
-import { getActivityRowPresentation } from './mediaActivityHelpers';
+import { formatActivityTimestamp, getActivityRowPresentation } from './mediaActivityHelpers';
 
 function makeRecord(overrides: Partial<MediaActivityRecord> = {}): MediaActivityRecord {
   return {
@@ -93,5 +93,15 @@ describe('getActivityRowPresentation', () => {
       'added'
     );
     expect(matchingReleaseSummary.canExpandPath).toBe(false);
+  });
+
+  it('formats valid timestamps and falls back to dash for missing or invalid timestamps', () => {
+    const nowMs = Date.parse('2026-05-01T10:35:00Z');
+    expect(formatActivityTimestamp('2026-05-01T10:30:00Z', nowMs)).toBe('5 分钟前');
+    expect(formatActivityTimestamp('', nowMs)).toBe('-');
+    expect(formatActivityTimestamp('   ', nowMs)).toBe('-');
+    expect(formatActivityTimestamp(null, nowMs)).toBe('-');
+    expect(formatActivityTimestamp(undefined, nowMs)).toBe('-');
+    expect(formatActivityTimestamp('not-a-timestamp', nowMs)).toBe('-');
   });
 });

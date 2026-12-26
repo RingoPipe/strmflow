@@ -1,6 +1,11 @@
 import { memo } from 'react';
 import { Film, Star } from 'lucide-react';
 import type { DashboardMediaResp } from '../../../types/dashboard';
+import {
+  sanitizeExternalHttpUrl,
+  sanitizePosterUrl,
+  toSafeNonNegativeInt,
+} from '../dashboardHelpers';
 
 export type PosterWallItem = DashboardMediaResp['latest_items'][number];
 
@@ -17,8 +22,20 @@ export const PosterWallCard = memo(function PosterWallCard({
   imgBroken,
   onImageError,
 }: PosterWallCardProps) {
-  const posterSrc = item.poster_url?.trim() || undefined;
+  const posterSrc = sanitizePosterUrl(item.poster_url);
   const hasRealPoster = Boolean(posterSrc && !imgBroken);
+  const displayName = (typeof item.name === 'string' && item.name.trim()) || '未命名项目';
+  const libraryName = typeof item.library_name === 'string' ? item.library_name.trim() : '';
+  const validRating =
+    typeof item.rating === 'number' && Number.isFinite(item.rating) && item.rating > 0
+      ? item.rating
+      : null;
+  const validChildCount = toSafeNonNegativeInt(item.child_count);
+  const validYear =
+    typeof item.year === 'number' && Number.isFinite(item.year) && item.year > 0
+      ? Math.trunc(item.year)
+      : null;
+  const safeEmbyUrl = sanitizeExternalHttpUrl(item.emby_web_url);
   const cardClassName = 'group block w-full space-y-1.5 rounded-lg focus-visible:outline-offset-2';
 
   const content = (
@@ -27,7 +44,7 @@ export const PosterWallCard = memo(function PosterWallCard({
         {hasRealPoster && posterSrc ? (
           <img
             src={posterSrc}
-            alt={item.name}
+            alt={displayName}
             loading="lazy"
             decoding="async"
             onError={() => onImageError(itemKey, posterSrc)}
@@ -36,15 +53,15 @@ export const PosterWallCard = memo(function PosterWallCard({
         ) : (
           <div className="h-full w-full flex flex-col items-center justify-center p-2.5 text-center bg-surface-subtle">
             <Film className="h-5 w-5 text-ink-muted/60 mb-1.5" aria-hidden="true" />
-            {item.library_name && (
+            {libraryName && (
               <span className="text-[10.5px] text-ink-muted truncate max-w-full">
-                {item.library_name}
+                {libraryName}
               </span>
             )}
           </div>
         )}
 
-        {item.rating && item.rating > 0 ? (
+        {validRating !== null ? (
           <span
             className={`absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums ${
               hasRealPoster
@@ -54,11 +71,11 @@ export const PosterWallCard = memo(function PosterWallCard({
           >
             <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" aria-hidden="true" />
             <span className="sr-only">评分 </span>
-            {item.rating.toFixed(1)}
+            {validRating.toFixed(1)}
           </span>
         ) : null}
 
-        {item.child_count && item.child_count > 0 ? (
+        {validChildCount > 0 ? (
           <span
             className={`absolute top-1.5 right-1.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums ${
               hasRealPoster
@@ -66,13 +83,13 @@ export const PosterWallCard = memo(function PosterWallCard({
                 : 'border border-border-default bg-surface-card/90 text-ink-secondary'
             }`}
           >
-            {item.child_count}集
+            {validChildCount}集
           </span>
         ) : null}
 
-        {hasRealPoster && item.library_name && (
+        {hasRealPoster && libraryName && (
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent px-2 pt-5 pb-1.5">
-            <span className="text-[10px] text-white/90 truncate block">{item.library_name}</span>
+            <span className="text-[10px] text-white/90 truncate block">{libraryName}</span>
           </div>
         )}
       </div>
@@ -80,17 +97,17 @@ export const PosterWallCard = memo(function PosterWallCard({
       <div className="space-y-0.5 px-0.5">
         <div
           className={`text-xs font-medium leading-snug text-ink-primary truncate${
-            item.emby_web_url ? ' group-hover:underline group-focus-visible:underline' : ''
+            safeEmbyUrl ? ' group-hover:underline group-focus-visible:underline' : ''
           }`}
-          title={item.name}
+          title={displayName}
         >
-          {item.name}
+          {displayName}
         </div>
         <div className="text-[11px] text-ink-muted tabular-nums flex items-center justify-between">
           <span>
-            {item.year ? (
+            {validYear !== null ? (
               <>
-                {item.year}
+                {validYear}
                 <span className="sr-only"> 年</span>
               </>
             ) : (
@@ -106,14 +123,9 @@ export const PosterWallCard = memo(function PosterWallCard({
     </>
   );
 
-  if (item.emby_web_url) {
+  if (safeEmbyUrl) {
     return (
-      <a
-        href={item.emby_web_url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className={cardClassName}
-      >
+      <a href={safeEmbyUrl} target="_blank" rel="noopener noreferrer" className={cardClassName}>
         {content}
       </a>
     );

@@ -475,5 +475,69 @@ describe('MediaActivitySection', () => {
     const img = screen.getByRole('img', { name: 'Trimmed' });
     expect(img).toHaveAttribute('src', 'https://emby.example.com/p.jpg');
     expect(img).toHaveAttribute('decoding', 'async');
+
+    rerender(<MediaActivityPosterThumb url="javascript:alert(1)" title="Unsafe" tone="add" />);
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+
+    rerender(<MediaActivityPosterThumb url="/api/poster/local.jpg" title="   " tone="add" />);
+    const decorativeImg = container.querySelector('img');
+    expect(decorativeImg).toHaveAttribute('src', '/api/poster/local.jpg');
+    expect(decorativeImg).toHaveAttribute('alt', '');
+    expect(decorativeImg).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('handles missing timestamps, non-finite sizes/GC counts, unsafe URLs, empty titles, and long CJK paths accessibly', async () => {
+    const longCjkTitle =
+      '超长中文剧集名称测试用来验证布局截断不会导致横向溢出或者挤压右侧状态栏显示效果2026特别篇';
+    const malformedRec = makeRecord({
+      id: 90,
+      created_at: 'invalid-date',
+      media_title: '   ',
+      file_name: '   ',
+      rel_path: '',
+      task_name: 'Sync Task',
+      file_size: Number.POSITIVE_INFINITY,
+      meta_gc_count: Number.NaN,
+      emby_web_url: 'javascript:alert(1)',
+      poster_url: 'javascript:alert(1)',
+    });
+    const longCjkRec = makeRecord({
+      id: 91,
+      created_at: '',
+      media_title: longCjkTitle,
+      file_name: `${longCjkTitle}.S01E01.2160p.mkv`,
+      rel_path: `/极长中文目录路径/${longCjkTitle}/${longCjkTitle}.S01E01.2160p.mkv`,
+      file_size: -100,
+      meta_gc_count: -5,
+      emby_web_url: 'https://emby.example.com/item/91',
+    });
+
+    const { container } = render(
+      <MediaActivitySection
+        mediaData={{
+          emby_connected: true,
+          emby_summaries: [],
+          latest_items: [],
+          recent_added: [malformedRec, longCjkRec],
+          recent_deleted: null as unknown as MediaActivityRecord[],
+          today_added_count: 2,
+          today_deleted_count: 0,
+        }}
+        loadingMedia={false}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('未命名媒体')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '未命名媒体' })).not.toBeInTheDocument();
+    expect(screen.getAllByText('-')).toHaveLength(2);
+    expect(screen.queryByText(/GC /)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: longCjkTitle })).toHaveAttribute('title', longCjkTitle);
+    expect(screen.getByText('暂无删除与回收记录')).toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

@@ -1,11 +1,18 @@
 import { useId, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { MediaActivityRecord } from '../../types/dashboard';
-import { formatShortTime } from '../../utils/format';
 import { CollapsiblePanel } from '../ui/CollapsiblePanel';
-import { formatDashboardBytes } from './dashboardHelpers';
+import {
+  formatDashboardBytes,
+  sanitizeExternalHttpUrl,
+  toSafeNonNegativeInt,
+} from './dashboardHelpers';
 import { MediaActivityPosterThumb } from './MediaActivityPosterThumb';
-import { getActivityRowPresentation, type ActivityFeedKind } from './mediaActivityHelpers';
+import {
+  formatActivityTimestamp,
+  getActivityRowPresentation,
+  type ActivityFeedKind,
+} from './mediaActivityHelpers';
 
 interface MediaActivityRowProps {
   rec: MediaActivityRecord;
@@ -18,18 +25,29 @@ export function MediaActivityRow({ rec, kind }: MediaActivityRowProps) {
   const { tone, statusLabel, dotClassName, secondaryLabel, fullPathLabel, canExpandPath } =
     getActivityRowPresentation(rec, kind);
   const isExpanded = canExpandPath && expanded;
-  const displayTitle = rec.media_title || rec.file_name;
+  const displayTitle =
+    (typeof rec.media_title === 'string' && rec.media_title.trim()) ||
+    (typeof rec.file_name === 'string' && rec.file_name.trim()) ||
+    (typeof rec.rel_path === 'string' && rec.rel_path.trim()) ||
+    '未命名媒体';
+  const safeEmbyUrl = sanitizeExternalHttpUrl(rec.emby_web_url);
+  const episodeLabel = typeof rec.episode_label === 'string' ? rec.episode_label.trim() : '';
+  const metaGcCount = toSafeNonNegativeInt(rec.meta_gc_count);
+  const taskName = typeof rec.task_name === 'string' ? rec.task_name.trim() : '';
+  const formattedSize = formatDashboardBytes(rec.file_size);
+  const formattedTime = formatActivityTimestamp(rec.created_at);
 
   return (
     <div className="group flex items-center gap-3.5 px-4 py-3 hover:bg-surface-subtle/60 transition-colors duration-100">
       <MediaActivityPosterThumb url={rec.poster_url} title={displayTitle} tone={tone} />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-1.5 min-w-0">
-          {rec.emby_web_url ? (
+          {safeEmbyUrl ? (
             <a
-              href={rec.emby_web_url}
+              href={safeEmbyUrl}
               target="_blank"
               rel="noopener noreferrer"
+              title={displayTitle}
               className="font-semibold text-[13.5px] text-ink-primary hover:underline rounded-sm focus-visible:outline-offset-2 truncate inline-flex items-center gap-1"
             >
               <span className="truncate">{displayTitle}</span>
@@ -39,20 +57,23 @@ export function MediaActivityRow({ rec, kind }: MediaActivityRowProps) {
               />
             </a>
           ) : (
-            <span className="font-semibold text-[13.5px] text-ink-primary truncate">
+            <span
+              title={displayTitle}
+              className="font-semibold text-[13.5px] text-ink-primary truncate"
+            >
               {displayTitle}
             </span>
           )}
-          {rec.episode_label && (
+          {episodeLabel && (
             <span className="text-xs text-ink-muted tabular-nums shrink-0 inline-flex items-center gap-1">
               <span aria-hidden="true">·</span>
-              <span>{rec.episode_label}</span>
+              <span>{episodeLabel}</span>
             </span>
           )}
-          {rec.meta_gc_count > 0 && (
+          {metaGcCount > 0 && (
             <span className="text-xs text-ink-muted tabular-nums shrink-0 inline-flex items-center gap-1">
               <span aria-hidden="true">·</span>
-              <span>GC {rec.meta_gc_count}</span>
+              <span>GC {metaGcCount}</span>
             </span>
           )}
         </div>
@@ -74,24 +95,24 @@ export function MediaActivityRow({ rec, kind }: MediaActivityRowProps) {
             ) : (
               <span className="min-w-0 truncate">{secondaryLabel}</span>
             ))}
-          {rec.task_name && (
+          {taskName && (
             <>
               {secondaryLabel && (
                 <span aria-hidden="true" className="shrink-0">
                   ·
                 </span>
               )}
-              <span className="min-w-0 truncate">{rec.task_name}</span>
+              <span className="min-w-0 truncate">{taskName}</span>
             </>
           )}
-          {rec.file_size > 0 && (
+          {formattedSize && (
             <>
-              {(secondaryLabel || rec.task_name) && (
+              {(secondaryLabel || taskName) && (
                 <span aria-hidden="true" className="shrink-0">
                   ·
                 </span>
               )}
-              <span className="shrink-0">{formatDashboardBytes(rec.file_size)}</span>
+              <span className="shrink-0">{formattedSize}</span>
             </>
           )}
         </div>
@@ -113,7 +134,7 @@ export function MediaActivityRow({ rec, kind }: MediaActivityRowProps) {
           <span>{statusLabel}</span>
         </div>
         <div className="mt-0.5 text-[11px] sm:text-[11.5px] text-ink-muted tabular-nums whitespace-nowrap">
-          {formatShortTime(rec.created_at)}
+          {formattedTime}
         </div>
       </div>
     </div>

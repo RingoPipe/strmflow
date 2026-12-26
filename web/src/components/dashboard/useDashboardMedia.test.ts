@@ -269,4 +269,89 @@ describe('useDashboardMedia', () => {
       await Promise.resolve();
     });
   });
+
+  it('ignores stale rejections when a newer poll succeeds and guards against malformed payloads', async () => {
+    let rejectFirst: ((reason: unknown) => void) | undefined;
+    const firstPromise = new Promise<DashboardMediaResp>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+
+    vi.spyOn(authApi, 'getDashboardMedia')
+      .mockReturnValueOnce(firstPromise)
+      .mockResolvedValueOnce(SNAPSHOT_1)
+      .mockResolvedValueOnce(null as unknown as DashboardMediaResp);
+
+    const { result } = renderHook(() => useDashboardMedia());
+
+    await act(async () => {
+      result.current.triggerMediaPoll();
+    });
+    await waitFor(() => {
+      expect(result.current.mediaData).toEqual(SNAPSHOT_1);
+      expect(result.current.mediaError).toBeNull();
+    });
+
+    await act(async () => {
+      rejectFirst?.(new Error('stale timeout'));
+      await Promise.resolve();
+    });
+    expect(result.current.mediaData).toEqual(SNAPSHOT_1);
+    expect(result.current.mediaError).toBeNull();
+
+    await act(async () => {
+      result.current.triggerMediaPoll();
+    });
+    await waitFor(() => {
+      expect(result.current.mediaError).toBe('媒体数据格式异常');
+    });
+    expect(result.current.mediaData).toEqual(SNAPSHOT_1);
+  });
+
+  it('does not leak force flag when triggerMediaPoll(true) is called while document is hidden', async () => {
+    const getMediaSpy = vi
+      .spyOn(authApi, 'getDashboardMedia')
+      .mockResolvedValueOnce(SNAPSHOT_1)
+      .mockResolvedValueOnce(SNAPSHOT_2);
+
+    const { result } = renderHook(() => useDashboardMedia());
+    await waitFor(() => {
+      expect(result.current.mediaData).toEqual(SNAPSHOT_1);
+    });
+
+    try {
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'hidden',
+        configurable: true,
+        writable: true,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      act(() => {
+        result.current.triggerMediaPoll(true);
+      });
+      expect(getMediaSpy).toHaveBeenCalledTimes(1);
+
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'visible',
+        configurable: true,
+        writable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(getMediaSpy).toHaveBeenCalledTimes(2);
+      });
+      expect(getMediaSpy.mock.calls[1]?.[0]).not.toHaveProperty('force');
+    } finally {
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'visible',
+        configurable: true,
+        writable: true,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  });
 });

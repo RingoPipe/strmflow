@@ -7,6 +7,9 @@ import {
   filterVisibleWall,
   formatActivitySecondaryLabel,
   formatDashboardBytes,
+  sanitizeExternalHttpUrl,
+  sanitizePosterUrl,
+  toSafeNonNegativeInt,
 } from './dashboardHelpers';
 
 function makeMediaResp(overrides: Partial<DashboardMediaResp> = {}): DashboardMediaResp {
@@ -431,5 +434,99 @@ describe('dashboardHelpers', () => {
       'no-year',
       'with-year',
     ]);
+  });
+
+  it('sanitizes counts and URLs and guards malformed media/config payloads', () => {
+    expect(toSafeNonNegativeInt(42.9)).toBe(42);
+    expect(toSafeNonNegativeInt(-5)).toBe(0);
+    expect(toSafeNonNegativeInt(Number.NaN)).toBe(0);
+    expect(toSafeNonNegativeInt(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(toSafeNonNegativeInt('10')).toBe(0);
+
+    expect(sanitizeExternalHttpUrl('  https://emby.example.com/web  ')).toBe(
+      'https://emby.example.com/web'
+    );
+    expect(sanitizeExternalHttpUrl('http://localhost:8096')).toBe('http://localhost:8096');
+    expect(sanitizeExternalHttpUrl('javascript:alert(1)')).toBeUndefined();
+    expect(sanitizeExternalHttpUrl('data:text/html,<script>')).toBeUndefined();
+    expect(sanitizeExternalHttpUrl('   ')).toBeUndefined();
+    expect(sanitizeExternalHttpUrl('/relative/path')).toBeUndefined();
+
+    expect(sanitizePosterUrl('/api/poster/123.jpg')).toBe('/api/poster/123.jpg');
+    expect(sanitizePosterUrl('  https://cdn.example.com/p.jpg  ')).toBe(
+      'https://cdn.example.com/p.jpg'
+    );
+    expect(sanitizePosterUrl('//evil.example.com/p.jpg')).toBeUndefined();
+    expect(sanitizePosterUrl('javascript:alert(1)')).toBeUndefined();
+    expect(sanitizePosterUrl('   ')).toBeUndefined();
+
+    const malformedMedia = {
+      emby_connected: true,
+      emby_summaries: [
+        null,
+        {
+          server_id: 's1',
+          server_name: 'Bad Counts',
+          public_host: '',
+          emby_server_uid: 'u1',
+          movie_count: Number.NaN,
+          series_count: -10,
+          episode_count: Number.POSITIVE_INFINITY,
+          libraries: [
+            null,
+            { name: '   ', item_id: 'l0', locations: [] },
+            { name: ' 电影 ', item_id: 'l1', locations: [] },
+          ],
+        },
+        {
+          server_id: 's2',
+          server_name: 'Valid',
+          public_host: '',
+          emby_server_uid: 'u2',
+          movie_count: 4.8,
+          series_count: 2,
+          episode_count: 15,
+          libraries: null,
+        },
+      ],
+      latest_items: [
+        null,
+        {
+          server_id: 's1',
+          server_name: 'Main',
+          emby_server_uid: 'u1',
+          item_id: 'it-1',
+          name: undefined,
+          item_type: undefined,
+          year: Number.NaN,
+          library_id: 'l1',
+          library_name: ' 电影 ',
+          date_created: '',
+          has_primary_image: false,
+        },
+      ],
+      recent_added: [],
+      recent_deleted: [],
+      today_added_count: 0,
+      today_deleted_count: 0,
+    } as unknown as DashboardMediaResp;
+
+    expect(computeMediaMetrics(malformedMedia)).toEqual({
+      totalSeries: 2,
+      totalEpisodes: 15,
+      totalMovies: 4,
+      allLibraries: ['电影'],
+    });
+    expect(filterVisibleWall(malformedMedia, 'ALL')).toHaveLength(1);
+    expect(filterVisibleWall(malformedMedia, '电影')).toHaveLength(1);
+
+    expect(countActiveIntegrations(null)).toBe(0);
+    expect(
+      countActiveIntegrations({
+        ...makeConfig(),
+        emby_servers: null,
+        rclone_targets: undefined,
+      } as unknown as ReturnType<typeof makeConfig>)
+    ).toBe(0);
   });
 });

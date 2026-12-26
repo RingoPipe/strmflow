@@ -25,7 +25,8 @@ export function MediaActivityFeedPanel({
   onNavigateRecords,
 }: MediaActivityFeedPanelProps) {
   const headingId = useId();
-  const visibleRecords = records?.slice(0, MAX_ACTIVITY_FEED_ITEMS) ?? [];
+  const safeRecords = Array.isArray(records) ? records : [];
+  const visibleRecords = safeRecords.slice(0, MAX_ACTIVITY_FEED_ITEMS);
   const hasRecords = !isLoading && visibleRecords.length > 0;
 
   return (
@@ -42,7 +43,7 @@ export function MediaActivityFeedPanel({
             aria-live="polite"
             className="rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ink-secondary tabular-nums"
           >
-            {records?.length ?? 0}
+            {safeRecords.length}
           </span>
         </div>
         <button

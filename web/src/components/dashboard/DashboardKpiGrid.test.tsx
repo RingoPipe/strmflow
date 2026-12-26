@@ -395,4 +395,53 @@ describe('DashboardKpiGrid', () => {
     expect(screen.getByText('Emby 媒体库规模')).toBeInTheDocument();
     expect(screen.getByText('今日媒体变更')).toBeInTheDocument();
   });
+
+  it('guards NaN/Infinity/negative KPI counts, applies tabular-nums to Emby subtitle, and passes axe', async () => {
+    const { container } = render(
+      <DashboardKpiGrid
+        overview={makeOverview({
+          uptime_display: '   ',
+          total_indexed_nodes: Number.NaN,
+          total_accounts: -4,
+          active_watches: Number.POSITIVE_INFINITY,
+          total_drives: -2,
+          enabled_tasks: Number.NaN,
+          total_tasks: Number.POSITIVE_INFINITY,
+        })}
+        config={makeConfig({
+          server: {
+            ...makeConfig().server,
+            debounce_seconds: -10,
+          },
+        })}
+        mediaData={{
+          ...CONNECTED_MEDIA,
+          today_added_count: Number.NaN,
+          today_deleted_count: -7,
+          recent_added: null as unknown as DashboardMediaResp['recent_added'],
+          recent_deleted: undefined as unknown as DashboardMediaResp['recent_deleted'],
+        }}
+        totalSeries={Number.NaN}
+        totalEpisodes={Number.POSITIVE_INFINITY}
+        totalMovies={-3}
+        activeIntegrations={Number.NaN}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('连续运行 -')).toBeInTheDocument();
+    expect(screen.getByText('已索引 0 节点')).toBeInTheDocument();
+    expect(screen.getByText('防抖 0s · 授权账号 0')).toBeInTheDocument();
+    const embySubtitle = screen.getByText('剧集 0 部 · 电影 0 部');
+    expect(embySubtitle).toHaveClass('tabular-nums');
+    expect(screen.getByText('+0')).toBeInTheDocument();
+    expect(screen.getByText('-0')).toBeInTheDocument();
+    expect(screen.getByText('近期待查：新增 0 · 删除 0')).toBeInTheDocument();
+    expect(screen.getByText('任务 0/0 · 联动 0 项')).toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });

@@ -496,4 +496,58 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('sanitizes unsafe URLs, guards non-finite rating/year/child_count, and truncates long CJK library names', async () => {
+    const longLib = '这是一个非常非常长的中文媒体库分类名称用于验证筛选按钮不会溢出';
+    const mediaData = makeMediaResp();
+    mediaData.emby_summaries = [
+      {
+        server_id: 'emby-1',
+        server_name: 'Unsafe Host',
+        public_host: 'javascript:alert(1)',
+        emby_server_uid: 'uid-1',
+        movie_count: 1,
+        series_count: 0,
+        episode_count: 0,
+        libraries: [],
+      },
+    ];
+    mediaData.latest_items = [
+      {
+        ...mediaData.latest_items[0],
+        name: '   ',
+        item_type: 'Series',
+        year: Number.NaN,
+        rating: Number.POSITIVE_INFINITY,
+        child_count: Number.POSITIVE_INFINITY,
+        library_name: longLib,
+        poster_url: 'javascript:alert(1)',
+        emby_web_url: 'javascript:alert(1)',
+      },
+    ];
+
+    const { container } = render(
+      <MediaPosterWall
+        mediaData={mediaData}
+        loadingMedia={false}
+        allLibraries={[longLib, 'Movies']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('link', { name: '打开 Emby' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(screen.getByText('未命名项目')).toBeInTheDocument();
+    expect(screen.queryByText(/Infinity/)).not.toBeInTheDocument();
+    expect(screen.getByText('年份未知')).toHaveClass('sr-only');
+
+    const longLibBtn = screen.getByRole('button', { name: longLib });
+    expect(longLibBtn).toHaveAttribute('title', longLib);
+    expect(longLibBtn).toHaveClass('max-w-[12rem]');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });
