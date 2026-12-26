@@ -5,20 +5,29 @@ import { findAdjacentTabbable, findInitialFocusMenuItem } from './focusNavigatio
 interface UsePopoverMenuFocusParams {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  disabled?: boolean;
   onCloseAutoFocus?: (event: Event) => void;
 }
 
 export function usePopoverMenuFocus({
   open,
   onOpenChange,
+  disabled = false,
   onCloseAutoFocus,
 }: UsePopoverMenuFocusParams) {
   const isControlled = open !== undefined;
   const [internalOpen, setInternalOpen] = useState(false);
-  const resolvedOpen = isControlled ? open : internalOpen;
+  const resolvedOpen = isControlled ? open : disabled ? false : internalOpen;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const tabDirectionRef = useRef<1 | -1 | null>(null);
+
+  useEffect(() => {
+    if (disabled && !isControlled && internalOpen) {
+      setInternalOpen(false);
+      onOpenChange?.(false);
+    }
+  }, [disabled, isControlled, internalOpen, onOpenChange]);
 
   useEffect(() => {
     if (resolvedOpen) {

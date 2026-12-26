@@ -639,4 +639,32 @@ describe('LazyModalPresence', () => {
     );
     expect(scrollBody?.contains(subheader)).toBe(false);
   });
+
+  it('exposes aria-busy when busy is true and restores focus if an open Modal unmounts directly', () => {
+    function DirectUnmountHarness({ mounted, busy }: { mounted: boolean; busy: boolean }) {
+      return (
+        <div>
+          <button type="button">触发按钮</button>
+          {mounted && (
+            <Modal open title="直卸测试弹窗" busy={busy} onClose={vi.fn()}>
+              <button type="button">弹窗内按钮</button>
+            </Modal>
+          )}
+        </div>
+      );
+    }
+
+    const { rerender } = render(<DirectUnmountHarness mounted={false} busy={false} />);
+    const trigger = screen.getByRole('button', { name: '触发按钮' });
+    trigger.focus();
+    expect(trigger).toHaveFocus();
+
+    rerender(<DirectUnmountHarness mounted busy />);
+    const dialog = screen.getByRole('dialog', { name: '直卸测试弹窗' });
+    expect(dialog).toHaveAttribute('aria-busy', 'true');
+
+    rerender(<DirectUnmountHarness mounted={false} busy={false} />);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
 });

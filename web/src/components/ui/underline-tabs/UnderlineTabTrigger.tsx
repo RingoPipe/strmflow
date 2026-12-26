@@ -7,6 +7,7 @@ interface UnderlineTabTriggerProps<T extends string> {
   tabId: string;
   panelId: string;
   isActive: boolean;
+  isTabStop: boolean;
   indicatorReady: boolean;
   onTriggerRef: (key: string, el: HTMLButtonElement | null) => void;
 }
@@ -16,6 +17,7 @@ export function UnderlineTabTrigger<T extends string>({
   tabId,
   panelId,
   isActive,
+  isTabStop,
   indicatorReady,
   onTriggerRef,
 }: UnderlineTabTriggerProps<T>) {
@@ -24,7 +26,7 @@ export function UnderlineTabTrigger<T extends string>({
       ref={(el) => onTriggerRef(tab.key, el)}
       value={tab.key}
       id={tabId}
-      tabIndex={isActive ? 0 : -1}
+      tabIndex={isTabStop ? 0 : -1}
       aria-controls={isActive ? panelId : undefined}
       className={`relative shrink-0 whitespace-nowrap min-h-[44px] lg:min-h-0 pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t ${
         isActive ? 'text-ink-primary font-semibold' : 'text-ink-muted hover:text-ink-primary'

@@ -140,6 +140,7 @@ export function PathDisplay({
           sideOffset={6}
           collisionPadding={12}
           onEscapeKeyDown={(e) => {
+            e.preventDefault();
             e.stopPropagation();
             pinnedByClickRef.current = false;
             wasPinnedAtPointerDownRef.current = false;

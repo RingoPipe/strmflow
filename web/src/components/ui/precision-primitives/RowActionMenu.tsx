@@ -40,9 +40,11 @@ export function RowActionMenu({
         </button>
       }
     >
-      {items.map((item) => (
+      {items.map((item, idx) => (
         <Fragment key={item.key}>
-          {item.separatorBefore && <PopoverMenuSeparator className="my-1 h-px bg-border-subtle" />}
+          {idx > 0 && item.separatorBefore && (
+            <PopoverMenuSeparator className="my-1 h-px bg-border-subtle" />
+          )}
           <PopoverMenuItem
             disabled={item.disabled}
             variant={item.danger ? 'danger' : 'default'}

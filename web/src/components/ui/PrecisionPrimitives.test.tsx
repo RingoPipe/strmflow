@@ -657,4 +657,49 @@ describe('PrecisionPrimitives', () => {
     await user.keyboard('{Home}');
     expect(dayBtn).toHaveFocus();
   });
+
+  it('ignores modifier-key shortcuts on SegmentedControl, prevents focus clipping on clickable MetricStripCell, and skips leading RowActionMenu separators', async () => {
+    const user = userEvent.setup();
+    const onSegmentChange = vi.fn();
+
+    render(
+      <div>
+        <SegmentedControl
+          ariaLabel="筛选周期"
+          value="day"
+          onChange={onSegmentChange}
+          options={[
+            { value: 'day', label: '按天' },
+            { value: 'week', label: '按周' },
+          ]}
+        />
+        <MetricStrip columns={2}>
+          <MetricStripCell label="健康任务" value="12" onClick={vi.fn()} />
+        </MetricStrip>
+        <RowActionMenu
+          ariaLabel="首项分隔测试"
+          items={[
+            { key: 'first', label: '首项', separatorBefore: true, onSelect: vi.fn() },
+            { key: 'second', label: '次项', separatorBefore: true, onSelect: vi.fn() },
+          ]}
+        />
+      </div>
+    );
+
+    const dayBtn = screen.getByRole('button', { name: '按天' });
+    dayBtn.focus();
+    fireEvent.keyDown(dayBtn, { key: 'ArrowRight', altKey: true });
+    fireEvent.keyDown(dayBtn, { key: 'End', ctrlKey: true });
+    fireEvent.keyDown(dayBtn, { key: 'ArrowLeft', metaKey: true });
+    expect(dayBtn).toHaveFocus();
+    expect(onSegmentChange).not.toHaveBeenCalled();
+
+    const metricBtn = screen.getByRole('button', { name: /健康任务/ });
+    expect(metricBtn).toHaveClass('focus-visible:outline-offset-[-2px]');
+
+    await user.click(screen.getByRole('button', { name: '首项分隔测试' }));
+    const menu = await screen.findByRole('menu', { name: '首项分隔测试' });
+    const directChildRoles = Array.from(menu.children).map((el) => el.getAttribute('role'));
+    expect(directChildRoles).toEqual(['menuitem', 'separator', 'menuitem']);
+  });
 });

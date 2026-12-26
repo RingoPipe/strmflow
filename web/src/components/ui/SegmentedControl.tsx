@@ -25,10 +25,11 @@ export function SegmentedControl<T extends string>({
   className = '',
 }: SegmentedControlProps<T>) {
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  buttonRefs.current.length = options.length;
   const padCls = size === 'xs' ? 'px-2 py-1 text-[11.5px]' : 'px-2.5 py-1 text-xs';
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
-    if (options.length <= 1) return;
+    if (options.length <= 1 || event.altKey || event.ctrlKey || event.metaKey) return;
     let nextIndex: number | null = null;
     if (event.key === 'ArrowRight') {
       nextIndex = (index + 1) % options.length;

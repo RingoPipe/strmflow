@@ -187,6 +187,10 @@ describe('SecretInput', () => {
     expect(input).toHaveValue('');
     expect(input).toHaveFocus();
 
+    await user.type(input, 'new_tok');
+    expect(screen.getByRole('button', { name: '复制' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '已复制' })).not.toBeInTheDocument();
+
     expect(writeTextSpy).toHaveBeenCalledTimes(2);
     document.execCommand = originalExecCommand;
   });

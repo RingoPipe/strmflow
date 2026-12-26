@@ -60,4 +60,22 @@ describe('IconButton', () => {
     await user.click(btn);
     expect(onClick).not.toHaveBeenCalled();
   });
+
+  it('hides icons inside React.Fragment children without warning', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      render(
+        <IconButton label="刷新列表" onClick={vi.fn()}>
+          <>
+            <svg data-testid="fragment-icon" viewBox="0 0 16 16" />
+          </>
+        </IconButton>
+      );
+
+      expect(screen.getByTestId('fragment-icon')).toHaveAttribute('aria-hidden', 'true');
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
