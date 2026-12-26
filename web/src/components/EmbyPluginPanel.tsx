@@ -25,6 +25,10 @@ const TAB_LABELS: Record<EmbyPluginTab, string> = {
   moviepilot: '识别与 MP 联动',
 };
 
+async function persistAppConfig(next: AppConfig): Promise<void> {
+  await saveAppConfig(next);
+}
+
 interface EmbyPluginPanelProps {
   presetAuditTaskId?: string;
   onClearPresetAuditTaskId?: () => void;
@@ -55,10 +59,7 @@ function EmbyPluginPanelContent({
   onClearPresetAuditTaskId?: () => void;
 }) {
   const tasks = useTasks();
-  const handleSaveConfig = async (next: AppConfig) => {
-    await saveAppConfig(next);
-  };
-  const state = useEmbyPluginState({ config, onSaveConfig: handleSaveConfig });
+  const state = useEmbyPluginState({ config, onSaveConfig: persistAppConfig });
   const { setTab } = state;
 
   useEffect(() => {
@@ -85,6 +86,7 @@ function EmbyPluginPanelContent({
             <button
               type="button"
               disabled={state.savingWebhook || !state.isWebhookDirty}
+              aria-busy={state.savingWebhook || undefined}
               onClick={state.saveWebhookConfig}
               className={btnPrimaryCls}
             >
@@ -95,6 +97,7 @@ function EmbyPluginPanelContent({
             <button
               type="button"
               disabled={state.savingMp || !state.isMpDirty}
+              aria-busy={state.savingMp || undefined}
               onClick={state.saveMpConfig}
               className={btnPrimaryCls}
             >

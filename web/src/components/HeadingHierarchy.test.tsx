@@ -2,11 +2,27 @@ import { createRef } from 'react';
 import { render, screen } from '@testing-library/react';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import { makeAccount, makeConfig, makeDrive, makePool, makeTask } from '../test/fixtures';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import {
+  installFetchRouter,
+  makeAccount,
+  makeConfig,
+  makeDrive,
+  makeOverview,
+  makePool,
+  makeTask,
+} from '../test/fixtures';
 import { AppHeader } from './shell/AppHeader';
 import { ConfirmProvider } from './ui/ConfirmDialog';
 import { PageHeader } from './ui/PageHeader';
 import { AccountPoolTab } from './AccountPoolTab';
+import { DashboardPanel } from './DashboardPanel';
+import { DrivesPanel } from './DrivesPanel';
+import { EmbyPluginPanel } from './EmbyPluginPanel';
+import { LogsCenterPanel } from './LogsCenterPanel';
+import { OAuthStudioPanel } from './OAuthStudioPanel';
+import { StoragePanel } from './StoragePanel';
+import { TasksPanel } from './TasksPanel';
 import { DrivesListTable } from './drives/list/DrivesListTable';
 import { DuplicatesTable } from './drives/DuplicatesTable';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
@@ -303,5 +319,113 @@ describe('Heading hierarchy across primary views', () => {
       <CustomNotifyTab value={cfg.custom_notify} onChange={vi.fn()} />
     );
     await expectValidHeadingHierarchy(customContainer, '消息与 Webhook', '自定义 HTTP 通知配置');
+  });
+
+  it('enforces sole h1, valid heading hierarchy, and zero axe violations on top-level panel wrappers', async () => {
+    installFetchRouter({
+      'GET /api/dashboard/media': () => ({
+        emby_connected: false,
+        emby_summaries: [],
+        latest_items: [],
+        recent_added: [],
+        recent_deleted: [],
+        today_added_count: 0,
+        today_deleted_count: 0,
+      }),
+      'GET /api/logs': () => [],
+      'GET /api/history': () => [],
+    });
+
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      accounts: [makeAccount()],
+      pools: [makePool()],
+      accountHealth: [],
+      accountDriveRoles: [],
+      drives: [makeDrive()],
+      tasks: [makeTask()],
+      approvals: [],
+    });
+
+    const cases: Array<{
+      name: string;
+      expectedH1: string;
+      expectedH2: string;
+      element: React.ReactNode;
+    }> = [
+      {
+        name: 'DashboardPanel',
+        expectedH1: '仪表盘',
+        expectedH2: '需要处理',
+        element: <DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />,
+      },
+      {
+        name: 'DrivesPanel',
+        expectedH1: '网盘与目录树',
+        expectedH2: '已接入网盘',
+        element: <DrivesPanel activeJobs={[]} onCreateTaskFromFolders={vi.fn()} />,
+      },
+      {
+        name: 'EmbyPluginPanel',
+        expectedH1: '媒体服务器',
+        expectedH2: 'Emby / Jellyfin 服务器',
+        element: <EmbyPluginPanel />,
+      },
+      {
+        name: 'LogsCenterPanel (logs)',
+        expectedH1: '运行日志',
+        expectedH2: '实时日志流',
+        element: <LogsCenterPanel mode="logs" />,
+      },
+      {
+        name: 'LogsCenterPanel (records)',
+        expectedH1: '执行记录',
+        expectedH2: '执行批次记录',
+        element: <LogsCenterPanel mode="records" />,
+      },
+      {
+        name: 'OAuthStudioPanel',
+        expectedH1: '账号授权',
+        expectedH2: '已授权账号',
+        element: <OAuthStudioPanel activeJobs={[]} />,
+      },
+      {
+        name: 'StoragePanel',
+        expectedH1: '挂载与缓存',
+        expectedH2: 'Rclone RC 实例',
+        element: <StoragePanel />,
+      },
+      {
+        name: 'TasksPanel',
+        expectedH1: '同步任务',
+        expectedH2: '同步任务清单',
+        element: (
+          <TasksPanel
+            activeJobs={[]}
+            presetDraft={null}
+            onClearPresetDraft={vi.fn()}
+            onOpenDriveDuplicates={vi.fn()}
+          />
+        ),
+      },
+    ];
+
+    for (const tc of cases) {
+      const { container, unmount } = render(
+        <ConfirmProvider>
+          <main>{tc.element}</main>
+        </ConfirmProvider>
+      );
+      const h1s = screen.getAllByRole('heading', { level: 1 });
+      expect(h1s, `${tc.name} should expose a sole h1`).toHaveLength(1);
+      expect(h1s[0]).toHaveTextContent(tc.expectedH1);
+      expect(screen.getByRole('heading', { level: 2, name: tc.expectedH2 })).toBeInTheDocument();
+
+      const results = await axe.run(container, {
+        rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },
+      });
+      expect(results.violations, `${tc.name} axe violations`).toEqual([]);
+      unmount();
+    }
   });
 });

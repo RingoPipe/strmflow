@@ -11,6 +11,10 @@ import { STORAGE_TAB_LABELS, buildStorageTabs } from './storage/storagePanelTabs
 import { useStoragePanel } from './storage/useStoragePanel';
 import type { AppConfig } from '../types/config';
 
+async function persistAppConfig(next: AppConfig): Promise<void> {
+  await saveAppConfig(next);
+}
+
 export function StoragePanel() {
   const config = useAppConfig();
   if (!config) return null;
@@ -19,10 +23,7 @@ export function StoragePanel() {
 
 function StoragePanelContent({ config }: { config: AppConfig }) {
   const tasks = useTasks();
-  const handleSaveConfig = async (next: AppConfig) => {
-    await saveAppConfig(next);
-  };
-  const ctrl = useStoragePanel({ config, tasks, onSaveConfig: handleSaveConfig });
+  const ctrl = useStoragePanel({ config, tasks, onSaveConfig: persistAppConfig });
   const tabsPrefix = useId();
   useSubPageTitle(STORAGE_TAB_LABELS[ctrl.tab]);
 

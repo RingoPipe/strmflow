@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
 import { FileManagerPanel } from './FileManagerPanel';
 import { ConfirmProvider } from './ui/ConfirmDialog';
 import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
@@ -147,5 +148,53 @@ describe('FileManagerPanel single rename, delete confirmation, and transfer flow
       expect(moveCall?.body.dst_medium).toBe('local');
       expect(moveCall?.body.item_ids).toEqual(['gd-file-1']);
     });
+  });
+
+  it('wires onNavigate to media-migrate and passes heading and axe accessibility checks', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const localMedium = makeMedium({
+      id: 'local:/data/strm',
+      medium: 'local',
+      group: 'local',
+      drive_id: '',
+      label: '本地 STRM',
+      subtitle: '/data/strm',
+      root_path: '/data/strm',
+    });
+
+    installFetchRouter({
+      'GET /api/fm/media': () => [localMedium],
+      'GET /api/fm/list': () => ({
+        medium: 'local',
+        drive_id: '',
+        current_path: '/data/strm',
+        current_id: '/data/strm',
+        source: 'local',
+        read_only: false,
+        breadcrumbs: [{ name: '本地 STRM', path: '/data/strm', id: '/data/strm' }],
+        entries: [makeFmEntry({ id: 'f-1', name: 'Demo.mkv', path: '/data/strm/Demo.mkv' })],
+      }),
+    });
+
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
+    const { container } = render(
+      <ConfirmProvider>
+        <main>
+          <FileManagerPanel onNavigate={onNavigate} />
+        </main>
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByText('Demo.mkv')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: '文件管理' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /媒体迁移/ }));
+    expect(onNavigate).toHaveBeenCalledWith('media-migrate');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

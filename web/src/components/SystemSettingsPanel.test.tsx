@@ -15,11 +15,12 @@ function renderSettings(options?: {
   onSaveConfig?: (next: AppConfig, opts?: { restore?: boolean }) => Promise<void>;
 }) {
   const initialConfig = options?.config ?? makeConfig();
-  const onSaveConfig =
+  const onSaveConfig = vi.fn<(next: AppConfig, opts?: { restore?: boolean }) => Promise<void>>(
     options?.onSaveConfig ??
-    vi.fn(async () => {
-      // default no-op resolved save
-    });
+      (async () => {
+        // default no-op resolved save
+      })
+  );
 
   setAppDomainsStateForTest({ config: initialConfig });
   vi.spyOn(authApi, 'saveConfig').mockImplementation(async (next, opts) => {
@@ -70,7 +71,7 @@ describe('SystemSettingsPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    const saved = onSaveConfig.mock.calls[0][0];
     expect(saved.server.restrict_to_domain).toBe(true);
     expect(saved.auth.api_token.length).toBeGreaterThan(0);
     expect(getToasts()).toContainEqual(
@@ -108,7 +109,7 @@ describe('SystemSettingsPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    const saved = onSaveConfig.mock.calls[0][0];
     expect(saved.server.public_url).toBe('https://media.example.org///');
     expect(saved.strm_defaults?.default_strm_mode).toBe('local');
     expect(saved.strm_defaults?.default_cloud_link_type).toBe('alist');
@@ -248,9 +249,10 @@ describe('SystemSettingsPanel', () => {
     }
 
     // Upload invalid JSON -> error toast
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(fileInput).not.toBeNull();
     const badFile = new File(['{not valid json'], 'broken.json', { type: 'application/json' });
-    await user.upload(fileInput, badFile);
+    await user.upload(fileInput!, badFile);
 
     await waitFor(() => {
       expect(getToasts()).toContainEqual(
@@ -273,11 +275,12 @@ describe('SystemSettingsPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    expect((onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][1]).toBeUndefined();
+    expect(onSaveConfig.mock.calls[0][1]).toBeUndefined();
 
     // Backup restore passes { restore: true }
     await user.click(screen.getByRole('button', { name: /配置备份与恢复/ }));
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(fileInput).not.toBeNull();
     const restoredCfg = makeConfig({
       oauth_draft: {
         ...makeConfig().oauth_draft,
@@ -287,15 +290,12 @@ describe('SystemSettingsPanel', () => {
     const backupFile = new File([JSON.stringify(restoredCfg)], 'backup.json', {
       type: 'application/json',
     });
-    await user.upload(fileInput, backupFile);
+    await user.upload(fileInput!, backupFile);
 
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(2);
     });
-    expect((onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[1]).toEqual([
-      restoredCfg,
-      { restore: true },
-    ]);
+    expect(onSaveConfig.mock.calls[1]).toEqual([restoredCfg, { restore: true }]);
     expect(getToasts()).toContainEqual(
       expect.objectContaining({ type: 'success', text: '配置已恢复' })
     );
@@ -326,7 +326,7 @@ describe('SystemSettingsPanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    const savedArg = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    const savedArg = onSaveConfig.mock.calls[0][0];
     expect(savedArg.server.brand_icon).toBe('monochrome-loop');
   });
 

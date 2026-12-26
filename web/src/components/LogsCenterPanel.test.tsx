@@ -85,7 +85,9 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     expect(mediaTab).toHaveAttribute('aria-selected', 'false');
     expect(screen.getByRole('tabpanel', { name: /执行批次记录/ })).toBeInTheDocument();
 
-    batchesTab.focus();
+    act(() => {
+      batchesTab.focus();
+    });
     await user.keyboard('{ArrowRight}');
     expect(mediaTab).toHaveFocus();
     expect(mediaTab).toHaveAttribute('aria-selected', 'true');
@@ -139,149 +141,159 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
 
   it('tracks paused arrival badge, toggles chronological scroll lock, and copies/exports filtered logs', async () => {
     const user = userEvent.setup();
+    const origClipboard = navigator.clipboard;
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
     });
 
-    syncSseConnection(true);
-    const es = MockEventSource.instances[MockEventSource.instances.length - 1];
-
-    seedSseLogs([
-      {
-        id: 1,
-        timestamp: '2026-01-01T14:22:08Z',
-        level: 'INFO',
-        scope: 'gd_webhook',
-        message: 'first event',
-      },
-      {
-        id: 2,
-        timestamp: '2026-01-01T14:22:09Z',
-        level: 'ERROR',
-        scope: 'strm_sync',
-        message: 'error event',
-      },
-    ]);
-
-    render(
-      <ConfirmProvider>
-        <LogsCenterPanel mode="logs" />
-      </ConfirmProvider>
-    );
-
-    // Pause and emit 3 new SSE events -> resume button shows +3 badge
-    await user.click(screen.getByRole('button', { name: /暂停/ }));
-    act(() => {
-      for (let i = 3; i <= 5; i++) {
-        es.emitMessage({
-          id: i,
-          timestamp: '2026-01-01T14:22:10Z',
-          level: 'INFO',
-          scope: 'strm_sync',
-          message: `paused-event-${i}`,
-        });
-      }
-    });
-
-    expect(await screen.findByText('+3')).toBeInTheDocument();
-    expect(screen.queryByText('paused-event-5')).not.toBeInTheDocument();
-
-    // Resume clears badge and displays arrived logs
-    await user.click(screen.getByRole('button', { name: /继续/ }));
-    expect(await screen.findByText('paused-event-5')).toBeInTheDocument();
-    expect(screen.queryByText('+3')).not.toBeInTheDocument();
-
-    // Switch to chronological order (最早在前) -> enables auto-scroll lock
-    const rafQueue: FrameRequestCallback[] = [];
-    const origRaf = window.requestAnimationFrame;
-    const origCancelRaf = window.cancelAnimationFrame;
-    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-      rafQueue.push(cb);
-      return rafQueue.length;
-    }) as typeof window.requestAnimationFrame;
-    window.cancelAnimationFrame = (() => {}) as typeof window.cancelAnimationFrame;
     try {
-      await user.click(screen.getByRole('button', { name: /最新在前/ }));
-      const lockBtn = screen.getByRole('button', { name: /锁定滚动/ });
-      expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
+      syncSseConnection(true);
+      const es = MockEventSource.instances[MockEventSource.instances.length - 1];
 
-      // Scroll event fired during programmatic scroll / dynamic reflow does NOT disengage lock
-      const logRegion = screen.getByRole('log', { name: '实时运行日志' });
-      Object.defineProperty(logRegion, 'scrollHeight', { configurable: true, value: 2000 });
-      Object.defineProperty(logRegion, 'clientHeight', { configurable: true, value: 480 });
-      Object.defineProperty(logRegion, 'scrollTop', {
-        configurable: true,
-        writable: true,
-        value: 100,
-      });
-      fireEvent.scroll(logRegion);
-      expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
+      seedSseLogs([
+        {
+          id: 1,
+          timestamp: '2026-01-01T14:22:08Z',
+          level: 'INFO',
+          scope: 'gd_webhook',
+          message: 'first event',
+        },
+        {
+          id: 2,
+          timestamp: '2026-01-01T14:22:09Z',
+          level: 'ERROR',
+          scope: 'strm_sync',
+          message: 'error event',
+        },
+      ]);
 
-      // After programmatic scroll rAF settles, user scrolling away from bottom disengages lock
+      render(
+        <ConfirmProvider>
+          <LogsCenterPanel mode="logs" />
+        </ConfirmProvider>
+      );
+
+      // Pause and emit 3 new SSE events -> resume button shows +3 badge
+      await user.click(screen.getByRole('button', { name: /暂停/ }));
       act(() => {
-        while (rafQueue.length > 0) {
-          const cb = rafQueue.shift();
-          cb?.(performance.now());
+        for (let i = 3; i <= 5; i++) {
+          es.emitMessage({
+            id: i,
+            timestamp: '2026-01-01T14:22:10Z',
+            level: 'INFO',
+            scope: 'strm_sync',
+            message: `paused-event-${i}`,
+          });
         }
       });
-      logRegion.scrollTop = 100;
-      fireEvent.scroll(logRegion);
-      expect(lockBtn).toHaveAttribute('aria-pressed', 'false');
+
+      expect(await screen.findByText('+3')).toBeInTheDocument();
+      expect(screen.queryByText('paused-event-5')).not.toBeInTheDocument();
+
+      // Resume clears badge and displays arrived logs
+      await user.click(screen.getByRole('button', { name: /继续/ }));
+      expect(await screen.findByText('paused-event-5')).toBeInTheDocument();
+      expect(screen.queryByText('+3')).not.toBeInTheDocument();
+
+      // Switch to chronological order (最早在前) -> enables auto-scroll lock
+      const rafQueue: FrameRequestCallback[] = [];
+      const origRaf = window.requestAnimationFrame;
+      const origCancelRaf = window.cancelAnimationFrame;
+      window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      }) as typeof window.requestAnimationFrame;
+      window.cancelAnimationFrame = (() => {}) as typeof window.cancelAnimationFrame;
+      try {
+        await user.click(screen.getByRole('button', { name: /最新在前/ }));
+        const lockBtn = screen.getByRole('button', { name: /锁定滚动/ });
+        expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
+
+        // Scroll event fired during programmatic scroll / dynamic reflow does NOT disengage lock
+        const logRegion = screen.getByRole('log', { name: '实时运行日志' });
+        Object.defineProperty(logRegion, 'scrollHeight', { configurable: true, value: 2000 });
+        Object.defineProperty(logRegion, 'clientHeight', { configurable: true, value: 480 });
+        Object.defineProperty(logRegion, 'scrollTop', {
+          configurable: true,
+          writable: true,
+          value: 100,
+        });
+        fireEvent.scroll(logRegion);
+        expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
+
+        // After programmatic scroll rAF settles, user scrolling away from bottom disengages lock
+        act(() => {
+          while (rafQueue.length > 0) {
+            const cb = rafQueue.shift();
+            cb?.(performance.now());
+          }
+        });
+        logRegion.scrollTop = 100;
+        fireEvent.scroll(logRegion);
+        expect(lockBtn).toHaveAttribute('aria-pressed', 'false');
+      } finally {
+        window.requestAnimationFrame = origRaf;
+        window.cancelAnimationFrame = origCancelRaf;
+      }
+
+      // Filter to ERROR only, then copy and export
+      await user.selectOptions(screen.getByLabelText('按日志级别筛选'), 'ERROR');
+      expect(screen.getByText('1 条')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: /复制/ }));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      expect(writeText.mock.calls[0][0]).toContain('[ERROR] [strm_sync] error event');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '已复制 1 条日志' })
+      );
+
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      const createUrlMock = vi.fn().mockReturnValue('blob:mock-log');
+      const revokeUrlMock = vi.fn();
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: createUrlMock,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: revokeUrlMock,
+      });
+      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+      try {
+        await user.click(screen.getByRole('button', { name: /导出 \.log/ }));
+        expect(createUrlMock).toHaveBeenCalledTimes(1);
+        expect(clickSpy).toHaveBeenCalledTimes(1);
+        expect(revokeUrlMock).toHaveBeenCalledWith('blob:mock-log');
+        expect(getToasts()).toContainEqual(
+          expect.objectContaining({ type: 'success', text: '已导出 1 条日志' })
+        );
+      } finally {
+        Object.defineProperty(URL, 'createObjectURL', {
+          configurable: true,
+          writable: true,
+          value: origCreateObjectURL,
+        });
+        Object.defineProperty(URL, 'revokeObjectURL', {
+          configurable: true,
+          writable: true,
+          value: origRevokeObjectURL,
+        });
+        clickSpy.mockRestore();
+      }
     } finally {
-      window.requestAnimationFrame = origRaf;
-      window.cancelAnimationFrame = origCancelRaf;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: origClipboard,
+      });
     }
-
-    // Filter to ERROR only, then copy and export
-    await user.selectOptions(screen.getByLabelText('按日志级别筛选'), 'ERROR');
-    expect(screen.getByText('1 条')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: /复制/ }));
-    await waitFor(() => {
-      expect(writeText).toHaveBeenCalledTimes(1);
-    });
-    expect(writeText.mock.calls[0][0]).toContain('[ERROR] [strm_sync] error event');
-    expect(getToasts()).toContainEqual(
-      expect.objectContaining({ type: 'success', text: '已复制 1 条日志' })
-    );
-
-    const origCreateObjectURL = URL.createObjectURL;
-    const origRevokeObjectURL = URL.revokeObjectURL;
-    const createUrlMock = vi.fn().mockReturnValue('blob:mock-log');
-    const revokeUrlMock = vi.fn();
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      writable: true,
-      value: createUrlMock,
-    });
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      writable: true,
-      value: revokeUrlMock,
-    });
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-
-    await user.click(screen.getByRole('button', { name: /导出 \.log/ }));
-    expect(createUrlMock).toHaveBeenCalledTimes(1);
-    expect(clickSpy).toHaveBeenCalledTimes(1);
-    expect(revokeUrlMock).toHaveBeenCalledWith('blob:mock-log');
-    expect(getToasts()).toContainEqual(
-      expect.objectContaining({ type: 'success', text: '已导出 1 条日志' })
-    );
-
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      writable: true,
-      value: origCreateObjectURL,
-    });
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      writable: true,
-      value: origRevokeObjectURL,
-    });
-    clickSpy.mockRestore();
   });
 
   it('guards clear buffer behind ConfirmDialog and reports success or API error via notify', async () => {

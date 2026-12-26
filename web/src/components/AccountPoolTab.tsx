@@ -63,12 +63,13 @@ export function AccountPoolTab({
           </span>
         }
         right={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {pools.length > 0 && (
               <button
                 type="button"
                 onClick={ctrl.toggleAllPoolsCollapsed}
                 className={btnSecondaryCls}
+                aria-expanded={!ctrl.allCollapsed}
                 title={ctrl.allCollapsed ? '展开全部号池分组' : '折叠全部号池分组'}
               >
                 {ctrl.allCollapsed ? (

@@ -6,7 +6,7 @@ import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearAllToasts, notify } from '../stores/toastStore';
 import { ToastViewport } from './shell/ToastViewport';
-import { Checkbox, FormRow, SearchField, Switch } from './ui/FormControls';
+import { Checkbox, FieldInput, FormRow, SearchField, Switch } from './ui/FormControls';
 import { CopyButton } from './ui/CopyButton';
 import { FloatingActionDock } from './ui/PrecisionPrimitives';
 import { Panel, Toolbar } from './ui/Layout';
@@ -435,7 +435,18 @@ describe('CopyButton and SecretInput HTTP-safe clipboard and timer cleanup', () 
     expect(document.execCommand).toHaveBeenCalledWith('copy');
     expect(screen.getByRole('button', { name: '已复制' })).toBeInTheDocument();
 
-    // Unmount before timer fires should clear pending timeout
+    // After feedback timeout elapses, button label resets back to 复制
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(screen.getByRole('button', { name: '复制' })).toBeInTheDocument();
+
+    // Re-trigger copy and unmount before timer fires to verify pending timeout cleanup
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    });
+    expect(screen.getByRole('button', { name: '已复制' })).toBeInTheDocument();
+
     unmount();
     expect(clearTimeoutSpy).toHaveBeenCalled();
     act(() => {
@@ -581,5 +592,42 @@ describe('CopyButton and SecretInput HTTP-safe clipboard and timer cleanup', () 
       vi.unstubAllGlobals();
       consoleErrorSpy.mockRestore();
     }
+  });
+
+  it('renders FloatingActionDock as a labelled region landmark and passes axe when visible', async () => {
+    const { container } = render(
+      <FloatingActionDock visible label="已选文件批量操作">
+        <span>已选 2 项</span>
+        <button type="button">批量删除</button>
+      </FloatingActionDock>
+    );
+
+    const dock = screen.getByRole('region', { name: '已选文件批量操作' });
+    expect(dock).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '批量删除' })).toBeInTheDocument();
+
+    const results = await axe.run(dock, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('passes axe for FormRow with Tooltip and labelled FieldInput', async () => {
+    const { container } = render(
+      <TooltipProvider>
+        <FormRow label="代理地址" tip="支持 HTTP/SOCKS5 代理协议">
+          <FieldInput type="text" defaultValue="http://127.0.0.1:7890" />
+        </FormRow>
+      </TooltipProvider>
+    );
+
+    expect(screen.getByLabelText('代理地址')).toHaveValue('http://127.0.0.1:7890');
+    expect(screen.getByRole('button', { name: '代理地址说明' })).toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

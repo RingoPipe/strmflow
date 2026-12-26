@@ -230,9 +230,9 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
     await user.keyboard('{Escape}');
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
 
-    const redirectInput = (await screen.findByLabelText(/Redirect URI/, {
+    const redirectInput = await screen.findByLabelText<HTMLInputElement>(/Redirect URI/, {
       selector: 'input',
-    })) as HTMLInputElement;
+    });
     expect(redirectInput.value).toBe('http://127.0.0.1:53682/');
 
     await user.type(screen.getByPlaceholderText(/粘贴回调 URL/), '4/0Araw-code-after-reopen');

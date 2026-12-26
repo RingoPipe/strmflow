@@ -193,22 +193,28 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
 
     // Open lazy InvalidAccountAuditModal
     await user.click(screen.getByRole('button', { name: /检测无效账号/ }));
-    expect(await screen.findByText(/全部账号 · 无效账号巡检与清理/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/全部账号 · 无效账号巡检与清理/, {}, { timeout: 5000 })
+    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '关闭' }));
 
     // Switch to lazy AccountPoolTab
     await user.click(screen.getByRole('tab', { name: /号池与调度/ }));
-    expect(await screen.findByText('Lazy Pool')).toBeInTheDocument();
+    expect(await screen.findByText('Lazy Pool', {}, { timeout: 5000 })).toBeInTheDocument();
 
     // Switch to lazy ServiceAccountImportTab
     await user.click(screen.getByRole('tab', { name: /批量导入 SA/ }));
     expect(
-      await screen.findByText(/批量导入 Google Service Account \(SA\) JSON/)
+      await screen.findByText(/批量导入 Google Service Account \(SA\) JSON/, {}, { timeout: 5000 })
     ).toBeInTheDocument();
   });
 });
 
 describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
+  beforeAll(async () => {
+    await import('./accounts/modals/PoolAuthAndCleanupModal');
+  }, 30_000);
+
   it('grants SA pool to drives and runs six-stage dry-run cleanup with stage payload verification', async () => {
     const user = userEvent.setup();
 
@@ -308,7 +314,9 @@ describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
     await user.click(await screen.findByRole('menuitem', { name: '授权与清理' }));
 
     // Switch to direct SA mode, select admin account, and run grant
-    await user.click(await screen.findByRole('button', { name: /模式 3 · 管理员直加 SA/ }));
+    await user.click(
+      await screen.findByRole('button', { name: /模式 3 · 管理员直加 SA/ }, { timeout: 5000 })
+    );
     const selects = screen.getAllByRole('combobox');
     await user.selectOptions(selects[0], 'acc-admin');
 
