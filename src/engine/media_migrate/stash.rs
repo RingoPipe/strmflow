@@ -15,7 +15,7 @@ const CLAIMED_RECEIPT_RETENTION_SECS: i64 = 24 * 3600;
 pub(super) fn now_epoch_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0)
 }
 
@@ -24,7 +24,7 @@ pub(super) fn stash_ttl_secs(cfg: &AppConfig) -> i64 {
         .strm_defaults
         .cross_drive_stash_ttl_minutes
         .clamp(1, 120);
-    (mins as i64) * 60
+    i64::from(mins).saturating_mul(60)
 }
 
 pub(super) fn build_fingerprint_json(files: &[(CloudNode, String)]) -> String {
@@ -102,7 +102,7 @@ pub(super) fn fingerprint_matches_incoming(
         .iter()
         .filter(|(n, rel)| stash_rel_sizes.contains(&(rel.as_str(), n.size)))
         .count();
-    matched * 2 >= stash_rel_sizes.len().min(incoming_files.len()).max(1)
+    matched.saturating_mul(2) >= stash_rel_sizes.len().min(incoming_files.len()).max(1)
 }
 
 pub(super) struct ClaimedMoveReceipt<'a> {
@@ -133,7 +133,7 @@ pub(super) async fn record_claimed_move_receipt(
         fingerprint_json: "[]".to_string(),
         meta_count: 0,
         created_at: now,
-        expires_at: now + CLAIMED_RECEIPT_RETENTION_SECS,
+        expires_at: now.saturating_add(CLAIMED_RECEIPT_RETENTION_SECS),
         claimed_by_drive_id: receipt.dst_drive_id.to_string(),
         claimed_at: Some(now),
     };
@@ -207,11 +207,17 @@ pub(super) async fn create_pending_cross_drive_stash(
         fingerprint_json: build_fingerprint_json(input.subtree_files),
         meta_count,
         created_at: now,
-        expires_at: now + stash_ttl_secs(cfg),
+        expires_at: now.saturating_add(stash_ttl_secs(cfg)),
         claimed_by_drive_id: String::new(),
         claimed_at: None,
     };
-    coord.db.insert_cross_drive_move_stash(rec.clone()).await?;
+    if let Err(err) = coord.db.insert_cross_drive_move_stash(rec.clone()).await {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::remove_dir_all(to_windows_io_path(&stash_dir));
+        })
+        .await;
+        return Err(err);
+    }
     Ok(Some(rec))
 }
 
@@ -272,14 +278,26 @@ pub async fn sweep_expired_move_stashes(coord: &SyncCoordinator) -> Result<usize
                 }
             })
             .await;
-            if let Ok(Err(err)) = remove_res {
-                tracing::warn!(
-                    stash_id = %rec.id,
-                    path = %rec.stash_dir_path,
-                    error = %err,
-                    "Failed to remove expired cross-drive move stash directory"
-                );
-                continue;
+            match remove_res {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::warn!(
+                        stash_id = %rec.id,
+                        path = %rec.stash_dir_path,
+                        error = %err,
+                        "Failed to remove expired cross-drive move stash directory"
+                    );
+                    continue;
+                }
+                Err(join_err) => {
+                    tracing::warn!(
+                        stash_id = %rec.id,
+                        path = %rec.stash_dir_path,
+                        error = %join_err,
+                        "Expired cross-drive move stash cleanup task panicked"
+                    );
+                    continue;
+                }
             }
         }
         if coord.db.delete_move_stash_by_id(&rec.id).await.is_ok() {
@@ -288,7 +306,7 @@ pub async fn sweep_expired_move_stashes(coord: &SyncCoordinator) -> Result<usize
     }
     let _ = coord
         .db
-        .prune_old_claimed_move_stashes(now - CLAIMED_RECEIPT_RETENTION_SECS)
+        .prune_old_claimed_move_stashes(now.saturating_sub(CLAIMED_RECEIPT_RETENTION_SECS))
         .await;
     Ok(swept)
 }

@@ -1107,3 +1107,55 @@ async fn test_execute_fm_and_incremental_guard_conditions() {
     .unwrap();
     assert_eq!(stashed_no_other, 0);
 }
+
+#[tokio::test]
+async fn test_stash_removed_honors_cancellation_and_ttl_clamping() {
+    let mut cfg = AppConfig::default();
+    cfg.strm_defaults.cross_drive_stash_ttl_minutes = 0;
+    assert_eq!(super::stash::stash_ttl_secs(&cfg), 60);
+    cfg.strm_defaults.cross_drive_stash_ttl_minutes = 999;
+    assert_eq!(super::stash::stash_ttl_secs(&cfg), 120 * 60);
+
+    let tmp = TempDir::new().unwrap();
+    let coord = setup_test_coord(&tmp).await;
+    let drv_a = make_drive("drv-cancel-a", "DriveA");
+    let other_task = SyncTask {
+        id: "task-other-drive".into(),
+        drive_id: "drv-cancel-b".into(),
+        enabled: true,
+        ..Default::default()
+    };
+    coord.db.upsert_task(&other_task).await.unwrap();
+
+    cfg.strm_defaults.auto_migrate_cross_task_moves = true;
+    let ctrl = crate::job_control::JobControl::new();
+    ctrl.cancel();
+
+    let change = ResolvedCloudChange {
+        file_id: "f-cancel".into(),
+        is_dir: false,
+        old_path: Some("Movies/Film.mkv".into()),
+        new_path: None,
+        old_parent_id: "p1".into(),
+        old_name: "Film.mkv".into(),
+        old_md5: String::new(),
+        old_size: 1024,
+        new_node: None,
+        deleted_subtree_files: 0,
+    };
+
+    let stashed = stash_incremental_removed_changes(
+        &coord,
+        &cfg,
+        &drv_a,
+        &[],
+        &HashSet::new(),
+        &[change],
+        &IncrementalApplySnapshot::default(),
+        &MigratedChangeSet::default(),
+        Some(&ctrl),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stashed, 0);
+}

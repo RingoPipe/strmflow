@@ -27,19 +27,21 @@ pub(super) async fn execute_deferred_full_sync_mapping_meta_transfers(
 
     let pending_meta_dls = std::mem::take(&mut state.pending_meta_dls);
     if !pending_meta_dls.is_empty() {
-        if state.cached_read_pool.is_none() {
-            state.cached_read_pool = if let Some(ref acc) = snapshot.maybe_acc {
-                Some(coord.resolve_drive_read_pool_cached(drive, acc).await)
+        let read_pool = if let Some(ref pool) = state.cached_read_pool {
+            pool
+        } else {
+            let pool = if let Some(ref acc) = snapshot.maybe_acc {
+                coord.resolve_drive_read_pool_cached(drive, acc).await
             } else {
-                Some(crate::engine::pool::ResolvedReadPool {
+                crate::engine::pool::ResolvedReadPool {
                     accounts: std::sync::Arc::new(Vec::new()),
                     pool_key: String::new(),
                     strategy: crate::models::PoolScheduleStrategy::RoundRobin,
                     cooldown_base_secs: 60,
-                })
+                }
             };
-        }
-        let read_pool = state.cached_read_pool.as_ref().expect("cached read pool");
+            state.cached_read_pool.insert(pool)
+        };
         let lock_roots = if !ctx.drive_lock_held && !task_strm_roots.is_empty() {
             Some(task_strm_roots)
         } else {

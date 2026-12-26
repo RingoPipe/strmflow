@@ -37,7 +37,7 @@ pub(in crate::engine::full_sync_exec) async fn execute_or_guard_orphan_strms(
     let protect_subs = task.protect_subtitles_on_delete;
     let clean_empty = task.clean_empty_folders;
     let sample_room = MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
-    let (deleted_cnt, gc_cnt, sample_actions, del_events) =
+    let (deleted_cnt, gc_cnt, sample_actions, del_events, del_errors) =
         tokio::task::spawn_blocking(move || {
             delete_stale_strms_blocking(
                 &stale_strms,
@@ -54,6 +54,7 @@ pub(in crate::engine::full_sync_exec) async fn execute_or_guard_orphan_strms(
     state.stats.strm_deleted += deleted_cnt;
     state.stats.meta_deleted_or_gc += gc_cnt;
     state.stats.sample_actions.extend(sample_actions);
+    state.stats.errors.extend(del_errors);
     state.downstream_events.extend(del_events);
     if !dry_run {
         let actual_net_deletes = deleted_cnt.saturating_sub(state.stats.strm_created);
@@ -71,15 +72,30 @@ fn delete_stale_strms_blocking(
     clean_empty: bool,
     dry_run: bool,
     sample_room: usize,
-) -> (usize, usize, Vec<String>, Vec<DownstreamChangeEvent>) {
+) -> (
+    usize,
+    usize,
+    Vec<String>,
+    Vec<DownstreamChangeEvent>,
+    Vec<String>,
+) {
     let mut del_cnt = 0usize;
     let mut gc_total = 0usize;
     let mut samples: Vec<String> = Vec::new();
     let mut events: Vec<DownstreamChangeEvent> = Vec::with_capacity(stale_strms.len());
+    let mut errors: Vec<String> = Vec::new();
     let mut gc_batches_by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for (sp, m_strm_root) in stale_strms {
         if !dry_run {
-            let _ = std::fs::remove_file(sp);
+            let io_sp = crate::path_utils::to_windows_io_path(sp);
+            match std::fs::remove_file(io_sp.as_ref()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    errors.push(format!("删除失效 STRM 失败 {}: {}", sp.display(), e));
+                    continue;
+                }
+            }
         }
         del_cnt += 1;
         if samples.len() < sample_room {
@@ -111,7 +127,7 @@ fn delete_stale_strms_blocking(
             gc_total += gc_list.len();
         }
     }
-    (del_cnt, gc_total, samples, events)
+    (del_cnt, gc_total, samples, events, errors)
 }
 
 #[cfg(test)]
@@ -129,13 +145,14 @@ mod tests {
         std::fs::write(&s2, b"u2").unwrap();
 
         let stale = vec![(s1.clone(), root.clone()), (s2.clone(), root)];
-        let (del_cnt, gc_cnt, samples, events) =
+        let (del_cnt, gc_cnt, samples, events, errors) =
             delete_stale_strms_blocking(&stale, true, true, false, true, 1);
 
         assert_eq!(del_cnt, 2);
         assert_eq!(gc_cnt, 0);
         assert_eq!(samples.len(), 1);
         assert_eq!(events.len(), 2);
+        assert!(errors.is_empty());
         assert!(s1.exists());
         assert!(s2.exists());
     }
@@ -154,15 +171,43 @@ mod tests {
         std::fs::write(&srt, b"sub").unwrap();
 
         let stale = vec![(strm.clone(), root)];
-        let (del_cnt, gc_cnt, samples, events) =
+        let (del_cnt, gc_cnt, samples, events, errors) =
             delete_stale_strms_blocking(&stale, true, true, false, false, 10);
 
         assert_eq!(del_cnt, 1);
         assert_eq!(gc_cnt, 1);
         assert_eq!(samples.len(), 1);
         assert_eq!(events.len(), 1);
+        assert!(errors.is_empty());
         assert!(!strm.exists());
         assert!(!nfo.exists());
         assert!(srt.exists());
+    }
+
+    #[test]
+    fn delete_stale_strms_blocking_skips_missing_and_records_unremovable_without_gc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("strm");
+        let dir = root.join("Show");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // A directory at a .strm path cannot be removed by remove_file.
+        let blocked_strm = dir.join("Blocked.strm");
+        let paired_nfo = dir.join("Blocked.nfo");
+        std::fs::create_dir(&blocked_strm).unwrap();
+        std::fs::write(&paired_nfo, b"<episode/>").unwrap();
+        let missing_strm = dir.join("AlreadyGone.strm");
+
+        let stale = vec![(missing_strm, root.clone()), (blocked_strm.clone(), root)];
+        let (del_cnt, gc_cnt, samples, events, errors) =
+            delete_stale_strms_blocking(&stale, true, true, false, false, 10);
+
+        assert_eq!(del_cnt, 0);
+        assert_eq!(gc_cnt, 0);
+        assert!(samples.is_empty());
+        assert!(events.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert!(blocked_strm.is_dir());
+        assert!(paired_nfo.exists());
     }
 }

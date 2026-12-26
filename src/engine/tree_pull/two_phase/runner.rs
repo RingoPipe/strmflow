@@ -117,7 +117,8 @@ pub(in crate::engine::tree_pull) async fn pull_drive_full_tree_two_phase_with_co
     }
 
     const MAX_WINDOW_ATTEMPTS: usize = 3;
-    for attempt in 0..MAX_WINDOW_ATTEMPTS {
+    let mut attempt = 0usize;
+    loop {
         let job_ctrl = coord.get_job_control(&job_id);
         let active_ctrl = job_ctrl.as_deref().or(parent_ctrl);
         if active_ctrl.is_some_and(|c| c.is_cancelled()) {
@@ -155,6 +156,7 @@ pub(in crate::engine::tree_pull) async fn pull_drive_full_tree_two_phase_with_co
 
         let changed_during_1b = latest_drive.start_page_token != token_before_1b;
         if changed_during_1b && attempt + 1 < MAX_WINDOW_ATTEMPTS {
+            attempt += 1;
             drop(_guard);
             continue;
         }
@@ -203,5 +205,4 @@ pub(in crate::engine::tree_pull) async fn pull_drive_full_tree_two_phase_with_co
         .await?;
         return Ok(Some(outcome));
     }
-    unreachable!("pull_drive_full_tree_two_phase retry loop always returns on final attempt")
 }

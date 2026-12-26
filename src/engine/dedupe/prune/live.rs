@@ -35,9 +35,12 @@ pub(in crate::engine::dedupe) async fn run_dedupe_prune_empty_dirs(
         let Some((_max_depth, layer_set)) = empty_by_depth.pop_last() else {
             break;
         };
+        if layer_set.is_empty() {
+            continue;
+        }
         let layer: Vec<(String, String)> = layer_set.into_iter().collect();
 
-        let progressed = prune_empty_dir_layer_live(
+        prune_empty_dir_layer_live(
             coord,
             drive,
             pool,
@@ -47,9 +50,6 @@ pub(in crate::engine::dedupe) async fn run_dedupe_prune_empty_dirs(
             &mut state,
         )
         .await?;
-        if !progressed {
-            break;
-        }
     }
     Ok(state)
 }
@@ -62,18 +62,20 @@ async fn prune_empty_dir_layer_live(
     layer: Vec<(String, String)>,
     empty_by_depth: &mut BTreeMap<usize, BTreeSet<(String, String)>>,
     state: &mut DedupeGraphState,
-) -> Result<bool> {
-    let mut progressed = false;
-    let sem = Arc::new(Semaphore::new(pool.eff_conc.min(layer.len())));
+) -> Result<()> {
+    let sem = Arc::new(Semaphore::new(pool.eff_conc.min(layer.len()).max(1)));
     let mut join_set = JoinSet::new();
     let apply_result =
         |res: Result<(String, String, Result<(), String>), tokio::task::JoinError>,
          state: &mut DedupeGraphState,
-         empty_by_depth: &mut BTreeMap<usize, BTreeSet<(String, String)>>,
-         progressed: &mut bool| {
+         empty_by_depth: &mut BTreeMap<usize, BTreeSet<(String, String)>>| {
             let (did, dpath, res) = match res {
                 Ok(val) => val,
                 Err(join_err) => {
+                    state
+                        .report
+                        .errors
+                        .push(format!("回收空目录工作线程异常: {}", join_err));
                     crate::metrics::record_join_error("dedupe_worker", join_err, Some(coord));
                     return;
                 }
@@ -81,7 +83,6 @@ async fn prune_empty_dir_layer_live(
             match res {
                 Ok(()) => {
                     state.apply_pruned_empty_dir(did, dpath, empty_by_depth);
-                    *progressed = true;
                 }
                 Err(reason) => {
                     state.failed_dirs.insert(did.clone());
@@ -93,23 +94,27 @@ async fn prune_empty_dir_layer_live(
             }
         };
 
+    let r_pk_shared: Arc<str> = Arc::from(pool.read_pkey.as_str());
+    let w_pk_shared: Arc<str> = Arc::from(pool.write_pkey.as_str());
+    let drv_id_shared: Arc<str> = Arc::from(drive.drive_id.as_str());
+
     for (dpath, did) in layer {
         while let Some(res) = join_set.try_join_next() {
-            apply_result(res, state, empty_by_depth, &mut progressed);
+            apply_result(res, state, empty_by_depth);
         }
         let Some(permit) = acquire_permit_cancellable(&sem, control).await? else {
             break;
         };
         let hub = coord.gdrive.clone();
         let r_accts = pool.read_accts.clone();
-        let r_pk = pool.read_pkey.clone();
+        let r_pk = Arc::clone(&r_pk_shared);
         let r_strat = pool.read_strat;
         let r_cd = pool.read_cd;
         let w_accts = pool.write_accts.clone();
-        let w_pk = pool.write_pkey.clone();
+        let w_pk = Arc::clone(&w_pk_shared);
         let w_strat = pool.write_strat;
         let w_cd = pool.write_cd;
-        let drv_id = drive.drive_id.clone();
+        let drv_id = Arc::clone(&drv_id_shared);
         let is_td = drive.is_team_drive;
         join_set.spawn(async move {
             let _permit = permit;
@@ -140,7 +145,7 @@ async fn prune_empty_dir_layer_live(
         });
     }
     while let Some(res) = join_set.join_next().await {
-        apply_result(res, state, empty_by_depth, &mut progressed);
+        apply_result(res, state, empty_by_depth);
     }
-    Ok(progressed)
+    Ok(())
 }

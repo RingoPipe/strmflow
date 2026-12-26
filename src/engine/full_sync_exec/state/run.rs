@@ -43,9 +43,14 @@ impl FullSyncRules {
             meta_exts: parse_ext_set(&task.meta_exts),
             upload_exts: parse_ext_set(&task.upload_meta_whitelist),
             exclude_kws: parse_keywords(&task.exclude_keywords),
-            min_bytes: (task.min_video_size_mb as i64) * 1024 * 1024,
-            max_meta_bytes: (task.max_meta_size_mb > 0)
-                .then(|| (task.max_meta_size_mb as i64).saturating_mul(1024 * 1024)),
+            min_bytes: i64::try_from(task.min_video_size_mb)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1024 * 1024),
+            max_meta_bytes: (task.max_meta_size_mb > 0).then(|| {
+                i64::try_from(task.max_meta_size_mb)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(1024 * 1024)
+            }),
         }
     }
 }
@@ -104,5 +109,31 @@ impl FullSyncRunState {
             pending_local_meta_ups: Vec::new(),
             upload_preload_budget: UploadPreloadBudget::default_caps(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_sync_rules_from_task_saturates_extreme_size_limits() {
+        let task = SyncTask {
+            min_video_size_mb: u64::MAX,
+            max_meta_size_mb: u64::MAX,
+            ..Default::default()
+        };
+        let rules = FullSyncRules::from_task(&task);
+        assert_eq!(rules.min_bytes, i64::MAX);
+        assert_eq!(rules.max_meta_bytes, Some(i64::MAX));
+
+        let zero_task = SyncTask {
+            min_video_size_mb: 0,
+            max_meta_size_mb: 0,
+            ..Default::default()
+        };
+        let zero_rules = FullSyncRules::from_task(&zero_task);
+        assert_eq!(zero_rules.min_bytes, 0);
+        assert_eq!(zero_rules.max_meta_bytes, None);
     }
 }

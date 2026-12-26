@@ -21,20 +21,22 @@ pub(super) fn reconcile_full_local_meta_file(
         }
     };
     out.expected_meta_paths.insert(&dst_meta);
-    let dst_exists = dst_meta.exists();
-    let same = dst_exists && dst_meta.metadata().map_or(-1, |md| md.len() as i64) == fsize;
+    let dst_md = std::fs::metadata(crate::path_utils::to_windows_io_path(&dst_meta)).ok();
+    let dst_exists = dst_md.is_some();
+    let same = dst_md
+        .as_ref()
+        .is_some_and(|md| i64::try_from(md.len()).unwrap_or(i64::MAX) == fsize);
     let src_mtime = entry
         .metadata()
         .ok()
         .and_then(|md| md.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs() as i64);
-    let dst_mtime = dst_meta
-        .metadata()
-        .and_then(|md| md.modified())
-        .ok()
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let dst_mtime = dst_md
+        .as_ref()
+        .and_then(|md| md.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs() as i64);
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
 
     let dec = evaluate_alive_metadata(
         &ctx.scoped_task,

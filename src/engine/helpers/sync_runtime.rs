@@ -6,7 +6,7 @@ use crate::models::{
 };
 use anyhow::{bail, Result};
 use chrono::Utc;
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 pub(crate) fn is_pure_attribute_touch(
     is_dir: bool,
@@ -175,24 +175,61 @@ impl SyncCoordinator {
                 break;
             }
         }
-        let _ = self.db.append_media_activities(&records).await;
+        if !records.is_empty() {
+            let _ = self.db.append_media_activities(&records).await;
+        }
     }
 
     pub fn coalesce_raw_changes(raw_changes: Vec<DriveChangeEntry>) -> Vec<DriveChangeEntry> {
-        let mut last_idx_by_id: HashMap<String, usize> = HashMap::with_capacity(raw_changes.len());
-        for (idx, ch) in raw_changes.iter().enumerate() {
-            last_idx_by_id.insert(ch.file_id.clone(), idx);
+        let mut seen: HashSet<&str> = HashSet::with_capacity(raw_changes.len());
+        let mut keep = vec![false; raw_changes.len()];
+        for (idx, ch) in raw_changes.iter().enumerate().rev() {
+            if seen.insert(ch.file_id.as_str()) {
+                keep[idx] = true;
+            }
         }
         raw_changes
             .into_iter()
-            .enumerate()
-            .filter_map(|(idx, ch)| {
-                if last_idx_by_id.get(&ch.file_id).copied() == Some(idx) {
-                    Some(ch)
-                } else {
-                    None
-                }
-            })
+            .zip(keep)
+            .filter_map(|(ch, keep)| keep.then_some(ch))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(file_id: &str, removed_or_trashed: bool) -> DriveChangeEntry {
+        DriveChangeEntry {
+            file_id: file_id.to_string(),
+            removed_or_trashed,
+            node: None,
+        }
+    }
+
+    #[test]
+    fn coalesce_raw_changes_keeps_last_occurrence_in_original_order() {
+        let raw = vec![
+            entry("a", false),
+            entry("b", false),
+            entry("a", true),
+            entry("c", false),
+            entry("b", true),
+        ];
+        let coalesced = SyncCoordinator::coalesce_raw_changes(raw);
+        let summary: Vec<(&str, bool)> = coalesced
+            .iter()
+            .map(|e| (e.file_id.as_str(), e.removed_or_trashed))
+            .collect();
+        assert_eq!(summary, vec![("a", true), ("c", false), ("b", true)]);
+    }
+
+    #[test]
+    fn coalesce_raw_changes_handles_empty_and_single_item() {
+        assert!(SyncCoordinator::coalesce_raw_changes(Vec::new()).is_empty());
+        let single = SyncCoordinator::coalesce_raw_changes(vec![entry("only", false)]);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].file_id, "only");
     }
 }

@@ -92,15 +92,16 @@ fn delete_pending_strms(
     for item in pending_strm_deletes {
         if covered_folders
             .iter()
-            .any(|cf| item.local_path.starts_with(cf))
+            .any(|cf| crate::path_utils::path_eq_or_starts_with(&item.local_path, cf))
         {
             continue;
         }
-        if !item.local_path.exists() {
+        let io_path = crate::path_utils::to_windows_io_path(&item.local_path);
+        if !io_path.exists() {
             continue;
         }
         if !cfg.dry_run {
-            match std::fs::remove_file(&item.local_path) {
+            match std::fs::remove_file(io_path.as_ref()) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => {
@@ -156,11 +157,12 @@ fn delete_pending_metas(
         {
             continue;
         }
-        if !item.local_path.exists() {
+        let io_path = crate::path_utils::to_windows_io_path(&item.local_path);
+        if !io_path.exists() {
             continue;
         }
         if !cfg.dry_run {
-            match std::fs::remove_file(&item.local_path) {
+            match std::fs::remove_file(io_path.as_ref()) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => {
