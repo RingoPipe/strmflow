@@ -3,6 +3,8 @@ too-many-arguments-threshold = 7
 # Enforce a 150-line upper bound on modules that opt in to clippy::too_many_lines.
 too-many-lines-threshold = 150
 # Route all canonicalization through path_utils::canonicalize_clean so Windows verbatim prefixes do not leak.
+# Note: std::path::Path::canonicalize is intentionally omitted because #[derive(RustEmbed)] expands to it in debug builds.
 disallowed-methods = [
     { path = "std::fs::canonicalize", reason = "use crate::path_utils::canonicalize_clean to strip Windows verbatim prefixes" },
+    { path = "tokio::fs::canonicalize", reason = "use crate::path_utils::canonicalize_clean to strip Windows verbatim prefixes" },
 ]

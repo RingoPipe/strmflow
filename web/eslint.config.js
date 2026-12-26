@@ -138,22 +138,11 @@ function isIconOnlyContainer(jsxElement) {
   return hasIconChild;
 }
 
-function isExemptFromLowContrastTextCheck(node) {
+function findEnclosingJsxAttribute(node) {
   let current = node.parent;
   while (current) {
     if (current.type === 'JSXAttribute') {
-      if (current.name?.type !== 'JSXIdentifier' || current.name.name !== 'className') {
-        return false;
-      }
-      const opening = current.parent;
-      if (!opening || opening.type !== 'JSXOpeningElement') return false;
-      const tagName = getJsxTagName(opening);
-      if (tagName === 'input' || tagName === 'svg') return true;
-      if (opening.selfClosing && tagName && /^[A-Z]/.test(tagName)) return true;
-      if (opening.parent?.type === 'JSXElement' && isIconOnlyContainer(opening.parent)) {
-        return true;
-      }
-      return false;
+      return current;
     }
     if (
       current.type === 'VariableDeclarator' ||
@@ -161,9 +150,25 @@ function isExemptFromLowContrastTextCheck(node) {
       current.type === 'ArrowFunctionExpression' ||
       current.type === 'Program'
     ) {
-      return false;
+      return null;
     }
     current = current.parent;
+  }
+  return null;
+}
+
+function isExemptFromLowContrastTextCheck(node) {
+  const attr = findEnclosingJsxAttribute(node);
+  if (!attr || attr.name?.type !== 'JSXIdentifier' || attr.name.name !== 'className') {
+    return false;
+  }
+  const opening = attr.parent;
+  if (!opening || opening.type !== 'JSXOpeningElement') return false;
+  const tagName = getJsxTagName(opening);
+  if (tagName === 'input' || tagName === 'svg') return true;
+  if (opening.selfClosing && tagName && /^[A-Z]/.test(tagName)) return true;
+  if (opening.parent?.type === 'JSXElement' && isIconOnlyContainer(opening.parent)) {
+    return true;
   }
   return false;
 }
@@ -228,49 +233,22 @@ function collectStaticTextFragments(node, parts) {
 }
 
 function isInsideRoundedFullIndicatorClassName(node) {
-  let current = node.parent;
-  while (current) {
-    if (current.type === 'JSXAttribute') {
-      if (current.name?.type !== 'JSXIdentifier' || current.name.name !== 'className') {
-        return false;
-      }
-      const parts = [];
-      collectStaticTextFragments(current.value, parts);
-      return parts.some((part) => ROUNDED_FULL_REGEX.test(part));
-    }
-    if (
-      current.type === 'VariableDeclarator' ||
-      current.type === 'FunctionDeclaration' ||
-      current.type === 'ArrowFunctionExpression' ||
-      current.type === 'Program'
-    ) {
-      return false;
-    }
-    current = current.parent;
+  const attr = findEnclosingJsxAttribute(node);
+  if (!attr || attr.name?.type !== 'JSXIdentifier' || attr.name.name !== 'className') {
+    return false;
   }
-  return false;
+  const parts = [];
+  collectStaticTextFragments(attr.value, parts);
+  return parts.some((part) => ROUNDED_FULL_REGEX.test(part));
 }
 
 function isInsideIndicatorBarProp(node) {
-  let current = node.parent;
-  while (current) {
-    if (current.type === 'JSXAttribute') {
-      const opening = current.parent;
-      if (!opening || opening.type !== 'JSXOpeningElement') return false;
-      const tagName = getJsxTagName(opening);
-      return Boolean(tagName && INDICATOR_BAR_COMPONENTS.has(tagName));
-    }
-    if (
-      current.type === 'VariableDeclarator' ||
-      current.type === 'FunctionDeclaration' ||
-      current.type === 'ArrowFunctionExpression' ||
-      current.type === 'Program'
-    ) {
-      return false;
-    }
-    current = current.parent;
-  }
-  return false;
+  const attr = findEnclosingJsxAttribute(node);
+  if (!attr) return false;
+  const opening = attr.parent;
+  if (!opening || opening.type !== 'JSXOpeningElement') return false;
+  const tagName = getJsxTagName(opening);
+  return Boolean(tagName && INDICATOR_BAR_COMPONENTS.has(tagName));
 }
 
 const MENU_ITEM_COMPONENTS = new Set([
@@ -334,25 +312,11 @@ function isMenuItemOpeningElement(openingElement) {
 }
 
 function isInsideMenuItemClassName(node) {
-  let current = node.parent;
-  while (current) {
-    if (current.type === 'JSXAttribute') {
-      if (current.name?.type !== 'JSXIdentifier' || current.name.name !== 'className') {
-        return false;
-      }
-      return isMenuItemOpeningElement(current.parent);
-    }
-    if (
-      current.type === 'VariableDeclarator' ||
-      current.type === 'FunctionDeclaration' ||
-      current.type === 'ArrowFunctionExpression' ||
-      current.type === 'Program'
-    ) {
-      return false;
-    }
-    current = current.parent;
+  const attr = findEnclosingJsxAttribute(node);
+  if (!attr || attr.name?.type !== 'JSXIdentifier' || attr.name.name !== 'className') {
+    return false;
   }
-  return false;
+  return isMenuItemOpeningElement(attr.parent);
 }
 
 const FORM_CONTROL_COMPONENTS = new Set([
@@ -384,31 +348,18 @@ const FORBIDDEN_FORM_CONTROL_BORDER_CHECKS = [
 ];
 
 function isInsideFormControlClassProp(node) {
-  let current = node.parent;
-  while (current) {
-    if (current.type === 'JSXAttribute') {
-      if (
-        current.name?.type !== 'JSXIdentifier' ||
-        !FORM_CONTROL_CLASS_PROPS.has(current.name.name)
-      ) {
-        return false;
-      }
-      const opening = current.parent;
-      if (!opening || opening.type !== 'JSXOpeningElement') return false;
-      const tagName = getJsxTagName(opening);
-      return Boolean(tagName && FORM_CONTROL_COMPONENTS.has(tagName));
-    }
-    if (
-      current.type === 'VariableDeclarator' ||
-      current.type === 'FunctionDeclaration' ||
-      current.type === 'ArrowFunctionExpression' ||
-      current.type === 'Program'
-    ) {
-      return false;
-    }
-    current = current.parent;
+  const attr = findEnclosingJsxAttribute(node);
+  if (
+    !attr ||
+    attr.name?.type !== 'JSXIdentifier' ||
+    !FORM_CONTROL_CLASS_PROPS.has(attr.name.name)
+  ) {
+    return false;
   }
-  return false;
+  const opening = attr.parent;
+  if (!opening || opening.type !== 'JSXOpeningElement') return false;
+  const tagName = getJsxTagName(opening);
+  return Boolean(tagName && FORM_CONTROL_COMPONENTS.has(tagName));
 }
 
 const strmflowTokensPlugin = {
@@ -650,6 +601,15 @@ const ROOT_TYPES_DEPTH_OVERRIDES = [0, 1, 2, 3, 4, 5].map((depth) => {
   };
 });
 
+const NO_UNUSED_VARS_RULE = [
+  'error',
+  {
+    argsIgnorePattern: '^_',
+    varsIgnorePattern: '^_',
+    caughtErrorsIgnorePattern: '^_',
+  },
+];
+
 export default tseslint.config(
   { ignores: ['dist', 'node_modules', 'coverage', 'playwright-report', 'test-results'] },
   {
@@ -669,14 +629,7 @@ export default tseslint.config(
       'react-hooks/exhaustive-deps': 'error',
       'strmflow-tokens/no-hardcoded-dark-tokens': 'error',
       'no-restricted-imports': createRestrictedBarrelImportsRule(),
-      '@typescript-eslint/no-unused-vars': [
-        'error',
-        {
-          argsIgnorePattern: '^_',
-          varsIgnorePattern: '^_',
-          caughtErrorsIgnorePattern: '^_',
-        },
-      ],
+      '@typescript-eslint/no-unused-vars': NO_UNUSED_VARS_RULE,
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
     },
   },
@@ -703,14 +656,7 @@ export default tseslint.config(
     },
     rules: {
       'no-restricted-imports': createRestrictedBarrelImportsRule(),
-      '@typescript-eslint/no-unused-vars': [
-        'error',
-        {
-          argsIgnorePattern: '^_',
-          varsIgnorePattern: '^_',
-          caughtErrorsIgnorePattern: '^_',
-        },
-      ],
+      '@typescript-eslint/no-unused-vars': NO_UNUSED_VARS_RULE,
     },
   },
   {
@@ -729,14 +675,7 @@ export default tseslint.config(
       globals: globals.node,
     },
     rules: {
-      '@typescript-eslint/no-unused-vars': [
-        'error',
-        {
-          argsIgnorePattern: '^_',
-          varsIgnorePattern: '^_',
-          caughtErrorsIgnorePattern: '^_',
-        },
-      ],
+      '@typescript-eslint/no-unused-vars': NO_UNUSED_VARS_RULE,
     },
   },
   eslintConfigPrettier
