@@ -342,3 +342,64 @@ async fn test_perms_helpers_empty_existing_blocker_and_async_wrapper() {
         sync_dir_perms_from_parent(&sym_file, &parent_775);
     }
 }
+
+#[test]
+fn test_atomic_io_zero_byte_copies_error_cleanup_and_missing_parent_perms() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 0-byte atomic_copy_file and atomic_copy_file_no_clobber succeed cleanly.
+    let empty_src = dir.path().join("zero.bin");
+    std::fs::write(&empty_src, b"").unwrap();
+    let empty_copy = dir.path().join("zero_copy.bin");
+    atomic_copy_file(&empty_src, &empty_copy, None).unwrap();
+    assert_eq!(std::fs::read(&empty_copy).unwrap(), b"");
+
+    let empty_nc = dir.path().join("zero_nc.bin");
+    atomic_copy_file_no_clobber(&empty_src, &empty_nc).unwrap();
+    assert_eq!(std::fs::read(&empty_nc).unwrap(), b"");
+
+    // Missing source in atomic_copy_file_no_clobber returns NotFound and leaves no temp files.
+    let missing_src = dir.path().join("nope.bin");
+    let nc_err =
+        atomic_copy_file_no_clobber(&missing_src, &dir.path().join("out_nc.bin")).unwrap_err();
+    assert_eq!(nc_err.kind(), std::io::ErrorKind::NotFound);
+
+    // atomic_write_file_synced over a directory fails and cleans up sibling temp files.
+    let blocker_dir = dir.path().join("synced_dir");
+    std::fs::create_dir(&blocker_dir).unwrap();
+    assert!(atomic_write_file_synced(&blocker_dir, b"data").is_err());
+
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(ATOMIC_TMP_FILE_PREFIX)
+        })
+        .collect();
+    assert!(leftovers.is_empty());
+
+    // Permission sync helpers safely ignore nonexistent parents.
+    let missing_parent = dir.path().join("no_such_parent");
+    sync_dir_perms_from_parent(&blocker_dir, &missing_parent);
+    sync_file_path_perms_from_parent(&empty_src, &missing_parent);
+    if let Ok(file) = std::fs::File::open(&empty_src) {
+        sync_file_perms_from_parent(&file, &missing_parent);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Private 0o700 ancestor creates nested directories without loosening permissions to 0o777.
+        let private_root = dir.path().join("private_700");
+        std::fs::create_dir(&private_root).unwrap();
+        std::fs::set_permissions(&private_root, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let nested = private_root.join("child").join("grandchild");
+        create_dir_all_inheriting_perms(&nested).unwrap();
+        let mode = std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o700, 0o700);
+    }
+}

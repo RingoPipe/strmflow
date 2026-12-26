@@ -68,7 +68,7 @@ pub fn norm_slash_path(p: &str) -> String {
 /// Returns the parent directory of a slash-normalized path while preserving POSIX `/`,
 /// Windows drive roots (`C:/`), and UNC roots (`//server/share`).
 pub fn parent_slash_path(p: &str) -> String {
-    let norm = norm_slash_path(p);
+    let norm = norm_slash_path_cow(p);
     if norm.is_empty() {
         return "/".to_string();
     }
