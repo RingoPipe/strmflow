@@ -4,13 +4,15 @@ use std::collections::HashSet;
 use std::path::Path;
 use walkdir::WalkDir;
 
-pub(in crate::metadata) fn is_ignored_aux_dirname(name_lower: &str) -> bool {
-    matches!(name_lower, "trailers" | "extras" | "sample")
+pub(in crate::metadata) fn is_ignored_aux_dirname(name: &str) -> bool {
+    name.eq_ignore_ascii_case("trailers")
+        || name.eq_ignore_ascii_case("extras")
+        || name.eq_ignore_ascii_case("sample")
 }
 
 fn is_ignored_auxiliary_subdir(dir: &Path, entry: &walkdir::DirEntry) -> bool {
     if entry.file_type().is_dir() && entry.path() != dir {
-        let dn = entry.file_name().to_string_lossy().to_lowercase();
+        let dn = entry.file_name().to_string_lossy();
         if is_ignored_aux_dirname(&dn) {
             return true;
         }

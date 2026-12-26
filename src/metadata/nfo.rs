@@ -32,14 +32,50 @@ fn re_tmdbid_tag() -> &'static Regex {
     })
 }
 
-fn re_simple_tag(tag: &str) -> Option<Regex> {
-    Regex::new(&format!(r"(?is)<{tag}>(.*?)</{tag}>")).ok()
+fn re_title_tag() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?is)<title>(.*?)</title>").expect("valid title tag regex"))
 }
 
-fn extract_tag_value(xml: &str, tag: &str) -> String {
-    let Some(re) = re_simple_tag(tag) else {
-        return String::new();
-    };
+fn re_original_title_tag() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?is)<originaltitle>(.*?)</originaltitle>")
+            .expect("valid originaltitle tag regex")
+    })
+}
+
+fn re_year_tag() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?is)<year>(.*?)</year>").expect("valid year tag regex"))
+}
+
+fn re_premiered_tag() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?is)<premiered>(.*?)</premiered>").expect("valid premiered tag regex")
+    })
+}
+
+fn re_status_tag() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?is)<status>(.*?)</status>").expect("valid status tag regex"))
+}
+
+fn re_plot_tag() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?is)<plot>(.*?)</plot>").expect("valid plot tag regex"))
+}
+
+fn re_season_number_tag() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?is)<seasonnumber>(.*?)</seasonnumber>")
+            .expect("valid seasonnumber tag regex")
+    })
+}
+
+fn extract_tag_value(xml: &str, re: &Regex) -> String {
     let Some(cap) = re.captures(xml) else {
         return String::new();
     };
@@ -70,9 +106,9 @@ pub fn parse_nfo_str(xml: &str) -> ParsedNfoMetadata {
         .and_then(|m| m.as_str().parse::<i64>().ok())
         .filter(|&id| id > 0);
 
-    let title = extract_tag_value(xml, "title");
-    let original_title = extract_tag_value(xml, "originaltitle");
-    let year = extract_tag_value(xml, "year")
+    let title = extract_tag_value(xml, re_title_tag());
+    let original_title = extract_tag_value(xml, re_original_title_tag());
+    let year = extract_tag_value(xml, re_year_tag())
         .chars()
         .take(4)
         .collect::<String>()
@@ -80,7 +116,7 @@ pub fn parse_nfo_str(xml: &str) -> ParsedNfoMetadata {
         .ok()
         .filter(|y| (1900..=2100).contains(y))
         .or_else(|| {
-            extract_tag_value(xml, "premiered")
+            extract_tag_value(xml, re_premiered_tag())
                 .chars()
                 .take(4)
                 .collect::<String>()
@@ -88,9 +124,11 @@ pub fn parse_nfo_str(xml: &str) -> ParsedNfoMetadata {
                 .ok()
                 .filter(|y| (1900..=2100).contains(y))
         });
-    let status = extract_tag_value(xml, "status");
-    let plot = extract_tag_value(xml, "plot");
-    let season_number = extract_tag_value(xml, "seasonnumber").parse::<u32>().ok();
+    let status = extract_tag_value(xml, re_status_tag());
+    let plot = extract_tag_value(xml, re_plot_tag());
+    let season_number = extract_tag_value(xml, re_season_number_tag())
+        .parse::<u32>()
+        .ok();
 
     ParsedNfoMetadata {
         tmdb_id,
