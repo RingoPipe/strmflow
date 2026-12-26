@@ -951,6 +951,28 @@ fn test_mp_template_jinja_comments_filtered_file_ext_and_tag_boundaries() {
     assert_eq!(unclosed_comment.len(), 3);
     assert!(matches!(&unclosed_comment[2], TemplateNode::Literal(s) if s == "{# unclosed"));
 
+    // Overlapping delimiters ({#}, {%}) must not match their own opener byte as a closer.
+    let overlapping_unclosed_comment = parse_template_nodes("{#}");
+    assert_eq!(overlapping_unclosed_comment.len(), 1);
+    assert!(matches!(
+        &overlapping_unclosed_comment[0],
+        TemplateNode::Literal(s) if s == "{#}"
+    ));
+
+    let overlapping_closed_comment = parse_template_nodes("{#} comment #}{{title}}");
+    assert_eq!(overlapping_closed_comment.len(), 1);
+    assert!(matches!(
+        &overlapping_closed_comment[0],
+        TemplateNode::Var(v) if v == "title"
+    ));
+
+    let overlapping_unclosed_tag = parse_template_nodes("{%}");
+    assert_eq!(overlapping_unclosed_tag.len(), 1);
+    assert!(matches!(
+        &overlapping_unclosed_tag[0],
+        TemplateNode::Literal(s) if s == "{%}"
+    ));
+
     // Tab-separated if/elif keywords work and non-exact endif_* tags do not close conditionals.
     let tab_nodes = parse_template_nodes(
         "{{title}}{% if\tresourceType %}.{{resourceType}}{% endif_fake %}{% elif\tvideoCodec %}-{{videoCodec}}{% endif %}",

@@ -21,6 +21,7 @@ pub const KNOWN_WORKFLOW_NODE_KINDS: &[&str] = &[
     "drive_incremental",
     "drive_dedupe",
     "task_sync",
+    "media_migrate",
     "rclone_refresh",
     "emby_refresh",
     "notify_message",
@@ -42,7 +43,7 @@ pub struct WorkflowNode {
     pub id: String,
     /// Trigger: "trigger_manual" | "trigger_cron" | "trigger_webhook" | "trigger_event"
     /// Control: "condition" | "delay" | "merge"
-    /// Core:    "drive_pull_tree" | "drive_incremental" | "drive_dedupe" | "task_sync"
+    /// Core:    "drive_pull_tree" | "drive_incremental" | "drive_dedupe" | "task_sync" | "media_migrate"
     /// Ext:     "rclone_refresh" | "emby_refresh" | "notify_message" | "http_request"
     pub kind: String,
     #[serde(default)]
@@ -308,6 +309,7 @@ mod tests {
             "merge",
             "drive_pull_tree",
             "task_sync",
+            "media_migrate",
             "http_request",
         ] {
             let n = sample_node("a", action);

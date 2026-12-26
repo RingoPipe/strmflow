@@ -79,12 +79,12 @@ pub(in super::super) fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
             }
             rest = &rest[end + 2..];
         } else if rest.starts_with("{%") {
-            let Some(end) = rest.find("%}") else {
+            let Some(rel_end) = rest[2..].find("%}") else {
                 active_branch_mut(&mut root, &mut cond_stack)
                     .push(TemplateNode::Literal(rest.to_string()));
                 break;
             };
-            let tag = strip_jinja_trim_markers(&rest[2..end]);
+            let tag = strip_jinja_trim_markers(&rest[2..rel_end + 2]);
             if starts_with_keyword_ignore_ascii_case(tag, "if") {
                 cond_stack.push(ConditionalFrame {
                     branches: Vec::new(),
@@ -113,14 +113,14 @@ pub(in super::super) fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
                     );
                 }
             }
-            rest = &rest[end + 2..];
+            rest = &rest[rel_end + 4..];
         } else if rest.starts_with("{#") {
-            let Some(end) = rest.find("#}") else {
+            let Some(rel_end) = rest[2..].find("#}") else {
                 active_branch_mut(&mut root, &mut cond_stack)
                     .push(TemplateNode::Literal(rest.to_string()));
                 break;
             };
-            rest = &rest[end + 2..];
+            rest = &rest[rel_end + 4..];
         }
     }
     while let Some(frame) = cond_stack.pop() {
