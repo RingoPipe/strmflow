@@ -80,13 +80,13 @@ pub(super) fn extract_hdr_range(scan: &str) -> (String, Option<usize>) {
             } else {
                 (1, "HDR")
             };
-            if best_hdr.map(|(p, _)| candidate.0 > p).unwrap_or(true) {
+            if best_hdr.is_none_or(|(p, _)| candidate.0 > p) {
                 best_hdr = Some(candidate);
             }
         }
     }
 
-    let label = best_hdr.map(|(_, l)| l.to_string()).unwrap_or_default();
+    let label = best_hdr.map_or_else(String::new, |(_, l)| l.to_string());
     (label, max_end)
 }
 

@@ -198,8 +198,5 @@ pub(super) fn is_audio_channel_fraction(before_dot: Option<&str>, left: &str) ->
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    matches!(prev_tok.as_str(), "2" | "5" | "7")
-        || prev_tok.ends_with('5')
-        || prev_tok.ends_with('7')
-        || prev_tok.ends_with('2')
+    prev_tok.ends_with(['2', '5', '7'])
 }

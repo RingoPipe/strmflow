@@ -18,8 +18,7 @@ fn extract_leading_bracket_group(trimmed: &str) -> Option<String> {
     let candidate = caps
         .get(1)
         .or_else(|| caps.get(2))
-        .map(|m| m.as_str().trim())
-        .unwrap_or("");
+        .map_or("", |m| m.as_str().trim());
     (!is_non_group_token(candidate)).then(|| candidate.to_string())
 }
 
@@ -31,10 +30,10 @@ fn extract_from_anchor_residual(
     // explicitly delimited season_episode anchor) intact so internal `-`, `@`, `&`, CJK, or
     // superscripts (`VCB-Studio`, `DBD-Raws`, `Cr@Nest@ADWeb`) are preserved.
     let clamped_tech_end = last_tech_or_lang_end.map(|end| end.min(tail_clean.len()));
-    let (anchor_end, has_tech_or_lang_anchor) = match clamped_tech_end {
-        Some(end) => (Some(end), true),
-        None => (find_last_season_episode_end(tail_clean), false),
-    };
+    let (anchor_end, has_tech_or_lang_anchor) = clamped_tech_end.map_or_else(
+        || (find_last_season_episode_end(tail_clean), false),
+        |end| (Some(end), true),
+    );
     let end_idx = anchor_end?;
     if end_idx >= tail_clean.len() || !tail_clean.is_char_boundary(end_idx) {
         return None;
@@ -117,7 +116,7 @@ fn extract_trailing_at_group(tail_clean: &str) -> Option<String> {
     let re_at = RE_TRAILING_AT
         .get_or_init(|| Regex::new(r"@([A-Za-z][A-Za-z0-9_-]{1,24})(?:\[[^\]]*\])*$").unwrap());
     let caps = re_at.captures(tail_clean)?;
-    let candidate = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+    let candidate = caps.get(1).map_or("", |m| m.as_str().trim());
     (!is_non_group_token(candidate)).then(|| candidate.to_string())
 }
 
