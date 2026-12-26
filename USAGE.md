@@ -1,6 +1,6 @@
 # StrmFlow 部署与配置使用手册
 
-`StrmFlow` 是一款用于 **Google Drive 目录树变更监控** 与 **STRM / 元数据同步** 的单体工具软件。采用 `Rust + SQLite + Web 管理面板` 编译为独立单文件二进制，无需外部运行时依赖。
+`StrmFlow` 是一款用于 **Google Drive / OpenList 云盘目录树监控** 与 **STRM / 元数据同步** 的单体工具软件。采用 `Rust + SQLite + Web 管理面板` 编译为独立单文件二进制，无需外部运行时依赖。
 
 > **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.3.3`，与 `web/package.json` 保持同步）作为权威版本号来源；Web 侧边栏版本徽章（`web/src/components/shell/AppNavigation.tsx`）会通过 `GET /api/system/update/status` 动态获取当前运行版本与可用更新状态（请求未就绪时回退显示 `0.3.3`）。
 
@@ -8,9 +8,9 @@
 
 ## 一、 核心工作机制
 
-1. **网盘底座层（整盘索引 + 单游标监听）**
-   - 对纳管的 Google 团队共享盘（Shared Drive）或个人盘（`root`）建立本地 SQLite 全盘目录树（`gd_nodes`），并记录 `Changes` 增量游标 `StartPageToken`。
-   - 即使单个共享盘包含数十万至上百万文件，也只需拉取一次目录树基线；后续通过 **Google Push Webhook 实时推送** 或 **定时增量游标轮询** 及时捕获变更。
+1. **网盘底座层（多云源目录树索引 + 增量/拉树调度）**
+   - 对纳管的 **Google 团队共享盘（Shared Drive） / 个人盘（`root`）** 建立本地 SQLite 全盘目录树（`gd_nodes`）并记录 `Changes` 增量游标 `StartPageToken`；即使单盘包含数十万至上百万文件，也只需拉取一次目录树基线，后续通过 **Google Push Webhook 实时推送** 或 **定时增量游标轮询** 捕获变更。
+   - 同时支持接入 **OpenList** 作为原生云盘源（无需 Google 账号），支持独立配置接口地址、Token/访问密码、根路径、单盘 QPS/抖动限流、分页大小、最大深度与未变更目录剪枝，并直接通过 OpenList API 拉取目录树及下载元数据。
 2. **同步任务层（按选定的一个或多个具体子目录生成 STRM）**
    - 扫描是整盘维护的，但 **STRM 输出按具体文件夹映射执行**。
    - 在同步任务的「目录映射」中，可从已扫描的网盘目录树**勾选一个或多个指定子文件夹**（例如只勾选 `/动漫/2025新番`、`/动漫/2026新番`、`/剧场版`，忽略盘内其他杂项文件夹），分别映射到对应的本地 STRM 子目录。
@@ -115,11 +115,19 @@ services:
       # - PUID=1000
       # - PGID=1000
       # - UMASK=002
+      # （可选）面板检测更新与容器热自更新运行时覆盖配置
+      # - STRMFLOW_DOCKER_SOCKET=/var/run/docker.sock
+      # - STRMFLOW_UPDATE_REPO=RingoPipe/strmflow
+    # （可选）为非 root 容器显式附加宿主机组（如宿主机 docker 组 GID）；与 no-new-privileges:true 兼容
+    # group_add:
+    #   - "999"
     volumes:
       # SQLite 目录树与配置文件持久化目录
       - ./data:/app/data
       # 本地生成的 STRM 与元数据媒体库目录
       - /path/to/local/Media:/Media
+      # （可选）挂载 Docker Socket 以开启面板一键更新与空闲自动更新（含失败自动回滚）
+      # - /var/run/docker.sock:/var/run/docker.sock
       # （可选）仅在使用本地挂载路径模式或常规本地目录扫描时挂载
       # - /mnt/rclone:/mnt/rclone:rslave
 ```
@@ -170,9 +178,9 @@ services:
 ---
 
 ### 2. 网盘管理 > 网盘与目录树
-- **网盘列表**：
-  - 首次添加网盘后，点击 **「全量拉取」** 建立本地 SQLite 目录树基线并初始化 `StartPageToken`（可在「系统 > 运行日志」查看实时拉取页数进度）。
-  - 若已配置公网 HTTPS 反代域名，可点击 **「注册 Push」** 开启 Google 官方实时推送（系统后台会在 7 天到期前 24 小时自动续期）；若在内网无公网域名，无需注册 Push，直接在同步任务中开启「增量轮询」即可。
+- **多云源接入（Google Drive / OpenList）**：
+  - **Google Drive**：首次添加网盘后，点击 **「全量拉取」** 建立本地 SQLite 目录树基线并初始化 `StartPageToken`（可在「系统 > 运行日志」查看实时拉取页数进度）。若已配置公网 HTTPS 反代域名，可点击 **「注册 Push」** 开启 Google 官方实时推送（系统后台会在 7 天到期前 24 小时自动续期）；若在内网无公网域名，无需注册 Push，直接在同步任务中开启「增量轮询」即可。
+  - **OpenList 云源**：在添加/编辑网盘时将云源类型切换为 `OpenList`（无需绑定 Google 账号），填写 OpenList 服务地址（`host`）、认证令牌（`token`）、挂载根路径（`root_path`，默认 `/`）、可选目录密码（`password`），以及限流与遍历参数（`qps_limit`、`jitter_min_ms`/`jitter_max_ms`、`per_page`、`max_depth`、`force_refresh`、`prune_unchanged_dirs`）。保存前可点击测试连接（`POST /api/drives/test-source`）验证连通性与样本条目；支持全量拉树、STRM 同步与元数据直连下载（Push 实时监听、增量游标轮询与云端重名整合仅适用于 Google Drive）。
 - **目录树浏览与选目录**：
   - 直接浏览本地 SQLite 目录树（本地快速查询，不消耗 Google API 配额）。
   - **多目录勾选**：勾选需要生成 STRM 的多个具体文件夹，点击右上角 **「以勾选的 N 个文件夹新建同步任务」** 即可直达任务配置。
@@ -250,7 +258,7 @@ services:
   - **Alist 实例**：变更后自动刷新 Alist 目录缓存。
   - **掉盘检测**：配置本地挂载标志文件 (`sign_file`) 或远程 URL；绑定到同步任务后，每次运行前先探活，掉盘时立即熔断中止同步。
 - **媒体服务器 (Emby / Jellyfin)**：
-  - **服务器列表**：支持多台实例，可独立开启 `STRM 增删`、`元数据变更`、`同名洗版` 局部扫库触发，内置「按任务生成路径映射」与「测试连接获取媒体库」。
+  - **服务器列表**：支持多台 Emby 与 Jellyfin 实例，可独立开启 `STRM 增删`、`元数据变更`、`同名洗版` 局部扫库触发，内置「按任务生成路径映射」、「测试连接获取媒体库」与 **媒体库 STRM 巡检工作台**。
   - **手动指定路径刷新**：无需发生网盘变更，随时输入或点选任意目录/单文件强制通知 Emby 刷新元数据与图片。
   - **Webhook 回调与同步删除**：将回调 URL 配置到 Emby Webhooks 中，可实现新媒体入库消息转发，以及在 Emby 客户端删除影片时反向清理本地对应的 `.strm`。
 - **消息与 Webhook**：
@@ -286,20 +294,28 @@ services:
 ## 四、 本地开发、测试与贡献
 
 ```bash
-# 后端测试与检查
+# 后端格式、静态检查与测试
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
-cargo clippy --all-targets --locked
 
 # 前端安装、质量门禁（typecheck / lint / format:check / test）、覆盖率与 E2E 测试、构建
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web run check
+pnpm --dir web run typecheck:e2e
 pnpm --dir web run test:coverage
 pnpm --dir web run build
 pnpm --dir web run test:e2e
+pnpm --dir web run test:e2e:fullstack
 
-# 文档与部署配置一致性检查（含自测）
-sh scripts/check-docs-drift.sh
+# 仓库一致性、规范与测试卫生检查脚本（均含自测）
 sh scripts/check-docs-drift.sh --self-test
+sh scripts/check-docs-drift.sh
+sh scripts/check-conventional-commit.sh --self-test
+sh scripts/check-comment-style.sh --self-test
+sh scripts/check-comment-style.sh --prod
+sh scripts/check-test-timing-hygiene.sh --self-test
+sh scripts/check-test-timing-hygiene.sh
 ```
 
 提交代码前请启用本地 Conventional Commits 校验钩子，详见 [CONTRIBUTING.md](CONTRIBUTING.md)：

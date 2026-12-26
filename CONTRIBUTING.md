@@ -25,7 +25,7 @@ Every commit header and pull request title must match:
 - **`scope`** (optional): short noun or comma-separated list of nouns in parentheses describing the affected area(s) (e.g., `sync`, `api`, `db`, `db,engine`, `web`, `file-manager`; no spaces or empty segments).
 - **`!`** (optional): indicates a breaking change immediately before `:`.
 - **`description`** (required): concise summary after `: ` (must not be empty).
-- **Exemptions**: for individual commits, only standard automatic Git headers (`Merge branch '...'`, `Merge remote-tracking branch '...'`, `Merge pull request #<number>...`, and `Revert "<subject>"`) are exempt. Pull request titles are validated with `--strict` (no `Merge`/`Revert` exemptions).
+- **Exemptions**: for individual commits, only standard automatic Git headers (`Merge branch '...'`, `Merge remote-tracking branch '...'`, `Merge pull request #<number>...`, `Merge tag '...'`, and `Revert "<subject>"`) are exempt unless `--strict` is enabled. Pull request titles are validated with `--strict --allow-revert-commits` (allowing standard `Revert "..."` titles while rejecting `Merge ...` titles).
 
 ### Valid Examples
 
@@ -75,16 +75,28 @@ sh scripts/check-conventional-commit.sh --self-test
 
 ### Cross-Platform Build Scripts
 
-Local hook setup works alongside the existing cross-platform build scripts without changing build outputs. Both scripts activate pinned `pnpm@10.12.1` via Corepack and run full CI parity checks (frontend lint, format check, build, test typecheck, and coverage tests; docs-drift, commit-validator, and comment-style validator self-tests; `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`) before building the release binary:
+Local hook setup works alongside the existing cross-platform build scripts without changing build outputs. Both scripts activate pinned `pnpm@10.12.1` via Corepack and run full CI parity checks (frontend lint, format check, build, `typecheck:test`, `typecheck:e2e`, and `test:coverage`; `check-docs-drift.sh`, `check-conventional-commit.sh`, `check-comment-style.sh`, and `check-test-timing-hygiene.sh` checks/self-tests; `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`) before building the release binary:
 
 - **Linux / macOS**: `./build.sh`
 - **Windows (PowerShell)**: `.\build.ps1`
 
 Make sure Git preserves LF line endings for shell scripts and hooks (enforced automatically by `.gitattributes`).
 
+### Local CI Quality Gate Scripts
+
+You can run the same zero-dependency POSIX shell guards used in GitHub Actions locally:
+
+```sh
+sh scripts/check-docs-drift.sh --self-test && sh scripts/check-docs-drift.sh
+sh scripts/check-conventional-commit.sh --self-test
+sh scripts/check-comment-style.sh --self-test && sh scripts/check-comment-style.sh --prod
+sh scripts/check-test-timing-hygiene.sh --self-test && sh scripts/check-test-timing-hygiene.sh
+sh scripts/smoke-test-binary.sh ./target/release/strmflow
+```
+
 ### Ignoring Formatting Sweeps in `git blame`
 
-When formatting-only commits are recorded in `.git-blame-ignore-revs`, configure Git locally once so `git blame` skips bulk formatting noise and attributes lines to the original behavioral commits:
+If the repository maintains a `.git-blame-ignore-revs` file for bulk formatting commits, you can configure Git locally once so `git blame` skips formatting noise and attributes lines to the original behavioral commits:
 
 ```sh
 git config blame.ignoreRevsFile .git-blame-ignore-revs
@@ -92,11 +104,14 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ## Pull Request & Branch Protection Setup
 
-Every pull request targeting `main` and every push to `main` automatically runs `.github/workflows/conventional-commits.yml`, which uses the same `scripts/check-conventional-commit.sh` validator (plus `--self-test`) to check:
+- **`dev`** is the default development and pull request target branch. Open feature, fix, refactor, and docs PRs against `dev`.
+- **`main`** is the stable release branch promoted from `dev` after CI and canary verification pass.
 
-1. **Validate PR Title** — validates the pull request title with `--strict` so Squash & Merge commits on `main` never bypass Conventional Commits.
-2. **Validate PR Commits** — validates every non-merge commit in the PR range (`base..head`) without checking historical commits already on `main`.
-3. **Validate Main Push Commits** — validates commits pushed directly to `main`.
+Every pull request and every push to `dev` or `main` automatically runs `.github/workflows/conventional-commits.yml`, which uses the same `scripts/check-conventional-commit.sh` validator (plus `--self-test`) to check:
+
+1. **Validate PR Title** — validates the pull request title with `--strict --allow-revert-commits` so Squash & Merge commits never bypass Conventional Commits.
+2. **Validate PR Commits** — validates every commit in the PR range (`base..head`) with `--strict --allow-merge-commits --allow-revert-commits` without checking historical commits already on the base branch.
+3. **Validate Push Commits** — validates commits pushed directly to `dev` or `main`.
 
 ### Recommended GitHub Branch Protection Settings
 

@@ -78,12 +78,31 @@ if [ -z "$BINARY" ] || [ $# -ne 0 ]; then
   exit 1
 fi
 
+case "$PORT" in
+  ''|*[!0-9]*)
+    printf '[FAIL] --port must be a valid TCP port number (1-65535), got: %s\n' "$PORT" >&2
+    exit 1
+    ;;
+esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  printf '[FAIL] --port must be between 1 and 65535, got: %s\n' "$PORT" >&2
+  exit 1
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+  printf '[FAIL] Required tool not found on PATH: curl\n' >&2
+  exit 1
+fi
+
 if [ ! -f "$BINARY" ] || [ ! -x "$BINARY" ]; then
   printf '[FAIL] Binary not found or not executable: %s\n' "$BINARY" >&2
   exit 1
 fi
 
-VERSION_OUT="$("$BINARY" --version)"
+if ! VERSION_OUT="$("$BINARY" --version 2>&1)"; then
+  printf '[FAIL] %s --version failed:\n%s\n' "$BINARY" "$VERSION_OUT" >&2
+  exit 1
+fi
 printf '[OK] --version => %s\n' "$VERSION_OUT"
 case "$VERSION_OUT" in
   strmflow\ *)
@@ -107,19 +126,19 @@ if [ -n "$EXPECTED_VERSION" ]; then
   esac
 fi
 
+SERVER_PID=""
+FAILED=1
+CLEANED_UP=0
 TMP_DIR="$(mktemp -d)"
 DATA_DIR="${TMP_DIR}/data"
 LOG_FILE="${TMP_DIR}/strmflow.log"
 BODY_FILE="${TMP_DIR}/response.body"
-mkdir -p "$DATA_DIR"
-
-LISTEN_ADDR="127.0.0.1:${PORT}"
-BASE_URL="http://${LISTEN_ADDR}"
-METRICS_TOKEN="strmflow-smoke-metrics-$$"
-SERVER_PID=""
-FAILED=1
 
 cleanup() {
+  if [ "$CLEANED_UP" -ne 0 ]; then
+    return 0
+  fi
+  CLEANED_UP=1
   if [ "$FAILED" -ne 0 ] && [ -f "$LOG_FILE" ]; then
     printf '=== StrmFlow server logs ===\n' >&2
     cat "$LOG_FILE" >&2 || true
@@ -133,6 +152,13 @@ cleanup() {
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' HUP INT TERM
+
+mkdir -p "$DATA_DIR"
+
+LISTEN_ADDR="127.0.0.1:${PORT}"
+BASE_URL="http://${LISTEN_ADDR}"
+METRICS_TOKEN="strmflow-smoke-metrics-$$"
 
 "$BINARY" \
   --listen "$LISTEN_ADDR" \
@@ -168,9 +194,9 @@ assert_http_200() {
   endpoint="$1"
   auth_header="${2:-}"
   if [ -n "$auth_header" ]; then
-    status="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' -H "$auth_header" "${BASE_URL}${endpoint}")"
+    status="$(curl -sS --connect-timeout 5 --max-time 15 -o "$BODY_FILE" -w '%{http_code}' -H "$auth_header" "${BASE_URL}${endpoint}")"
   else
-    status="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' "${BASE_URL}${endpoint}")"
+    status="$(curl -sS --connect-timeout 5 --max-time 15 -o "$BODY_FILE" -w '%{http_code}' "${BASE_URL}${endpoint}")"
   fi
 
   if [ "$status" != "200" ]; then

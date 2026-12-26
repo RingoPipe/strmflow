@@ -18,7 +18,7 @@
 
 <p>
   A single-binary <strong>Rust + React</strong> cloud drive tree monitor and <code>.strm</code> orchestration engine.<br/>
-  Built for large Google Drive / Shared Drive media libraries with real-time Push Webhooks, multi-SA concurrency pools, Emby + StrmAssistant external subtitle sync, and visual DAG workflows.
+  Built for large <strong>Google Drive / Shared Drive</strong> and <strong>OpenList</strong> media libraries with real-time Push Webhooks, multi-SA concurrency pools, Emby / Jellyfin + StrmAssistant external subtitle sync, and visual DAG workflows.
 </p>
 
 </div>
@@ -40,10 +40,10 @@
 
 | Pillar | Capabilities |
 | :--- | :--- |
-| **Cloud Tree & Multi-SA Pools** | Single embedded SQLite WAL directory tree per Shared Drive; arbitrary deep subfolder tasks; 4-quadrant move/rename/wash boundary handling; OAuth & Service Account pools with least-inflight/failover scheduling, auto concurrency calibration, and GCP SA auto-provisioning. |
+| **Cloud Sources & Multi-SA Pools** | Unified SQLite WAL directory tree for **Google Drive / Shared Drives** and **OpenList** cloud sources (per-drive QPS/jitter rate limiting & 429 retry, connection test, direct metadata download); arbitrary deep subfolder tasks; 4-quadrant move/rename/wash boundary handling; Google OAuth & Service Account pools with least-inflight/failover scheduling, auto concurrency calibration, and GCP SA auto-provisioning. |
 | **3-Mode Sync & Metadata Engine** | Full tree alignment & local-mount scan (both with **Dry-Run**), API cursor incremental catch-up (`Changes.List`), and **Google Drive Push Webhooks** with auto-renewal & debouncing. Decoupled 2-phase metadata policies (missing download, conflict resolution, local-only upload/GC) + 5-tier stem-safe orphan cleanup. |
 | **Safety Guardrails** | Whole-folder fast delete with sibling-name duplicate checks, delete-threshold circuit breaker (count & ratio) with manual approval queue, protected subtitle guards, and SQLite-backed cloud duplicate detection & merge (trash-recoverable). |
-| **Downstream & Visual DAG** | Native **Emby** dual-trigger refresh + **StrmAssistant** single-episode/directory external subtitle sync (`0 ffprobe`) + optional targeted missing-MediaInfo extraction; **Rclone VFS** & **Alist** cache refresh; Telegram / WeCom / custom Webhooks; drag-and-drop **DAG workflow canvas** (Cron, Webhook, Event triggers) and dual-pane **File Manager**. |
+| **Downstream & Visual DAG** | Native **Emby / Jellyfin** dual-trigger refresh & library STRM audit + **StrmAssistant** single-episode/directory external subtitle sync (`0 ffprobe`) + optional targeted missing-MediaInfo extraction; **Rclone VFS** & **Alist** cache refresh; Telegram / WeCom / custom Webhooks; drag-and-drop **DAG workflow canvas** (Cron, Webhook, Event triggers) and dual-pane **File Manager**. |
 
 ---
 
@@ -51,9 +51,10 @@
 
 ```mermaid
 flowchart LR
-    subgraph Cloud["Google Drive / Shared Drives"]
+    subgraph Cloud["Cloud Sources (Google Drive / OpenList)"]
         GD_API["Drive API v3<br/>(OAuth / SA Pool)"]
         GD_PUSH["Push Webhook<br/>(Auto-Renew + Debounce)"]
+        OL_API["OpenList API<br/>(QPS/Jitter + Direct Meta)"]
     end
 
     subgraph Core["StrmFlow Single Binary (Rust + Embedded React UI)"]
@@ -65,13 +66,14 @@ flowchart LR
     end
 
     subgraph Downstream["Media Servers & Notifications"]
-        EMBY["Emby + StrmAssistant<br/>(Refresh & 0-ffprobe Subtitles)"]
+        EMBY["Emby / Jellyfin + StrmAssistant<br/>(Refresh & 0-ffprobe Subtitles)"]
         RCLONE["Rclone VFS / Alist<br/>Cache Refresh"]
         NOTIFY["Telegram / WeCom /<br/>Custom Webhooks"]
     end
 
     GD_API --> TREE
     GD_PUSH --> TREE
+    OL_API --> TREE
     TREE --> SYNC
     SYNC --> GUARD
     GUARD --> EMBY

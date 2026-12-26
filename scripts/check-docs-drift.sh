@@ -49,6 +49,12 @@ run_checks() {
   ROOT_DIR="$1"
   FAILURES=0
 
+  if [ ! -d "$ROOT_DIR" ]; then
+    fail "Target root directory not found: $ROOT_DIR"
+    return 1
+  fi
+  ROOT_DIR="$(CDPATH= cd -- "$ROOT_DIR" && pwd)"
+
   SRC_DIR="$ROOT_DIR/src"
   MAIN_RS="$ROOT_DIR/src/main.rs"
   METRICS_DIR="$ROOT_DIR/src/metrics"
@@ -400,6 +406,10 @@ run_checks() {
     for doc in "$USAGE_MD" "$README_MD" "$README_ZH_MD" "$README_JA_MD"; do
       rel_doc="${doc#"$ROOT_DIR/"}"
       missing_log_items=""
+      old_ifs="$IFS"
+      IFS='
+'
+      set -f
       for entry in $COMPOSE_LOG_SETTINGS; do
         case "$entry" in
           driver=*)
@@ -418,6 +428,8 @@ run_checks() {
             ;;
         esac
       done
+      set +f
+      IFS="$old_ifs"
       if [ -z "$missing_log_items" ]; then
         pass "$rel_doc matches docker-compose.yml logging rotation settings"
       else
@@ -586,6 +598,10 @@ run_checks() {
     fail "Could not extract jobs from .github/workflows/ci-checks.yml"
   else
     missing_jobs=""
+    old_ifs="$IFS"
+    IFS='
+'
+    set -f
     for job in $CI_JOBS; do
       if ! grep -Fq -- "CI Checks / $job" "$CONTRIBUTING_MD"; then
         if [ -z "$missing_jobs" ]; then
@@ -595,6 +611,8 @@ run_checks() {
         fi
       fi
     done
+    set +f
+    IFS="$old_ifs"
     if [ -z "$missing_jobs" ]; then
       pass "CONTRIBUTING.md lists all CI Checks jobs from .github/workflows/ci-checks.yml"
     else
@@ -886,6 +904,21 @@ EOF
     printf '[OK]   Self-test caught drift: undocumented metric in src/metrics/descriptions.rs\n'
   fi
 
+  if run_checks "$tmp_root/valid/" >/dev/null 2>"$tmp_root/trailing.err"; then
+    printf '[OK]   Self-test trailing-slash root_dir passed\n'
+  else
+    printf '[FAIL] Self-test trailing-slash root_dir failed unexpectedly:\n' >&2
+    cat "$tmp_root/trailing.err" >&2
+    st_failures=$((st_failures + 1))
+  fi
+
+  if run_checks "$tmp_root/nonexistent" >/dev/null 2>&1; then
+    printf '[FAIL] Self-test expected missing root_dir to fail\n' >&2
+    st_failures=$((st_failures + 1))
+  else
+    printf '[OK]   Self-test rejected missing root_dir\n'
+  fi
+
   rm -rf "$tmp_root"
   trap - EXIT HUP INT TERM
 
@@ -916,6 +949,11 @@ case "$1" in
       exit 1
     fi
     run_self_test
+    ;;
+  -*)
+    printf '[FAIL] Unknown option: %s\n' "$1" >&2
+    print_usage
+    exit 1
     ;;
   *)
     if [ $# -ne 1 ]; then
