@@ -53,7 +53,8 @@ impl JobControl {
         let cancelled_while_locking = {
             let mut guard = self.children.lock();
             if self.is_cancelled() {
-                guard.clear();
+                // Leave pre-existing entries intact so an in-progress cancel() still drains
+                // and cancels them before returning.
                 true
             } else {
                 guard.retain(|w| w.strong_count() > 0);
@@ -604,5 +605,58 @@ mod tests {
         jc.resume();
         assert!(jc.is_cancelled());
         assert!(!jc.is_paused());
+    }
+
+    #[test]
+    fn test_job_control_link_child_race_with_cancel_preserves_existing_children() {
+        for _ in 0..16 {
+            let parent = Arc::new(JobControl::new());
+            let preexisting = Arc::new(JobControl::new());
+            let late_child = Arc::new(JobControl::new());
+            parent.link_child(&preexisting);
+
+            // Hold children.lock() so link_child passes the initial !is_cancelled() check
+            // and queues on the mutex before cancel() sets cancelled = true.
+            let guard = parent.children.lock();
+            let linker_ready = Arc::new(std::sync::Barrier::new(2));
+
+            let parent_for_link = Arc::clone(&parent);
+            let late_for_link = Arc::clone(&late_child);
+            let ready_for_link = Arc::clone(&linker_ready);
+            let linker = std::thread::spawn(move || {
+                ready_for_link.wait();
+                parent_for_link.link_child(&late_for_link);
+            });
+
+            linker_ready.wait();
+            std::thread::sleep(Duration::from_millis(1));
+
+            let parent_for_cancel = Arc::clone(&parent);
+            let canceller = std::thread::spawn(move || {
+                parent_for_cancel.cancel();
+            });
+
+            while !parent.is_cancelled() {
+                std::thread::yield_now();
+            }
+
+            drop(guard);
+            linker.join().expect("linker thread should not panic");
+            canceller.join().expect("canceller thread should not panic");
+
+            assert!(parent.is_cancelled());
+            assert!(
+                preexisting.is_cancelled(),
+                "pre-existing linked child must not lose cancellation during concurrent link_child"
+            );
+            assert!(
+                late_child.is_cancelled(),
+                "concurrently linked child must observe parent cancellation"
+            );
+            assert!(
+                parent.children.lock().is_empty(),
+                "cancel must still drain all registered weak children"
+            );
+        }
     }
 }
