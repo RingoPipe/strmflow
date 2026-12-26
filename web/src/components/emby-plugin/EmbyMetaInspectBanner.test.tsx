@@ -50,6 +50,7 @@ describe('EmbyMetaInspectBanner', () => {
       <EmbyMetaInspectBanner inspect={inspect} loading={false} error="" />
     );
 
+    expect(screen.getByRole('status')).toHaveTextContent('关联任务「AnimeTask」 · gdshare');
     expect(screen.getByText('关联任务「AnimeTask」 · gdshare')).toBeInTheDocument();
     expect(screen.getByText('超限跳过')).toBeInTheDocument();
     expect(screen.getByText('部分文件超过大小阈值')).toBeInTheDocument();

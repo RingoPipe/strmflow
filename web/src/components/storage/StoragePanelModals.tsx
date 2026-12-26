@@ -20,6 +20,7 @@ export function StoragePanelModals({ sharedRegexMappings, ctrl }: StoragePanelMo
             editing={editRc}
             dirty={ctrl.editRcDirty}
             saving={ctrl.savingRc}
+            testing={ctrl.testingRclone}
             fieldErrors={ctrl.rcFieldErrors}
             sharedRegexMappings={sharedRegexMappings}
             onChange={ctrl.setEditRc}
@@ -37,6 +38,7 @@ export function StoragePanelModals({ sharedRegexMappings, ctrl }: StoragePanelMo
             editing={editAl}
             dirty={ctrl.editAlDirty}
             saving={ctrl.savingAl}
+            testing={ctrl.testingAlist}
             fieldErrors={ctrl.alFieldErrors}
             onChange={ctrl.setEditAl}
             onClose={() => ctrl.setEditAl(null)}

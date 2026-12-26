@@ -56,7 +56,7 @@ export function DedupeWritePolicySection({
         />
 
         {isAuto ? (
-          <div className="text-[13px] text-slate-700 dark:text-zinc-200">
+          <div className="text-[13px] text-ink-primary">
             当前自动 <span className="font-mono font-medium">{autoWrite}</span> 流 · 均摊{' '}
             <span className="font-mono font-medium">{formatPerAccountLoad(activeWrite, effN)}</span>
           </div>
@@ -71,7 +71,7 @@ export function DedupeWritePolicySection({
         )}
 
         <CollapsiblePanel open={capOpen} id={capPanelId} className="!mt-0">
-          <div className="flex flex-wrap items-center gap-2 pt-2.5 text-xs text-slate-600 dark:text-zinc-300">
+          <div className="flex flex-wrap items-center gap-2 pt-2.5 text-xs text-ink-secondary">
             <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -86,7 +86,10 @@ export function DedupeWritePolicySection({
 
         <StreamPolicyWarning text={warningText} />
 
-        <div className={`text-xs ${writeBlocked ? 'text-ink-warning' : 'text-ink-muted'}`}>
+        <div
+          role={!warningText && writeBlocked ? 'status' : undefined}
+          className={`text-xs ${writeBlocked ? 'text-ink-warning' : 'text-ink-muted'}`}
+        >
           {writeSourceDesc} · 推荐上限 <span className="font-mono">{recWriteCap}</span> 流
         </div>
       </div>

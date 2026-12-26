@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import type { AlistTarget, AppConfig } from '../../types/config';
 import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
@@ -14,6 +15,16 @@ interface UseAlistTargetsStateArgs {
 
 export function useAlistTargetsState({ config, onSaveConfig }: UseAlistTargetsStateArgs) {
   const confirmDialog = useConfirm();
+  const [testingAlist, setTestingAlist] = useState(false);
+  const mountedRef = useRef(true);
+  const testingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const {
     editing: editAl,
@@ -55,11 +66,23 @@ export function useAlistTargetsState({ config, onSaveConfig }: UseAlistTargetsSt
   };
 
   const testAlist = async (al: AlistTarget) => {
+    if (testingRef.current) return;
+    testingRef.current = true;
+    setTestingAlist(true);
     try {
       const res = await integrationsApi.testAlist(al);
-      notify('success', res.message);
+      if (mountedRef.current) {
+        notify('success', res.message);
+      }
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e));
+      }
+    } finally {
+      testingRef.current = false;
+      if (mountedRef.current) {
+        setTestingAlist(false);
+      }
     }
   };
 
@@ -69,7 +92,8 @@ export function useAlistTargetsState({ config, onSaveConfig }: UseAlistTargetsSt
         title: '删除 Alist 实例',
         message: `删除 Alist「${al.name}」？`,
         confirmLabel: '确认删除',
-      }))
+      })) ||
+      !mountedRef.current
     ) {
       return;
     }
@@ -88,6 +112,7 @@ export function useAlistTargetsState({ config, onSaveConfig }: UseAlistTargetsSt
     setEditAl,
     editAlDirty,
     savingAl,
+    testingAlist,
     alFieldErrors,
     saveAlistItem,
     openAddAlist,

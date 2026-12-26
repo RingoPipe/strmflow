@@ -260,7 +260,7 @@ describe('RegexRulesEditor', () => {
     await user.click(testBtn);
     const alertBanner = await screen.findByRole('alert');
     expect(alertBanner).toHaveTextContent('无效的正则表达式');
-    expect(statusRegion).not.toHaveTextContent('无效的正则表达式');
+    expect(statusRegion).toHaveTextContent('');
 
     // Subsequent successful preview clears the prior error
     mode = 'match';
@@ -273,6 +273,29 @@ describe('RegexRulesEditor', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(axeResults.violations).toEqual([]);
+  });
+
+  it('ignores in-flight preview completion safely after unmount', async () => {
+    const user = userEvent.setup();
+    let resolvePreview!: (val: Response) => void;
+    installFetchRouter({
+      'POST /api/test/regex-preview': () =>
+        new Promise<Response>((resolve) => {
+          resolvePreview = resolve;
+        }),
+    });
+
+    const { unmount } = render(
+      <RegexRulesEditor rules={[{ regex: '^/a/(.*)$', replacement: '/b/$1' }]} onChange={vi.fn()} />
+    );
+
+    const testBtn = screen.getByRole('button', { name: /测试匹配/ });
+    await user.click(testBtn);
+    expect(testBtn).toHaveAttribute('aria-busy', 'true');
+
+    unmount();
+    resolvePreview(jsonResponse({ output_path: '/late.mkv', matched: true }));
+    await Promise.resolve();
   });
 });
 

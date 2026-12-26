@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppConfig, EmbyServerConfig, EmbyTestResult } from '../../types/config';
 import { integrationsApi } from '../../api/integrations';
 import { useAbortableRequest } from '../../hooks/useAbortableRequest';
@@ -44,6 +44,14 @@ export function useEmbyServersState({
   });
   const [testInfo, setTestInfo] = useState<EmbyTestResult | null>(null);
   const [testingServerId, setTestingServerId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const { run: runInlineServerTest } = useAbortableRequest();
   const {
     loading: testingEditingServer,
@@ -123,7 +131,8 @@ export function useEmbyServersState({
         title: '删除服务器',
         message: `删除服务器「${srv.name}」？`,
         confirmLabel: '确认删除',
-      }))
+      })) ||
+      !mountedRef.current
     ) {
       return;
     }

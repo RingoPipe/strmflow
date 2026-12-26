@@ -12,6 +12,7 @@ interface AlistTargetModalProps {
   editing: ConfigArrayModalState<AlistTarget>;
   dirty?: boolean;
   saving?: boolean;
+  testing?: boolean;
   fieldErrors?: Record<string, string>;
   onChange: (next: ConfigArrayModalState<AlistTarget>) => void;
   onClose: () => void;
@@ -24,6 +25,7 @@ export function AlistTargetModal({
   editing,
   dirty = false,
   saving = false,
+  testing = false,
   fieldErrors = {},
   onChange,
   onClose,
@@ -56,13 +58,20 @@ export function AlistTargetModal({
           </button>
           <button
             type="button"
-            disabled={saving}
-            onClick={() => onTest(item)}
+            disabled={saving || testing}
+            aria-busy={testing || undefined}
+            onClick={() => void onTest(item)}
             className={btnSecondaryCls}
           >
-            测试连接
+            {testing ? '测试中...' : '测试连接'}
           </button>
-          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+          <button
+            type="button"
+            disabled={saving}
+            aria-busy={saving || undefined}
+            onClick={onSave}
+            className={btnPrimaryCls}
+          >
             {saving ? '保存中...' : '保存'}
           </button>
         </>

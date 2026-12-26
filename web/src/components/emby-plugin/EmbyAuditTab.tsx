@@ -59,14 +59,16 @@ export function EmbyAuditTab({
 
   const { loading: auditing, run: runAuditReq } = useAbortableRequest();
   const mountedRef = useRef(true);
-  const batchRefreshAbortRef = useRef<AbortController | null>(null);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const refreshingRef = useRef(false);
+  const pruningRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      batchRefreshAbortRef.current?.abort();
-      batchRefreshAbortRef.current = null;
+      refreshAbortRef.current?.abort();
+      refreshAbortRef.current = null;
     };
   }, []);
 
@@ -132,7 +134,8 @@ export function EmbyAuditTab({
   };
 
   const handleTargetedRefresh = async (targetPath: string) => {
-    if (!report) return;
+    if (!report || refreshingRef.current) return;
+    refreshingRef.current = true;
     setRefreshingPath(targetPath);
     try {
       const res = await integrationsApi.embyForceRefresh({
@@ -153,6 +156,7 @@ export function EmbyAuditTab({
         notify('error', getErrorMessage(err));
       }
     } finally {
+      refreshingRef.current = false;
       if (mountedRef.current) {
         setRefreshingPath(null);
       }
@@ -160,13 +164,14 @@ export function EmbyAuditTab({
   };
 
   const handleBatchRefreshUnindexed = async () => {
-    if (!report || report.unindexed_local_strms.length === 0) return;
+    if (!report || report.unindexed_local_strms.length === 0 || refreshingRef.current) return;
     const uniqueDirs = Array.from(
       new Set(report.unindexed_local_strms.map((item) => parentDirOfPath(item.local_path)))
     ).slice(0, 20);
-    batchRefreshAbortRef.current?.abort();
+    refreshAbortRef.current?.abort();
     const controller = new AbortController();
-    batchRefreshAbortRef.current = controller;
+    refreshAbortRef.current = controller;
+    refreshingRef.current = true;
     setRefreshingPath('__batch__');
     try {
       let okCount = 0;
@@ -212,9 +217,10 @@ export function EmbyAuditTab({
         notify('error', getErrorMessage(err));
       }
     } finally {
-      if (batchRefreshAbortRef.current === controller) {
-        batchRefreshAbortRef.current = null;
+      if (refreshAbortRef.current === controller) {
+        refreshAbortRef.current = null;
       }
+      refreshingRef.current = false;
       if (mountedRef.current) {
         setRefreshingPath(null);
       }
@@ -222,15 +228,16 @@ export function EmbyAuditTab({
   };
 
   const handlePruneLocalFiles = async (paths: string[], label: string) => {
-    if (paths.length === 0) return;
-    const confirmed = await confirmDialog({
-      title: `清理${label}`,
-      message: `确认从本地磁盘永久删除这 ${paths.length} 个 .strm 文件？该操作仅删除受限根目录内的本地 .strm 文件，不影响网盘源文件。`,
-      confirmLabel: '确认清理',
-    });
-    if (!confirmed || !mountedRef.current) return;
-    setPruning(true);
+    if (paths.length === 0 || pruningRef.current) return;
+    pruningRef.current = true;
     try {
+      const confirmed = await confirmDialog({
+        title: `清理${label}`,
+        message: `确认从本地磁盘永久删除这 ${paths.length} 个 .strm 文件？该操作仅删除受限根目录内的本地 .strm 文件，不影响网盘源文件。`,
+        confirmLabel: '确认清理',
+      });
+      if (!confirmed || !mountedRef.current) return;
+      setPruning(true);
       const res = await fileManagerApi.fmDelete({
         medium: 'local',
         item_ids: paths,
@@ -269,6 +276,7 @@ export function EmbyAuditTab({
         notify('error', getErrorMessage(err));
       }
     } finally {
+      pruningRef.current = false;
       if (mountedRef.current) {
         setPruning(false);
       }
@@ -329,6 +337,7 @@ export function EmbyAuditTab({
           <FormRow
             label="302 播放链路抽检"
             tip="以受控并发（最多 4 并发、单次上限 200 条、连续 2 次 HTTP 429 自动熔断）发送 HTTP HEAD 验证直链可达性"
+            group
           >
             <div className="flex flex-wrap items-center gap-4 pt-1">
               <Switch checked={check302} onChange={setCheck302} label="启用 HTTP HEAD 抽检" />
@@ -365,6 +374,7 @@ export function EmbyAuditTab({
             <button
               type="button"
               disabled={auditing || servers.length === 0}
+              aria-busy={auditing || undefined}
               onClick={() => void handleRunAudit()}
               className={btnPrimaryCls}
             >
@@ -450,6 +460,7 @@ export function EmbyAuditTab({
                     <button
                       type="button"
                       disabled={refreshingPath !== null}
+                      aria-busy={refreshingPath === '__batch__' || undefined}
                       onClick={() => void handleBatchRefreshUnindexed()}
                       className={btnSecondaryCls}
                     >
@@ -462,6 +473,7 @@ export function EmbyAuditTab({
                     <button
                       type="button"
                       disabled={pruning}
+                      aria-busy={pruning || undefined}
                       onClick={() =>
                         void handlePruneLocalFiles(
                           report.unindexed_local_strms.map((x) => x.local_path),
@@ -479,6 +491,7 @@ export function EmbyAuditTab({
                   <button
                     type="button"
                     disabled={pruning}
+                    aria-busy={pruning || undefined}
                     onClick={() =>
                       void handlePruneLocalFiles(
                         report.invalid_strm_files.map((x) => x.local_path),

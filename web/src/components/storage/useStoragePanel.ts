@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppConfig } from '../../types/config';
 import type { SyncTask } from '../../types/tasks';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
@@ -32,18 +32,36 @@ export function useStoragePanel({ config, tasks = [], onSaveConfig }: UseStorage
     select: (rules) => rules || [],
   });
   const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useUnsavedChangesGuard(isDirty, { label: '挂载与缓存' });
 
   const saveSharedRegex = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       await runSave(() => onSaveConfig({ ...config, rclone_shared_mappings: sharedRegex }));
-      notify('success', '共享正则已保存');
+      if (mountedRef.current) {
+        notify('success', '共享正则已保存');
+      }
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e));
+      }
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 

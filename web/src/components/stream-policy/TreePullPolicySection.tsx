@@ -12,7 +12,7 @@ import { computeTreePullPolicy, formatCarrierCaption } from './streamPolicyHelpe
 import type { TreePullStreamPolicyProps } from './streamPolicyTypes';
 
 const inlineActionBtnCls =
-  'h-7 px-2.5 rounded-md border border-control-border bg-surface-card hover:bg-surface-subtle disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-zinc-200 transition-colors shrink-0';
+  'h-7 px-2.5 rounded-md border border-control-border bg-surface-card hover:bg-surface-subtle disabled:opacity-50 text-xs font-medium text-ink-primary transition-colors shrink-0';
 
 interface TreePullPolicySectionProps extends TreePullStreamPolicyProps {
   capOpen: boolean;
@@ -73,7 +73,7 @@ export function TreePullPolicySection({
         />
 
         {!isManual ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-slate-700 dark:text-zinc-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-ink-primary">
             {lockedVal > 0 ? (
               <>
                 <div className="min-w-0" title={calAt ? `校对于 ${calAt}` : undefined}>
@@ -99,6 +99,7 @@ export function TreePullPolicySection({
                     <button
                       type="button"
                       disabled={busy}
+                      aria-busy={busy || undefined}
                       onClick={onContinueCalibrate}
                       className={inlineActionBtnCls}
                     >
@@ -111,6 +112,7 @@ export function TreePullPolicySection({
                   <button
                     type="button"
                     disabled={busy}
+                    aria-busy={busy || undefined}
                     onClick={onRecalibrate}
                     className={inlineActionBtnCls}
                   >
@@ -119,7 +121,7 @@ export function TreePullPolicySection({
                 </div>
               </>
             ) : (
-              <div className="text-xs text-slate-600 dark:text-zinc-300">
+              <div className="text-xs text-ink-secondary">
                 待首次探顶 · 最高 <span className="font-mono font-medium">{effCap}</span> 流
               </div>
             )}

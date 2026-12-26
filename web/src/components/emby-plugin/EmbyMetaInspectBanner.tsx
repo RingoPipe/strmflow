@@ -44,7 +44,10 @@ export function EmbyMetaInspectBanner({
   const diffSamples = Array.isArray(inspect.sample_diff_names) ? inspect.sample_diff_names : [];
 
   return (
-    <div className="rounded-md border border-border-default bg-surface-subtle/60 px-3 py-2 text-xs space-y-1.5">
+    <div
+      role="status"
+      className="rounded-md border border-border-default bg-surface-subtle/60 px-3 py-2 text-xs space-y-1.5"
+    >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ink-secondary">
         <Cloud className="h-3.5 w-3.5 text-ink-info shrink-0" aria-hidden="true" />
         {task ? (

@@ -142,6 +142,7 @@ describe('StreamPolicyControls', () => {
       expect(input).toHaveValue(12);
       expect(input).toHaveAttribute('min', '1');
       expect(input).toHaveAttribute('max', '32');
+      expect(input).toHaveAccessibleDescription(/上限 32 流/);
       expect(screen.getByText('3.0/号')).toBeInTheDocument();
       expect(screen.getByText(/上限 32 流/)).toBeInTheDocument();
 
@@ -206,6 +207,7 @@ describe('StreamPolicyControls', () => {
       expect(capInput).toHaveValue(24);
       expect(capInput).toHaveAttribute('min', '1');
       expect(capInput).toHaveAttribute('max', '48');
+      expect(capInput).toHaveAccessibleDescription(/硬上限 48/);
       expect(screen.getByText(/硬上限 48/)).toBeInTheDocument();
 
       fireEvent.change(capInput, { target: { value: '120' } });

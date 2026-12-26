@@ -171,5 +171,9 @@ describe('RcloneTargetModal', () => {
     expect(within(dialog).getByRole('button', { name: '取消' })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: '测试连接' })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: '保存中...' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '保存中...' })).toHaveAttribute(
+      'aria-busy',
+      'true'
+    );
   });
 });

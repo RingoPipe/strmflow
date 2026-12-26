@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { AppConfig } from '../../types/config';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { notify } from '../../stores/toastStore';
@@ -52,10 +53,22 @@ export function useEmbyIntegrationsState({ config, onSaveConfig }: UseEmbyIntegr
         ? 'MoviePilot 联动配置有未保存的修改'
         : 'Webhook 回调配置有未保存的修改';
 
+  const mountedRef = useRef(true);
+  const savingAllRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useUnsavedChangesGuard(hasUnsavedChanges, { label: '媒体服务器' });
 
   const saveAllDirtyConfigs = async () => {
     if (isWebhookDirty && isMpDirty) {
+      if (savingAllRef.current) return;
+      savingAllRef.current = true;
       setSavingWebhook(true);
       setSavingMp(true);
       try {
@@ -68,12 +81,19 @@ export function useEmbyIntegrationsState({ config, onSaveConfig }: UseEmbyIntegr
             })
           )
         );
-        notify('success', 'Webhook 与 MoviePilot 配置已保存');
+        if (mountedRef.current) {
+          notify('success', 'Webhook 与 MoviePilot 配置已保存');
+        }
       } catch (e: unknown) {
-        notify('error', getErrorMessage(e));
+        if (mountedRef.current) {
+          notify('error', getErrorMessage(e));
+        }
       } finally {
-        setSavingWebhook(false);
-        setSavingMp(false);
+        savingAllRef.current = false;
+        if (mountedRef.current) {
+          setSavingWebhook(false);
+          setSavingMp(false);
+        }
       }
       return;
     }

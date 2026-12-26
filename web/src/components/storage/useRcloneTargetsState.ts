@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppConfig, RcloneTarget } from '../../types/config';
 import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
@@ -16,6 +16,17 @@ interface UseRcloneTargetsStateArgs {
 export function useRcloneTargetsState({ config, onSaveConfig }: UseRcloneTargetsStateArgs) {
   const confirmDialog = useConfirm();
   const [refreshingRclone, setRefreshingRclone] = useState(false);
+  const [testingRclone, setTestingRclone] = useState(false);
+  const mountedRef = useRef(true);
+  const refreshingRef = useRef(false);
+  const testingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const {
     editing: editRc,
@@ -37,14 +48,23 @@ export function useRcloneTargetsState({ config, onSaveConfig }: UseRcloneTargets
   });
 
   const refreshAllRclone = async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
     setRefreshingRclone(true);
     try {
       const res = await integrationsApi.actionRcloneFullRefresh();
-      notify('success', res.results.join(' | '));
+      if (mountedRef.current) {
+        notify('success', res.results.join(' | '));
+      }
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e));
+      }
     } finally {
-      setRefreshingRclone(false);
+      refreshingRef.current = false;
+      if (mountedRef.current) {
+        setRefreshingRclone(false);
+      }
     }
   };
 
@@ -68,11 +88,23 @@ export function useRcloneTargetsState({ config, onSaveConfig }: UseRcloneTargets
   };
 
   const testRclone = async (rc: RcloneTarget) => {
+    if (testingRef.current) return;
+    testingRef.current = true;
+    setTestingRclone(true);
     try {
       const res = await integrationsApi.testRclone(rc);
-      notify('success', res.message);
+      if (mountedRef.current) {
+        notify('success', res.message);
+      }
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e));
+      }
+    } finally {
+      testingRef.current = false;
+      if (mountedRef.current) {
+        setTestingRclone(false);
+      }
     }
   };
 
@@ -82,7 +114,8 @@ export function useRcloneTargetsState({ config, onSaveConfig }: UseRcloneTargets
         title: '删除 Rclone 实例',
         message: `删除 Rclone「${rc.name}」？`,
         confirmLabel: '确认删除',
-      }))
+      })) ||
+      !mountedRef.current
     ) {
       return;
     }
@@ -101,6 +134,7 @@ export function useRcloneTargetsState({ config, onSaveConfig }: UseRcloneTargets
     setEditRc,
     editRcDirty,
     savingRc,
+    testingRclone,
     rcFieldErrors,
     saveRcloneItem,
     openAddRclone,
