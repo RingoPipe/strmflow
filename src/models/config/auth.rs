@@ -10,6 +10,8 @@ const PBKDF2_ITERATIONS: u32 = 100_000;
 const PBKDF2_ITERATIONS: u32 = 1_000;
 const MAX_PBKDF2_ITERATIONS: u32 = 1_000_000;
 const MAX_PBKDF2_SALT_LEN: usize = 256;
+const MAX_PBKDF2_SALT_B64_LEN: usize = (MAX_PBKDF2_SALT_LEN * 4).div_ceil(3);
+const PBKDF2_DK_B64_LEN: usize = (32 * 4usize).div_ceil(3);
 const INITIAL_PASSWORD_LEN: usize = 24;
 const INITIAL_PASSWORD_ALPHABET: &[u8] =
     b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
@@ -132,6 +134,12 @@ pub fn verify_password(candidate: &str, stored: &str) -> bool {
             return false;
         };
         if iterations == 0 || iterations > MAX_PBKDF2_ITERATIONS {
+            return false;
+        }
+        if salt_b64.is_empty()
+            || salt_b64.len() > MAX_PBKDF2_SALT_B64_LEN
+            || dk_b64.len() != PBKDF2_DK_B64_LEN
+        {
             return false;
         }
         let Ok(salt) = STANDARD_NO_PAD.decode(salt_b64) else {

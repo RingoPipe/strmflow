@@ -339,6 +339,7 @@ fn test_config_debug_redacts_secrets_and_preserves_empty_fields() {
         password: "super-secret-password-hash".to_string(),
         api_token: "super-secret-api-token".to_string(),
     });
+    cfg.google.proxy_url = "http://proxyuser:proxysecret@proxy.internal:8080".to_string();
     cfg.oauth_draft.client_secret = "oauth-client-secret-xyz".to_string();
     cfg.server.gd_webhook_secret = "gd-webhook-secret-abc".to_string();
     cfg.server.metrics_token = "metrics-bearer-token-def".to_string();
@@ -349,6 +350,8 @@ fn test_config_debug_redacts_secrets_and_preserves_empty_fields() {
     for secret in [
         "super-secret-password-hash",
         "super-secret-api-token",
+        "proxyuser",
+        "proxysecret",
         "oauth-client-secret-xyz",
         "gd-webhook-secret-abc",
         "metrics-bearer-token-def",
@@ -361,6 +364,33 @@ fn test_config_debug_redacts_secrets_and_preserves_empty_fields() {
         );
     }
     assert!(dbg.contains("[REDACTED]"));
+    assert!(dbg.contains("http://[REDACTED]@proxy.internal:8080"));
+
+    // Non-credential proxy URL stays readable; malformed/socks5 credential URLs are redacted.
+    let plain_proxy = GoogleGlobalConfig {
+        proxy_url: "http://proxy.internal:8080".to_string(),
+        ..GoogleGlobalConfig::default()
+    };
+    let plain_proxy_dbg = format!("{plain_proxy:?}");
+    assert!(plain_proxy_dbg.contains("http://proxy.internal:8080"));
+    assert!(!plain_proxy_dbg.contains("[REDACTED]"));
+
+    let socks_proxy = GoogleGlobalConfig {
+        proxy_url: "socks5://alice:topsecret@socks.internal:1080".to_string(),
+        ..GoogleGlobalConfig::default()
+    };
+    let socks_proxy_dbg = format!("{socks_proxy:?}");
+    assert!(!socks_proxy_dbg.contains("alice"));
+    assert!(!socks_proxy_dbg.contains("topsecret"));
+    assert!(socks_proxy_dbg.contains("socks5://[REDACTED]@socks.internal:1080"));
+
+    let malformed_proxy = GoogleGlobalConfig {
+        proxy_url: "user:rawpass@proxy.internal:8080".to_string(),
+        ..GoogleGlobalConfig::default()
+    };
+    let malformed_proxy_dbg = format!("{malformed_proxy:?}");
+    assert!(!malformed_proxy_dbg.contains("rawpass"));
+    assert!(malformed_proxy_dbg.contains("[REDACTED]"));
 
     let empty_auth = AuthConfig {
         enabled: true,
@@ -370,4 +400,11 @@ fn test_config_debug_redacts_secrets_and_preserves_empty_fields() {
     };
     let empty_dbg = format!("{empty_auth:?}");
     assert!(!empty_dbg.contains("[REDACTED]"));
+
+    let empty_google = GoogleGlobalConfig {
+        proxy_url: "   ".to_string(),
+        ..GoogleGlobalConfig::default()
+    };
+    let empty_google_dbg = format!("{empty_google:?}");
+    assert!(!empty_google_dbg.contains("[REDACTED]"));
 }

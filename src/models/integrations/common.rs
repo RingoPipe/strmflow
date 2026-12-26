@@ -22,13 +22,7 @@ pub(super) fn is_false(v: &bool) -> bool {
     !*v
 }
 
-pub(super) fn redacted_secret_str(value: &str) -> &'static str {
-    if value.trim().is_empty() {
-        ""
-    } else {
-        "[REDACTED]"
-    }
-}
+pub(super) use crate::models::redacted_secret_str;
 
 pub(super) struct RedactedHeaders<'a>(pub &'a HashMap<String, String>);
 

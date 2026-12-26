@@ -26,10 +26,4 @@ pub use system::{HealthMonitorConfig, LoggingConfig, UpdateConfig};
 #[cfg(test)]
 use auth::pbkdf2_hmac_sha256;
 
-pub(super) fn redacted_secret_str(value: &str) -> &'static str {
-    if value.trim().is_empty() {
-        ""
-    } else {
-        "[REDACTED]"
-    }
-}
+use super::redacted_secret_str;

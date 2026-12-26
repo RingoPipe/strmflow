@@ -36,6 +36,14 @@ pub fn default_max_meta_size_mb() -> u64 {
     100
 }
 
+pub(in crate::models) fn redacted_secret_str(value: &str) -> &'static str {
+    if value.trim().is_empty() {
+        ""
+    } else {
+        "[REDACTED]"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
