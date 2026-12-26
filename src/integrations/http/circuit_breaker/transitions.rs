@@ -120,3 +120,87 @@ pub(super) fn release_probe_if_in_flight(entry: &mut CircuitEntry, now: Instant)
         entry.updated_at = now;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::integrations::http::circuit_breaker::state::circuit_breaker_target_key;
+
+    #[test]
+    fn circuit_breaker_target_key_normalizes_case_port_and_path() {
+        assert_eq!(
+            circuit_breaker_target_key("  HTTPS://API.Example.COM:8443/v1/ "),
+            "https://api.example.com:8443/v1"
+        );
+        assert_eq!(
+            circuit_breaker_target_key("http://LocalHost/rc/"),
+            "http://localhost/rc"
+        );
+        assert_eq!(circuit_breaker_target_key("  Not-A-Url///  "), "not-a-url");
+    }
+
+    #[test]
+    fn circuit_transitions_clamp_zero_threshold_and_retry_after_bounds() {
+        let now = Instant::now();
+        let mut entry = CircuitEntry {
+            state: CircuitState::Closed {
+                consecutive_failures: 0,
+            },
+            updated_at: now,
+        };
+        let policy = CircuitBreakerPolicy {
+            failure_threshold: 0,
+            base_cooldown: Duration::from_secs(10),
+            max_cooldown: Duration::from_secs(30),
+        };
+
+        apply_failure(
+            &mut entry,
+            policy,
+            false,
+            Some(Duration::from_secs(120)),
+            now,
+        );
+        match entry.state {
+            CircuitState::Open { cooldown, .. } => {
+                assert_eq!(cooldown, Duration::from_secs(30));
+            }
+            other => panic!("expected Open after clamped threshold=1, got {other:?}"),
+        }
+        assert!(open_remaining(&entry.state).is_some());
+        assert!(try_acquire_existing(&mut entry, now).is_err());
+
+        // Simulate expired cooldown to transition Open -> HalfOpen.
+        entry.state = CircuitState::Open {
+            opened_at: now.checked_sub(Duration::from_secs(60)).unwrap_or(now),
+            cooldown: Duration::ZERO,
+        };
+        assert_eq!(try_acquire_existing(&mut entry, now), Ok(true));
+        assert!(open_remaining(&entry.state).is_some());
+        assert_eq!(
+            try_acquire_existing(&mut entry, now),
+            Err(Duration::from_secs(1))
+        );
+
+        release_probe_if_in_flight(&mut entry, now);
+        assert!(open_remaining(&entry.state).is_none());
+        assert_eq!(try_acquire_existing(&mut entry, now), Ok(true));
+
+        // Half-open failure immediately re-opens with retry_after floored by base_cooldown.
+        apply_failure(&mut entry, policy, true, Some(Duration::from_secs(2)), now);
+        match entry.state {
+            CircuitState::Open { cooldown, .. } => {
+                assert_eq!(cooldown, Duration::from_secs(10));
+            }
+            other => panic!("expected Open after half-open failure, got {other:?}"),
+        }
+
+        apply_success(&mut entry, now);
+        assert!(matches!(
+            entry.state,
+            CircuitState::Closed {
+                consecutive_failures: 0
+            }
+        ));
+    }
+}

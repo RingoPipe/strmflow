@@ -206,3 +206,109 @@ pub(super) fn build_unenriched_emby_batch_card(
     }
     card
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_episode_set_handles_empty_and_mixed_ranges() {
+        assert_eq!(format_episode_set(3, &BTreeSet::new()), "S03");
+        assert_eq!(
+            format_episode_set(1, &BTreeSet::from([1, 2, 4, 6, 7, 9])),
+            "S01 E01-E02, E04, E06-E07, E09"
+        );
+    }
+
+    #[test]
+    fn emby_aggregate_key_prioritizes_series_id_then_tmdb_then_title() {
+        let mut card = EmbyMediaNotifyCard {
+            media_kind: "movie".to_string(),
+            season_number: Some(1),
+            episode_numbers: vec![1],
+            series_id: "s1".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(emby_aggregate_key(&card, "srv:a".to_string()), None);
+
+        card.media_kind = "episode".to_string();
+        assert_eq!(
+            emby_aggregate_key(&card, "srv:a".to_string())
+                .unwrap()
+                .series_key,
+            "sid:s1"
+        );
+
+        card.series_id.clear();
+        card.tmdb_id = " 42 ".to_string();
+        assert_eq!(
+            emby_aggregate_key(&card, "srv:a".to_string())
+                .unwrap()
+                .series_key,
+            "tmdb:42"
+        );
+
+        card.tmdb_id.clear();
+        card.title = "  My Show  ".to_string();
+        assert_eq!(
+            emby_aggregate_key(&card, "srv:a".to_string())
+                .unwrap()
+                .series_key,
+            "title:my show"
+        );
+
+        card.title = "   ".to_string();
+        assert_eq!(emby_aggregate_key(&card, "srv:a".to_string()), None);
+
+        card.title = "Show".to_string();
+        card.episode_numbers.clear();
+        assert_eq!(emby_aggregate_key(&card, "srv:a".to_string()), None);
+    }
+
+    #[test]
+    fn merge_emby_cards_and_helpers_preserve_suppression_and_non_empty_fields() {
+        let mut base = EmbyMediaNotifyCard {
+            overview: "existing".to_string(),
+            suppress_path_spec_fallback: true,
+            ..Default::default()
+        };
+        let incoming = EmbyMediaNotifyCard {
+            overview: "new".to_string(),
+            rating: Some(9.1),
+            resolution: "4K".to_string(),
+            timestamp: "2026-05-01 10:00:00".to_string(),
+            ..Default::default()
+        };
+        merge_emby_cards(&mut base, &incoming);
+        assert_eq!(base.overview, "existing");
+        assert_eq!(base.rating, Some(9.1));
+        assert!(base.resolution.is_empty());
+        assert_eq!(base.timestamp, "2026-05-01 10:00:00");
+
+        apply_uploaded_image_fallback(&mut base, Some((Vec::new(), "image/jpeg")));
+        assert!(base.poster_bytes.is_none());
+        apply_uploaded_image_fallback(&mut base, Some((vec![1, 2, 3], "image/jpeg")));
+        assert_eq!(base.poster_bytes.as_deref(), Some(&[1, 2, 3][..]));
+        assert_eq!(base.poster_content_type, Some("image/jpeg"));
+
+        let mut target = ParsedMediaSpecs {
+            resolution: "4K".to_string(),
+            video_codec: "HEVC".to_string(),
+            ..Default::default()
+        };
+        let reference = ParsedMediaSpecs {
+            resolution: "1080p".to_string(),
+            ..Default::default()
+        };
+        clear_fields_empty_in(&mut target, &reference);
+        assert_eq!(target.resolution, "4K");
+        assert!(target.video_codec.is_empty());
+
+        let payload = serde_json::json!({ "Item": { "Id": "  item-9  " } });
+        assert_eq!(payload_item_id(&payload), Some("item-9"));
+        assert_eq!(
+            payload_item_id(&serde_json::json!({ "Item": { "Id": " " } })),
+            None
+        );
+    }
+}

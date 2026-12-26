@@ -19,6 +19,7 @@ pub(crate) fn hit_filter_words(text: &str, filter_words: &str) -> bool {
     false
 }
 
+#[derive(Clone, Copy)]
 struct CategoryToggles {
     enabled: bool,
     realtime_strm: bool,
@@ -148,5 +149,52 @@ mod tests {
         assert!(!is_custom_notify_eligible(&cm, "system_health"));
         assert!(is_custom_notify_eligible(&cm, "sync_task"));
         assert!(is_custom_notify_eligible(&cm, "test"));
+    }
+
+    #[test]
+    fn test_hit_filter_words_delimiters_regex_and_invalid_regex_literal_fallback() {
+        assert!(!hit_filter_words("hello world", ""));
+        assert!(!hit_filter_words("hello world", "  ;\n； "));
+        assert!(hit_filter_words("alert: foo_123", "bar;foo_\\d+"));
+        assert!(hit_filter_words("中文过滤命中", "未命中；过滤命中"));
+        assert!(hit_filter_words("literal [unclosed token", "[unclosed"));
+        assert!(!hit_filter_words("other text", "[unclosed"));
+    }
+
+    #[test]
+    fn test_telegram_eligibility_category_route_override_and_filter_bypass_for_test() {
+        let mut tg = TelegramChannelConfig {
+            enabled: true,
+            bot_token: "bot-tok".to_string(),
+            chat_id: "   ".to_string(),
+            filter_words: "blocked".to_string(),
+            ..TelegramChannelConfig::default()
+        };
+        assert!(!is_telegram_eligible(&tg, "sync_task", &["ok"]));
+
+        tg.category_routes.insert(
+            "sync_task".to_string(),
+            crate::models::TelegramTopicRouting {
+                chat_id: "-100999".to_string(),
+                message_thread_id: None,
+                disable_notification: None,
+            },
+        );
+        assert!(is_telegram_eligible(&tg, "sync_task", &["ok"]));
+        assert!(!is_telegram_eligible(
+            &tg,
+            "sync_task",
+            &["contains blocked word"]
+        ));
+
+        // Blank bot_token always blocks even for test category.
+        tg.chat_id = "-1001".to_string();
+        assert!(is_telegram_eligible(
+            &tg,
+            "test",
+            &["contains blocked word"]
+        ));
+        tg.bot_token = "  ".to_string();
+        assert!(!is_telegram_eligible(&tg, "test", &["ok"]));
     }
 }

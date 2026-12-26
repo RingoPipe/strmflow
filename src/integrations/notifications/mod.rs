@@ -6,7 +6,6 @@ mod formatting;
 mod telegram_test;
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 mod tests;
 
 pub use formatting::EmbyMediaNotifyCard;
@@ -17,7 +16,7 @@ pub(crate) use formatting::{
 pub(crate) use formatting::{escape_telegram_markdown, format_emby_telegram_markdown};
 
 pub(super) use custom::send_custom_notify;
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(super) use dispatch::hit_filter_words;
 pub(super) use dispatch::{
     broadcast_emby_media_notification, broadcast_notification, broadcast_notification_report,

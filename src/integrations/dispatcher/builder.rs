@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 impl IntegrationDispatcher {
-    #[allow(dead_code)]
     pub fn new() -> Result<Self> {
         Self::new_with_policy(false, &[])
     }

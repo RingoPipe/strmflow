@@ -59,3 +59,55 @@ impl DispatchReport {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::DispatchReport;
+
+    #[test]
+    fn default_report_is_empty_without_failures() {
+        let report = DispatchReport::default();
+        assert!(report.is_empty());
+        assert!(!report.has_failures());
+        assert_eq!(report.succeeded, 0);
+        assert!(report.into_logs().is_empty());
+    }
+
+    #[test]
+    fn record_and_merge_preserve_counts_and_order() {
+        let mut a = DispatchReport::default();
+        a.record_success("ok-1".to_string());
+        a.record_failure("err-1".to_string());
+
+        let mut b = DispatchReport::default();
+        b.record_success("ok-2".to_string());
+        b.record_failure("err-2".to_string());
+
+        a.merge(b);
+        assert!(!a.is_empty());
+        assert!(a.has_failures());
+        assert_eq!(a.succeeded, 2);
+        assert_eq!(a.failed, vec!["err-1", "err-2"]);
+        assert_eq!(a.into_logs(), vec!["ok-1", "err-1", "ok-2", "err-2"]);
+    }
+
+    #[test]
+    fn into_classified_logs_tracks_duplicate_messages_by_failure_count() {
+        let mut report = DispatchReport::default();
+        report.record_failure("dup".to_string());
+        report.record_success("dup".to_string());
+        report.record_failure("only-fail".to_string());
+        report.record_success("only-ok".to_string());
+
+        let classified = report.into_classified_logs();
+        assert_eq!(
+            classified,
+            vec![
+                (true, "dup".to_string()),
+                (false, "dup".to_string()),
+                (true, "only-fail".to_string()),
+                (false, "only-ok".to_string()),
+            ]
+        );
+    }
+}

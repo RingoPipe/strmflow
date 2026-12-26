@@ -116,3 +116,102 @@ fn optimize_deep_refresh_paths_collapses_siblings_and_prunes_descendants() {
     let kept = optimize_deep_refresh_paths(&paths, &["/Media".to_string()]);
     assert_eq!(kept, vec!["/Media/Show/S01".to_string()]);
 }
+
+#[test]
+fn collapse_bulk_creates_threshold_boundary_two_vs_three() {
+    let protected = build_protected_set(&["/Media".to_string()]);
+    let two_files = vec![
+        mk_event("create", "strm", false, "S1/ep1.strm", "/Media/S1/ep1.strm"),
+        mk_event("create", "strm", false, "S1/ep2.strm", "/Media/S1/ep2.strm"),
+    ];
+    let out_two = collapse_bulk_creates(two_files, &protected);
+    assert_eq!(out_two.len(), 2);
+    assert!(out_two.iter().all(|e| !e.is_dir));
+
+    let three_files = vec![
+        mk_event("create", "strm", false, "", "/Media/S1/ep1.strm"),
+        mk_event("create", "strm", false, "", "/Media/S1/ep2.strm"),
+        mk_event("create", "strm", false, "", "/Media/S1/ep3.strm"),
+    ];
+    let out_three = collapse_bulk_creates(three_files, &protected);
+    assert_eq!(out_three.len(), 1);
+    assert!(out_three[0].is_dir);
+    assert_eq!(out_three[0].media_kind, "folder");
+    assert_eq!(out_three[0].local_path, "/Media/S1");
+    assert_eq!(out_three[0].cloud_rel_path, "");
+}
+
+#[test]
+fn prune_covered_ancestors_preserves_similar_prefix_siblings() {
+    let events = vec![
+        mk_event("create", "folder", true, "Show", "/Media/Show"),
+        mk_event("create", "folder", true, "", ""),
+        mk_event(
+            "create",
+            "strm",
+            false,
+            "Show/ep1.strm",
+            "/Media/Show/ep1.strm",
+        ),
+        mk_event(
+            "create",
+            "strm",
+            false,
+            "Show2/ep1.strm",
+            "/Media/Show2/ep1.strm",
+        ),
+    ];
+    let pruned = super::collapse::prune_covered_ancestors(events);
+    let paths: Vec<&str> = pruned.iter().map(|e| e.local_path.as_str()).collect();
+    assert_eq!(paths, vec!["/Media/Show", "", "/Media/Show2/ep1.strm"]);
+}
+
+#[test]
+fn optimize_downstream_events_never_collapses_individual_deletes() {
+    let events = vec![
+        mk_event("delete", "strm", false, "S1/ep1.strm", "/Media/S1/ep1.strm"),
+        mk_event("delete", "strm", false, "S1/ep2.strm", "/Media/S1/ep2.strm"),
+        mk_event("delete", "strm", false, "S1/ep3.strm", "/Media/S1/ep3.strm"),
+        mk_event(
+            "create",
+            "metadata",
+            false,
+            "Alone/poster.jpg",
+            "/Media/Alone/poster.jpg",
+        ),
+    ];
+    let out = optimize_downstream_events(&events, &["/Media".to_string()]);
+    let deletes: Vec<&DownstreamChangeEvent> =
+        out.iter().filter(|e| e.action == "delete").collect();
+    assert_eq!(deletes.len(), 3);
+    assert!(deletes.iter().all(|e| !e.is_dir));
+    assert!(out
+        .iter()
+        .any(|e| e.action == "create" && e.local_path == "/Media/Alone/poster.jpg"));
+}
+
+#[test]
+fn optimize_deep_refresh_paths_respects_protected_root_and_normalizes_backslashes() {
+    let paths: HashSet<String> = [
+        r"\Media\ep1.strm",
+        r"\Media\ep2.strm",
+        r"\Media\ep3.strm",
+        r"\Media\Show\ep1.strm",
+        r"\Media\Show\ep2.strm",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let kept = optimize_deep_refresh_paths(&paths, &["/Media/".to_string()]);
+    assert_eq!(
+        kept,
+        vec![
+            "/Media/ep1.strm",
+            "/Media/ep2.strm",
+            "/Media/ep3.strm",
+            "/Media/Show/ep1.strm",
+            "/Media/Show/ep2.strm",
+        ]
+    );
+}
