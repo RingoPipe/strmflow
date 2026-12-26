@@ -99,7 +99,7 @@ describe('SaAutoProvisionTab', () => {
   });
 
   it('renders cleanly with empty accounts, pools, and drives', async () => {
-    const calls = installFetchRouter({
+    installFetchRouter({
       'GET /api/sa-provision/free-groups': () => [],
     });
 
@@ -108,7 +108,8 @@ describe('SaAutoProvisionTab', () => {
     );
 
     await waitFor(() => {
-      expect(calls.some((c) => c.url === '/api/sa-provision/free-groups')).toBe(true);
+      const scanBtn = screen.getByRole('button', { name: '从共享盘反查已有群' });
+      expect(scanBtn.querySelector('.animate-spin')).toBeNull();
     });
 
     expect(screen.getByText('通过官方 REST API 自动签发 SA 并归入号池')).toBeInTheDocument();
@@ -128,7 +129,7 @@ describe('SaAutoProvisionTab', () => {
     const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Movies TD', is_team_drive: true });
     let resolveRun: ((report: SaProvisionRunReport) => void) | null = null;
 
-    const calls = installFetchRouter({
+    installFetchRouter({
       'GET /api/accounts': () => [account],
       'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
       'GET /api/drives': () => [drive],
@@ -160,9 +161,10 @@ describe('SaAutoProvisionTab', () => {
     );
 
     await user.click(screen.getByRole('button', { name: /读取 GCP 项目/ }));
-    await waitFor(() => {
-      expect(calls.some((c) => c.url.startsWith('/api/sa-provision/gcp-projects'))).toBe(true);
-    });
+    expect(await screen.findByRole('option', { name: /proj-alpha/ })).toBeInTheDocument();
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已读取 1 个活跃 GCP 项目' })
+    );
 
     await user.click(screen.getByLabelText(/管理员直加共享盘/));
     const driveAdminSelect = screen
@@ -207,7 +209,7 @@ describe('SaAutoProvisionTab', () => {
     const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Movies TD', is_team_drive: true });
     const pool = makePool({ id: 'pool-1', name: 'Existing Pool', account_ids: ['sa-1'] });
 
-    const calls = installFetchRouter({
+    installFetchRouter({
       'GET /api/accounts': () => [account],
       'GET /api/pools': () => ({ pools: [pool], health: [], drive_roles: [] }),
       'GET /api/drives': () => [drive],
@@ -242,9 +244,7 @@ describe('SaAutoProvisionTab', () => {
     expect(existingPoolBtn).toHaveAttribute('aria-pressed', 'true');
 
     await user.click(screen.getByRole('button', { name: /展开 10 个一批邮箱复制/ }));
-    await waitFor(() => {
-      expect(calls.some((c) => c.url === '/api/pools/pool-1/sa-emails')).toBe(true);
-    });
+    expect(await screen.findByRole('button', { name: '复制全部 (1)' })).toBeInTheDocument();
 
     await user.click(screen.getByLabelText(/管理员直加共享盘/));
     const driveAdminSelect = screen
@@ -297,7 +297,7 @@ describe('SaAutoProvisionTab', () => {
 
     await user.click(screen.getByRole('button', { name: /读取 GCP 项目/ }));
     await waitFor(() => {
-      expect(calls.some((c) => c.url.startsWith('/api/sa-provision/gcp-projects'))).toBe(true);
+      expect(screen.getByRole('button', { name: /读取 GCP 项目/ })).toBeDisabled();
     });
 
     const gcpFetchCall = fetchMock.mock.calls.find(([input]) =>

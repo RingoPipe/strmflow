@@ -1,5 +1,5 @@
 import { createRef } from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
@@ -95,7 +95,14 @@ describe('Heading hierarchy across primary views', () => {
 
   it('exposes sole h1 and visible h2 panels on SaAutoProvisionTab', async () => {
     installFetchRouter({
-      'GET /api/sa-provision/free-groups': () => [],
+      'GET /api/sa-provision/free-groups': () => [
+        {
+          email: 'team@googlegroups.com',
+          drive_names: ['Movies TD'],
+          source: 'history',
+          manage_url: 'https://groups.google.com/g/team/members',
+        },
+      ],
     });
     const { container } = renderViewShell(
       '账号授权',
@@ -106,9 +113,9 @@ describe('Heading hierarchy across primary views', () => {
         onOpenAddOAuth={vi.fn()}
       />
     );
-    await act(async () => {
-      await Promise.resolve();
-    });
+    expect(
+      await screen.findByRole('button', { name: /team@googlegroups\.com/ })
+    ).toBeInTheDocument();
     await expectValidHeadingHierarchy(container, '账号授权', 'SA 来源配置');
     expect(screen.getByRole('heading', { level: 2, name: '共享盘授权方式' })).toBeInTheDocument();
   });
@@ -356,8 +363,12 @@ describe('Heading hierarchy across primary views', () => {
         today_deleted_count: 0,
       }),
       'GET /api/logs': () => [],
+      'GET /api/logs/level': () => ({
+        configured_level: 'info',
+        effective_level: 'info',
+        overridden: false,
+      }),
       'GET /api/history': () => [],
-      'GET /api/media/activities': () => [],
     });
 
     setAppDomainsStateForTest({
@@ -452,13 +463,12 @@ describe('Heading hierarchy across primary views', () => {
           <main>{tc.element}</main>
         </ConfirmProvider>
       );
-      await act(async () => {
-        await Promise.resolve();
-      });
+      expect(
+        await screen.findByRole('heading', { level: 2, name: tc.expectedH2 }, { timeout: 5000 })
+      ).toBeInTheDocument();
       const h1s = screen.getAllByRole('heading', { level: 1 });
       expect(h1s, `${tc.name} should expose a sole h1`).toHaveLength(1);
       expect(h1s[0]).toHaveTextContent(tc.expectedH1);
-      expect(screen.getByRole('heading', { level: 2, name: tc.expectedH2 })).toBeInTheDocument();
 
       const results = await axe.run(container, {
         rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },

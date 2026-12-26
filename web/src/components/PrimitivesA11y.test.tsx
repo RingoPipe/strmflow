@@ -689,25 +689,39 @@ describe('CopyButton and SecretInput HTTP-safe clipboard and timer cleanup', () 
 
   it('debounces LiveStatus updates, suppresses announcements when ready is false, and supports role=log', () => {
     vi.useFakeTimers();
-    const { rerender } = render(<LiveStatus message="初始" debounceMs={150} ready={false} />);
-    const status = screen.getByRole('status');
-    expect(status).toHaveAttribute('aria-live', 'polite');
-    expect(status).toHaveAttribute('aria-atomic', 'true');
-    expect(status).toHaveTextContent('');
+    try {
+      const { rerender } = render(<LiveStatus message="初始" debounceMs={150} ready={false} />);
+      const status = screen.getByRole('status');
+      expect(status).toHaveAttribute('aria-live', 'polite');
+      expect(status).toHaveAttribute('aria-atomic', 'true');
+      expect(status).toHaveTextContent('');
 
-    rerender(<LiveStatus message="已就绪" debounceMs={150} ready={true} />);
-    expect(status).toHaveTextContent('');
+      rerender(<LiveStatus message="已就绪" debounceMs={150} ready={true} />);
+      expect(status).toHaveTextContent('');
 
-    rerender(<LiveStatus message="同步完成" debounceMs={150} ready={true} />);
-    expect(status).toHaveTextContent('');
+      rerender(<LiveStatus message="同步中..." debounceMs={150} ready={true} />);
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(status).toHaveTextContent('');
 
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
-    expect(status).toHaveTextContent('同步完成');
+      rerender(<LiveStatus message="同步完成" debounceMs={150} ready={true} />);
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(status).toHaveTextContent('');
 
-    rerender(<LiveStatus role="log" message="日志行 1" />);
-    const logRegion = screen.getByRole('log');
-    expect(logRegion).toHaveAttribute('aria-atomic', 'false');
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(status).toHaveTextContent('同步完成');
+
+      rerender(<LiveStatus role="log" message="日志行 1" />);
+      const logRegion = screen.getByRole('log');
+      expect(logRegion).toHaveAttribute('aria-atomic', 'false');
+      expect(logRegion).toHaveTextContent('日志行 1');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

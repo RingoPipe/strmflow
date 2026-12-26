@@ -442,6 +442,7 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
       'GET /api/tasks': () => [],
       'GET /api/approvals': () => [],
       'GET /api/overview': () => ({}),
+      'GET /api/sa-provision/free-groups': () => [],
       'GET /api/sa-provision/gcp-projects': () => [
         {
           project_id: 'strmflow-proj-1',
@@ -495,9 +496,10 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
 
     // Load GCP projects
     await user.click(screen.getByRole('button', { name: /读取 GCP 项目/ }));
-    await waitFor(() => {
-      expect(calls.some((c) => c.url.startsWith('/api/sa-provision/gcp-projects'))).toBe(true);
-    });
+    expect(await screen.findByRole('option', { name: /strmflow-proj-1/ })).toBeInTheDocument();
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已读取 1 个活跃 GCP 项目' })
+    );
 
     // Switch to direct SA mode, select drive admin account, then run drive check
     await user.click(screen.getByLabelText(/管理员直加共享盘/));
@@ -564,7 +566,7 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
     });
     const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Movies TD', is_team_drive: true });
 
-    const calls = installFetchRouter({
+    installFetchRouter({
       'GET /api/sa-provision/free-groups': () => [],
       'GET /api/sa-provision/gcp-projects': () => [
         {
@@ -589,9 +591,10 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
     );
 
     await user.click(screen.getByRole('button', { name: /读取 GCP 项目/ }));
-    await waitFor(() => {
-      expect(calls.some((c) => c.url.startsWith('/api/sa-provision/gcp-projects'))).toBe(true);
-    });
+    expect(await screen.findByRole('option', { name: /strmflow-proj-fail/ })).toBeInTheDocument();
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已读取 1 个活跃 GCP 项目' })
+    );
 
     await user.click(screen.getByLabelText(/管理员直加共享盘/));
     const driveAdminSelect = screen

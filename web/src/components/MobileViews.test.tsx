@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { authApi } from '../api/auth';
@@ -1150,7 +1151,8 @@ describe('Mobile responsive card views', () => {
     expect(screen.getByText('暂无匹配的同步任务')).toBeInTheDocument();
   });
 
-  it('renders dead status reason and oauth personal-drive actions on AccountMobileCard', () => {
+  it('renders dead status reason and oauth personal-drive actions on AccountMobileCard', async () => {
+    const user = userEvent.setup();
     const onAddPersonalDrive = vi.fn().mockResolvedValue(undefined);
     const oauthAccount = makeAccount({
       id: 'acc-oauth-dead',
@@ -1195,5 +1197,9 @@ describe('Mobile responsive card views', () => {
     expect(deadBadge).toHaveAttribute('title', 'invalid_grant: token revoked');
     fireEvent.click(screen.getByLabelText('重置冷却/异常状态'));
     expect(onResetHealth).toHaveBeenCalledWith(oauthAccount);
+
+    await user.click(screen.getByRole('button', { name: '更多操作：Expired OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '挂载个人盘' }));
+    expect(onAddPersonalDrive).toHaveBeenCalledWith(oauthAccount.id);
   });
 });
