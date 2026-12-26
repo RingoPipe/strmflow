@@ -280,4 +280,46 @@ describe('useEmbyForceRefresh', () => {
     });
     expect(getToasts()).toEqual([]);
   });
+
+  it('aborts in-flight runForceRefresh on unmount and tolerates malformed results payloads', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    let rejectRefresh!: (err: unknown) => void;
+    vi.spyOn(integrationsApi, 'embyForceRefresh')
+      .mockImplementationOnce((_payload, opts) => {
+        signals.push(opts?.signal);
+        return new Promise((_resolve, reject) => {
+          rejectRefresh = reject;
+        });
+      })
+      .mockResolvedValueOnce({ results: null as unknown as string[] });
+
+    const { result, unmount } = renderHook(() => useEmbyForceRefresh([makeServer()]));
+    act(() => {
+      result.current.setForcePath('/mnt/strm/Anime');
+    });
+
+    let pending: Promise<void> | undefined;
+    act(() => {
+      pending = result.current.runForceRefresh();
+    });
+    expect(signals[0]?.aborted).toBe(false);
+
+    unmount();
+    expect(signals[0]?.aborted).toBe(true);
+    const abortErr = new DOMException('Aborted', 'AbortError');
+    rejectRefresh(abortErr);
+    await act(async () => {
+      await pending;
+    });
+    expect(getToasts()).toEqual([]);
+
+    const { result: second } = renderHook(() => useEmbyForceRefresh([makeServer()]));
+    act(() => {
+      second.current.setForcePath('/mnt/strm/Anime');
+    });
+    await act(async () => {
+      await second.current.runForceRefresh();
+    });
+    expect(second.current.forceLogs).toEqual([]);
+  });
 });

@@ -22,23 +22,31 @@ export function computeMetaDownloadPolicy({
   MetaDownloadStreamPolicyProps,
   'carrier' | 'isLocalMount' | 'streams' | 'streamCap'
 >): MetaDownloadPolicyMetrics {
-  const recCap = recommendedMetaDownloadStreamCap(carrier.accountCount, carrier.projectCount);
-  const hardCap = hardMetaDownloadStreamCap(carrier.accountCount);
-  const hasCustomCap = streamCap > 0;
+  const safeAccountCount = Number.isFinite(carrier.accountCount)
+    ? Math.max(1, Math.floor(carrier.accountCount))
+    : 1;
+  const safeProjectCount = Number.isFinite(carrier.projectCount)
+    ? Math.max(1, Math.floor(carrier.projectCount))
+    : 1;
+  const safeStreams = Number.isFinite(streams) && streams > 0 ? Math.floor(streams) : 0;
+  const safeStreamCap = Number.isFinite(streamCap) && streamCap > 0 ? Math.floor(streamCap) : 0;
+  const recCap = recommendedMetaDownloadStreamCap(safeAccountCount, safeProjectCount);
+  const hardCap = hardMetaDownloadStreamCap(safeAccountCount);
+  const hasCustomCap = safeStreamCap > 0;
   const effCap = isLocalMount
     ? 16
     : hasCustomCap
-      ? Math.max(1, Math.min(streamCap, hardCap))
+      ? Math.max(1, Math.min(safeStreamCap, hardCap))
       : recCap;
-  const isAuto = !streams || streams <= 0;
+  const isAuto = safeStreams <= 0;
   const autoEff = autoMetaDownloadStreams(
-    carrier.accountCount,
-    carrier.projectCount,
+    safeAccountCount,
+    safeProjectCount,
     isLocalMount,
-    streamCap
+    safeStreamCap
   );
-  const activeStreams = isAuto ? autoEff : Math.min(streams, effCap);
-  const showOverWarning = !isLocalMount && (effCap > recCap || (!isAuto && streams > recCap));
+  const activeStreams = isAuto ? autoEff : Math.min(safeStreams, effCap);
+  const showOverWarning = !isLocalMount && (effCap > recCap || (!isAuto && safeStreams > recCap));
   const warningText = showOverWarning
     ? `高于推荐上限 ${recCap} 流可能受本地 IOPS 或单项目 QPS 限制`
     : '';
@@ -64,15 +72,17 @@ export function computeMetaUploadPolicy({
   MetaUploadStreamPolicyProps,
   'writableCount' | 'streams' | 'streamCap'
 >): MetaUploadPolicyMetrics {
-  const effN = Math.max(1, writableCount);
+  const effN = Number.isFinite(writableCount) ? Math.max(1, Math.floor(writableCount)) : 1;
+  const safeStreams = Number.isFinite(streams) && streams > 0 ? Math.floor(streams) : 0;
+  const safeStreamCap = Number.isFinite(streamCap) && streamCap > 0 ? Math.floor(streamCap) : 0;
   const recCap = recommendedCloudWriteStreamCap(effN);
   const hardCap = hardCloudWriteStreamCap(effN);
-  const hasCustomCap = streamCap > 0;
-  const effCap = hasCustomCap ? Math.max(1, Math.min(streamCap, hardCap)) : recCap;
-  const isAuto = !streams || streams <= 0;
-  const autoEff = autoCloudWriteStreams(effN, streamCap);
-  const activeStreams = isAuto ? autoEff : Math.min(streams, effCap);
-  const showOverWarning = effCap > recCap || (!isAuto && streams > recCap);
+  const hasCustomCap = safeStreamCap > 0;
+  const effCap = hasCustomCap ? Math.max(1, Math.min(safeStreamCap, hardCap)) : recCap;
+  const isAuto = safeStreams <= 0;
+  const autoEff = autoCloudWriteStreams(effN, safeStreamCap);
+  const activeStreams = isAuto ? autoEff : Math.min(safeStreams, effCap);
+  const showOverWarning = effCap > recCap || (!isAuto && safeStreams > recCap);
   const warningText = showOverWarning
     ? `高于推荐上限 ${recCap} 流易逼近共享盘写锁上限（约 7.5 次/s）`
     : '';

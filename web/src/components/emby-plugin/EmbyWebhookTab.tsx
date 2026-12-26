@@ -84,7 +84,7 @@ export function EmbyWebhookTab({
             label="按服务器专属回调 URL"
             tip="多节点推荐：填入对应 Emby 服务器，精准绑定来源节点"
           >
-            <div className="rounded-lg border border-border-default bg-surface-elevated overflow-hidden">
+            <div className="rounded-lg border border-border-default bg-surface-elevated">
               {serverWebhookUrls.map((item) => {
                 const displayName = item.serverName || item.serverId;
                 return (

@@ -12,6 +12,7 @@ import {
   getBoundMountTaskNames,
   getRclonePasswordPlaceholder,
   getRclonePasswordTip,
+  isValidHttpUrl,
   parseTimeoutSeconds,
   removeItemAt,
   toggleItemEnabledAt,
@@ -125,5 +126,18 @@ describe('storageHelpers', () => {
     expect(getBoundMountTaskNames(tasks, '   ')).toEqual([]);
     expect(getBoundMountTaskNames(tasks, 'mnt-1')).toEqual(['电影同步', 'task-2']);
     expect(getBoundMountTaskNames(tasks, 'mnt-missing')).toEqual([]);
+  });
+
+  it('validates HTTP/HTTPS URLs and clamps timeout seconds to [1, 600]', () => {
+    expect(isValidHttpUrl('http://127.0.0.1:5572')).toBe(true);
+    expect(isValidHttpUrl('https://alist.example.com/dav')).toBe(true);
+    expect(isValidHttpUrl('ftp://127.0.0.1:21')).toBe(false);
+    expect(isValidHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(isValidHttpUrl('   ')).toBe(false);
+
+    expect(parseTimeoutSeconds('-10')).toBe(60);
+    expect(parseTimeoutSeconds('Infinity')).toBe(60);
+    expect(parseTimeoutSeconds('15.9')).toBe(15);
+    expect(parseTimeoutSeconds('9999')).toBe(600);
   });
 });

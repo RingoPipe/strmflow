@@ -33,15 +33,21 @@ export function useEmbyRefreshPathPicker(open: boolean) {
   });
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setMediaErr('');
+      setListErr('');
+      setSearchQuery('');
+      return;
+    }
     const ctrl = new AbortController();
     setMediaErr('');
     void fileManagerApi
       .fmListMedia({ signal: ctrl.signal })
       .then((list) => {
         if (ctrl.signal.aborted) return;
-        setMedia(list);
-        setSelectedMediumId((prev) => selectPreferredMediumId(list, prev));
+        const safeList = Array.isArray(list) ? list : [];
+        setMedia(safeList);
+        setSelectedMediumId((prev) => selectPreferredMediumId(safeList, prev));
       })
       .catch((e: unknown) => {
         if (ctrl.signal.aborted) return;

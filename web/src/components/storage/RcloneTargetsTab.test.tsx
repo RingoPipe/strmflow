@@ -169,4 +169,22 @@ describe('RcloneTargetsTab', () => {
       window.matchMedia = origMatchMedia;
     }
   });
+
+  it('disables row test button and sets aria-busy when testingId matches a target', () => {
+    const targets = [makeRclone({ id: 'rc-1', name: 'Main Rclone' })];
+    render(
+      <RcloneTargetsTab
+        targets={targets}
+        testingId="rc-1"
+        onToggle={vi.fn(async () => {})}
+        onTest={vi.fn(async () => {})}
+        onEdit={vi.fn()}
+        onDelete={vi.fn(async () => {})}
+      />
+    );
+
+    const busyBtn = screen.getByRole('button', { name: '测试中...' });
+    expect(busyBtn).toBeDisabled();
+    expect(busyBtn).toHaveAttribute('aria-busy', 'true');
+  });
 });

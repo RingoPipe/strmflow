@@ -8,6 +8,7 @@ import { btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../ui/styles'
 
 interface AlistTargetsTabProps {
   targets: AlistTarget[];
+  testingId?: string | null;
   onToggle: (idx: number, enabled: boolean) => Promise<void>;
   onTest: (target: AlistTarget) => Promise<void>;
   onEdit: (idx: number, target: AlistTarget) => void;
@@ -16,6 +17,7 @@ interface AlistTargetsTabProps {
 
 export function AlistTargetsTab({
   targets,
+  testingId = null,
   onToggle,
   onTest,
   onEdit,
@@ -51,8 +53,14 @@ export function AlistTargetsTab({
                   />
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-border-subtle">
-                  <button type="button" onClick={() => onTest(al)} className={btnGhostCls}>
-                    测试
+                  <button
+                    type="button"
+                    disabled={testingId === al.id}
+                    aria-busy={testingId === al.id || undefined}
+                    onClick={() => onTest(al)}
+                    className={btnGhostCls}
+                  >
+                    {testingId === al.id ? '测试中...' : '测试'}
                   </button>
                   <button type="button" onClick={() => onEdit(idx, al)} className={btnGhostCls}>
                     编辑
@@ -120,8 +128,14 @@ export function AlistTargetsTab({
                   </td>
                   <td className={`${tableTdCls} border-b-0 text-right whitespace-nowrap`}>
                     <div className="inline-flex items-center justify-end gap-1.5">
-                      <button type="button" onClick={() => onTest(al)} className={btnGhostCls}>
-                        测试
+                      <button
+                        type="button"
+                        disabled={testingId === al.id}
+                        aria-busy={testingId === al.id || undefined}
+                        onClick={() => onTest(al)}
+                        className={btnGhostCls}
+                      >
+                        {testingId === al.id ? '测试中...' : '测试'}
                       </button>
                       <button type="button" onClick={() => onEdit(idx, al)} className={btnGhostCls}>
                         编辑

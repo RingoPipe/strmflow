@@ -2,6 +2,7 @@ import type { EmbyServerConfig, MediaServerType } from '../../../types/config';
 import { FieldInput, FieldSelect, FormRow } from '../../ui/FormControls';
 import { SecretInput } from '../../ui/SecretInput';
 import { inputCls } from '../../ui/styles';
+import { sanitizeEmbyTimeDelay } from '../embyPluginHelpers';
 
 interface EmbyBasicFieldsSectionProps {
   item: EmbyServerConfig;
@@ -60,7 +61,11 @@ export function EmbyBasicFieldsSection({
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>
-      <FormRow label="公网地址" tip="用于入库消息卡片附带外部播放链接">
+      <FormRow
+        label="公网地址"
+        error={fieldErrors.public_host}
+        tip="用于入库消息卡片附带外部播放链接"
+      >
         <FieldInput
           value={item.public_host}
           onChange={(e) => onChangeItem({ ...item, public_host: e.target.value })}
@@ -86,8 +91,11 @@ export function EmbyBasicFieldsSection({
         <FieldInput
           type="number"
           min={0}
+          max={3600}
           value={item.time_delay}
-          onChange={(e) => onChangeItem({ ...item, time_delay: Number(e.target.value) || 0 })}
+          onChange={(e) =>
+            onChangeItem({ ...item, time_delay: sanitizeEmbyTimeDelay(e.target.value) })
+          }
           className={`${inputCls} font-mono text-xs w-32`}
         />
       </FormRow>

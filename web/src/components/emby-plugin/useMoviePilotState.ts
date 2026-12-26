@@ -5,6 +5,7 @@ import { useAbortableRequest } from '../../hooks/useAbortableRequest';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
+import { isValidHttpUrl } from './embyPluginHelpers';
 
 const DEFAULT_MOVIEPILOT_CONFIG: MoviePilotConfig = {
   enabled: false,
@@ -50,10 +51,23 @@ export function useMoviePilotState({ config, onSaveConfig }: UseMoviePilotStateP
 
   const saveMpConfig = async () => {
     if (savingRef.current) return;
+    if (mpCfg.host.trim() && !isValidHttpUrl(mpCfg.host)) {
+      notify('error', 'MoviePilot 服务地址需为有效的 http:// 或 https:// URL');
+      return;
+    }
+    const clampedTimeout = Math.min(
+      15,
+      Math.max(1, Number.isFinite(mpCfg.timeout_seconds) ? Math.floor(mpCfg.timeout_seconds) : 3)
+    );
     savingRef.current = true;
     setSavingMp(true);
     try {
-      await runSaveMp(() => onSaveConfig({ ...config, moviepilot: mpCfg }));
+      await runSaveMp(() =>
+        onSaveConfig({
+          ...config,
+          moviepilot: { ...mpCfg, timeout_seconds: clampedTimeout },
+        })
+      );
       if (mountedRef.current) {
         notify('success', '识别模板与 MoviePilot 配置已保存');
       }

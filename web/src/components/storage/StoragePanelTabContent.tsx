@@ -18,6 +18,7 @@ export function StoragePanelTabContent({ config, ctrl, tabsPrefix }: StoragePane
       {ctrl.tab === 'rclone' && (
         <RcloneTargetsTab
           targets={config.rclone_targets}
+          testingId={ctrl.testingRcloneId}
           onToggle={ctrl.toggleRclone}
           onTest={ctrl.testRclone}
           onEdit={ctrl.openEditRclone}
@@ -32,6 +33,7 @@ export function StoragePanelTabContent({ config, ctrl, tabsPrefix }: StoragePane
       {ctrl.tab === 'alist' && (
         <AlistTargetsTab
           targets={config.alist_targets}
+          testingId={ctrl.testingAlistId}
           onToggle={ctrl.toggleAlist}
           onTest={ctrl.testAlist}
           onEdit={ctrl.openEditAlist}
@@ -42,6 +44,7 @@ export function StoragePanelTabContent({ config, ctrl, tabsPrefix }: StoragePane
       {ctrl.tab === 'mount' && (
         <MountChecksTab
           checks={config.mount_checks}
+          testingId={ctrl.testingMountId}
           onToggle={ctrl.toggleMount}
           onTest={ctrl.testMount}
           onEdit={ctrl.openEditMount}

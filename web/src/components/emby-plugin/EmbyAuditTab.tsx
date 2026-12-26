@@ -38,6 +38,39 @@ function parentDirOfPath(p: string): string {
   return idx > 0 ? clean.slice(0, idx) : clean;
 }
 
+function clampAuditNumber(raw: string, min: number, max: number, fallback: number): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function normalizeAuditReport(res: EmbyAuditReport): EmbyAuditReport {
+  return {
+    ...res,
+    scanned_roots: Array.isArray(res?.scanned_roots) ? res.scanned_roots : [],
+    server_item_count: Number.isFinite(res?.server_item_count) ? res.server_item_count : 0,
+    local_strm_count: Number.isFinite(res?.local_strm_count) ? res.local_strm_count : 0,
+    ghost_server_items: Array.isArray(res?.ghost_server_items) ? res.ghost_server_items : [],
+    unindexed_local_strms: Array.isArray(res?.unindexed_local_strms)
+      ? res.unindexed_local_strms
+      : [],
+    invalid_strm_files: Array.isArray(res?.invalid_strm_files) ? res.invalid_strm_files : [],
+    dead_302_samples: Array.isArray(res?.dead_302_samples) ? res.dead_302_samples : [],
+    probe_summary: {
+      enabled: Boolean(res?.probe_summary?.enabled),
+      sample_limit: res?.probe_summary?.sample_limit ?? 0,
+      timeout_ms: res?.probe_summary?.timeout_ms ?? 5000,
+      sampled_count: res?.probe_summary?.sampled_count ?? 0,
+      ok_2xx_3xx: res?.probe_summary?.ok_2xx_3xx ?? 0,
+      broken_4xx_5xx: res?.probe_summary?.broken_4xx_5xx ?? 0,
+      timeout_or_network_error: res?.probe_summary?.timeout_or_network_error ?? 0,
+      aborted_due_to_429: Boolean(res?.probe_summary?.aborted_due_to_429),
+    },
+  };
+}
+
 export function EmbyAuditTab({
   servers,
   tasks,
@@ -50,8 +83,8 @@ export function EmbyAuditTab({
   const [taskId, setTaskId] = useState<string>(presetTaskId ?? '');
   const [libraryId, setLibraryId] = useState<string>('');
   const [check302, setCheck302] = useState<boolean>(true);
-  const [sampleLimit, setSampleLimit] = useState<number>(50);
-  const [timeoutMs, setTimeoutMs] = useState<number>(5000);
+  const [sampleLimit, setSampleLimit] = useState<string>('50');
+  const [timeoutMs, setTimeoutMs] = useState<string>('5000');
   const [report, setReport] = useState<EmbyAuditReport | null>(null);
   const [resultTab, setResultTab] = useState<AuditResultTab>('unindexed');
   const [refreshingPath, setRefreshingPath] = useState<string | null>(null);
@@ -94,8 +127,10 @@ export function EmbyAuditTab({
       notify('error', '请先添加并选择一个 Emby / Jellyfin 服务器');
       return;
     }
-    const clampedSample = Math.max(0, Math.min(200, Number(sampleLimit) || 0));
-    const clampedTimeout = Math.max(100, Math.min(5000, Number(timeoutMs) || 5000));
+    const clampedSample = clampAuditNumber(sampleLimit, 1, 200, 50);
+    const clampedTimeout = clampAuditNumber(timeoutMs, 100, 5000, 5000);
+    setSampleLimit(String(clampedSample));
+    setTimeoutMs(String(clampedTimeout));
     await runAuditReq(
       (signal) =>
         integrationsApi.auditEmbyServer(
@@ -110,7 +145,8 @@ export function EmbyAuditTab({
           { signal }
         ),
       {
-        onSuccess: (res) => {
+        onSuccess: (rawRes) => {
+          const res = normalizeAuditReport(rawRes);
           setReport(res);
           if (res.unindexed_local_strms.length > 0) {
             setResultTab('unindexed');
@@ -135,27 +171,39 @@ export function EmbyAuditTab({
 
   const handleTargetedRefresh = async (targetPath: string) => {
     if (!report || refreshingRef.current) return;
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
     refreshingRef.current = true;
     setRefreshingPath(targetPath);
     try {
-      const res = await integrationsApi.embyForceRefresh({
-        server_id: report.server_id,
-        target_path: targetPath,
-        refresh_mode: 'scan_files',
-        replace_all_metadata: false,
-        replace_all_images: false,
-      });
-      if (!mountedRef.current) return;
-      if (res.partial_failure || (res.failed_count ?? 0) > 0) {
-        notify('error', res.results.join('；') || '部分刷新失败');
+      const res = await integrationsApi.embyForceRefresh(
+        {
+          server_id: report.server_id,
+          target_path: targetPath,
+          refresh_mode: 'scan_files',
+          replace_all_metadata: false,
+          replace_all_images: false,
+        },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted || !mountedRef.current) return;
+      const results = Array.isArray(res?.results) ? res.results : [];
+      if (res?.partial_failure || (res?.failed_count ?? 0) > 0) {
+        notify('error', results.join('；') || '部分刷新失败');
       } else {
         notify('success', `已触发定向扫库：${targetPath}`);
       }
     } catch (err) {
-      if (mountedRef.current) {
+      const isAbort =
+        controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError');
+      if (!isAbort && mountedRef.current) {
         notify('error', getErrorMessage(err));
       }
     } finally {
+      if (refreshAbortRef.current === controller) {
+        refreshAbortRef.current = null;
+      }
       refreshingRef.current = false;
       if (mountedRef.current) {
         setRefreshingPath(null);
@@ -190,10 +238,11 @@ export function EmbyAuditTab({
           { signal: controller.signal }
         );
         if (controller.signal.aborted || !mountedRef.current) return;
-        if (res.partial_failure || (res.failed_count ?? 0) > 0) {
+        const results = Array.isArray(res?.results) ? res.results : [];
+        if (res?.partial_failure || (res?.failed_count ?? 0) > 0) {
           failedCount += 1;
           if (!firstError) {
-            firstError = res.results.join('；') || `目录刷新失败：${dir}`;
+            firstError = results.join('；') || `目录刷新失败：${dir}`;
           }
         } else {
           okCount += 1;
@@ -243,11 +292,13 @@ export function EmbyAuditTab({
         item_ids: paths,
       });
       if (!mountedRef.current) return;
-      if (res.failed > 0) {
-        const detail = res.errors[0] || '部分文件清理失败';
+      const errors = Array.isArray(res?.errors) ? res.errors : [];
+      const messages = Array.isArray(res?.messages) ? res.messages : [];
+      if ((res?.failed ?? 0) > 0) {
+        const detail = errors[0] || '部分文件清理失败';
         notify(
           'error',
-          res.succeeded > 0
+          (res?.succeeded ?? 0) > 0
             ? `已清理 ${res.succeeded} 个，失败 ${res.failed} 个（请重新体检同步列表）：${detail}`
             : detail
         );
@@ -255,7 +306,7 @@ export function EmbyAuditTab({
       }
       notify(
         'success',
-        res.messages[0] || `已清理 ${res.succeeded || paths.length} 个本地 .strm 文件`
+        messages[0] || `已清理 ${res?.succeeded || paths.length} 个本地 .strm 文件`
       );
       const deletedSet = new Set(paths);
       setReport((prev) =>
@@ -350,7 +401,10 @@ export function EmbyAuditTab({
                       min={1}
                       max={200}
                       value={sampleLimit}
-                      onChange={(e) => setSampleLimit(Number(e.target.value) || 50)}
+                      onChange={(e) => setSampleLimit(e.target.value)}
+                      onBlur={() =>
+                        setSampleLimit(String(clampAuditNumber(sampleLimit, 1, 200, 50)))
+                      }
                       className={`${inputCls} font-mono text-xs w-20`}
                     />
                   </label>
@@ -362,7 +416,10 @@ export function EmbyAuditTab({
                       max={5000}
                       step={100}
                       value={timeoutMs}
-                      onChange={(e) => setTimeoutMs(Number(e.target.value) || 5000)}
+                      onChange={(e) => setTimeoutMs(e.target.value)}
+                      onBlur={() =>
+                        setTimeoutMs(String(clampAuditNumber(timeoutMs, 100, 5000, 5000)))
+                      }
                       className={`${inputCls} font-mono text-xs w-24`}
                     />
                   </label>
@@ -763,6 +820,13 @@ export function EmbyAuditTab({
           </Panel>
         </>
       )}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {auditing
+          ? '正在执行媒体库一致性体检'
+          : report
+            ? `体检完成：幽灵 ${report.ghost_server_items.length} 条，未入库 ${report.unindexed_local_strms.length} 条，302 死链 ${report.dead_302_samples.length} 条`
+            : ''}
+      </div>
     </div>
   );
 }

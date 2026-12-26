@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { act, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { integrationsApi } from '../../api/integrations';
 import type { AppConfig, RcloneTarget } from '../../types/config';
 import { getToasts } from '../../stores/toastStore';
 import { installFetchRouter, jsonResponse, makeConfig } from '../../test/fixtures';
@@ -220,5 +221,63 @@ describe('useRcloneTargetsState', () => {
     await act(async () => {
       await Promise.all([p1, p2, t1, t2]);
     });
+  });
+
+  it('rejects non-HTTP host URLs and aborts pending test when modal closes', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let resolveTest!: (val: { message: string }) => void;
+    const testSpy = vi.spyOn(integrationsApi, 'testRclone').mockImplementation((_target, opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise<{ message: string }>((resolve) => {
+        resolveTest = resolve;
+      });
+    });
+
+    try {
+      const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
+      const target = makeRclone();
+      const config = makeConfig({ rclone_targets: [target] });
+      const { result } = renderHook(() => useRcloneTargetsState({ config, onSaveConfig }), {
+        wrapper,
+      });
+
+      act(() => {
+        result.current.setEditRc({
+          idx: -1,
+          item: makeRclone({ host: 'ftp://127.0.0.1:5572' }),
+        });
+      });
+
+      let saved = true;
+      await act(async () => {
+        saved = await result.current.saveRcloneItem();
+      });
+      expect(saved).toBe(false);
+      expect(result.current.rcFieldErrors.host).toBe('请填写有效的 http:// 或 https:// 地址');
+      expect(onSaveConfig).not.toHaveBeenCalled();
+
+      let testPromise: Promise<void> | undefined;
+      act(() => {
+        testPromise = result.current.testRclone(target);
+      });
+      expect(result.current.testingRclone).toBe(true);
+      expect(result.current.testingRcloneId).toBe(target.id);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      act(() => {
+        result.current.closeRcloneModal();
+      });
+      expect(result.current.editRc).toBeNull();
+      expect(capturedSignal?.aborted).toBe(true);
+
+      resolveTest({ message: 'late' });
+      await act(async () => {
+        await testPromise;
+      });
+      expect(result.current.testingRclone).toBe(false);
+      expect(result.current.testingRcloneId).toBeNull();
+    } finally {
+      testSpy.mockRestore();
+    }
   });
 });

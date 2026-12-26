@@ -13,8 +13,13 @@ export function EmbyTestResultCard({
   testInfo,
   onSelectLibraryLocation,
 }: EmbyTestResultCardProps) {
+  const libraries = Array.isArray(testInfo.libraries) ? testInfo.libraries : [];
   return (
-    <div className="mt-3 rounded border border-border-success bg-surface-success/70 p-3 text-xs space-y-1.5">
+    <div
+      role="status"
+      aria-live="polite"
+      className="mt-3 rounded border border-border-success bg-surface-success/70 p-3 text-xs space-y-1.5"
+    >
       <div className="font-medium text-emerald-800 dark:text-emerald-300">
         {testInfo.server_name} · v{testInfo.version} ({testInfo.operating_system})
       </div>
@@ -24,8 +29,8 @@ export function EmbyTestResultCard({
         </div>
       )}
       <div className="flex flex-wrap gap-1.5">
-        {testInfo.libraries.flatMap((lib) =>
-          lib.locations.map((loc, idx) => (
+        {libraries.flatMap((lib) =>
+          (Array.isArray(lib.locations) ? lib.locations : []).map((loc, idx) => (
             <button
               key={`${lib.item_id}-${idx}`}
               type="button"

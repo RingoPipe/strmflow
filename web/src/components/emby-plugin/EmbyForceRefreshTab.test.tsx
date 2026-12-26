@@ -385,6 +385,7 @@ describe('EmbyForceRefreshTab', () => {
     });
 
     const missingBtn = screen.getByRole('button', { name: '仅拉取缺失' });
+    expect(missingBtn.closest('[inert]')).not.toBeNull();
     missingBtn.focus();
     await user.keyboard('{Enter}');
     expect(onChangeCloudMetaSync).not.toHaveBeenCalled();

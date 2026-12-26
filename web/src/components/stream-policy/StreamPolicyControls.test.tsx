@@ -231,7 +231,37 @@ describe('StreamPolicyControls', () => {
 
       rerender(<StreamPolicyWarning text="高于推荐上限 16 流，可能触发限流" />);
       const banner = screen.getByRole('status');
+      expect(banner).toHaveAttribute('aria-live', 'polite');
+      expect(banner).toHaveAttribute('aria-atomic', 'true');
       expect(banner).toHaveTextContent('高于推荐上限 16 流，可能触发限流');
+    });
+  });
+
+  describe('boundary aria-invalid signaling', () => {
+    it('sets aria-invalid when manual stream or custom cap exceeds effective cap', () => {
+      const { rerender } = render(
+        <ManualStreamInput ariaLabel="手动指定拉取流数" value={20} effCap={16} onChange={vi.fn()} />
+      );
+      expect(screen.getByRole('spinbutton', { name: '手动指定拉取流数' })).toHaveAttribute(
+        'aria-invalid',
+        'true'
+      );
+
+      rerender(
+        <CustomStreamCapSection
+          checkboxLabel="自定义拉取流上限"
+          inputAriaLabel="自定义拉取流上限"
+          hasCustomCap={true}
+          streamCap={50}
+          recCap={16}
+          hardCap={36}
+          onStreamCapChange={vi.fn()}
+        />
+      );
+      expect(screen.getByRole('spinbutton', { name: '自定义拉取流上限' })).toHaveAttribute(
+        'aria-invalid',
+        'true'
+      );
     });
   });
 

@@ -91,6 +91,7 @@ export function ManualStreamInput({
         type="number"
         aria-label={ariaLabel}
         aria-describedby={hintId}
+        aria-invalid={value > effCap || undefined}
         min={1}
         max={effCap}
         value={value}
@@ -148,6 +149,7 @@ export function CustomStreamCapSection({
             type="number"
             aria-label={inputAriaLabel}
             aria-describedby={hintId}
+            aria-invalid={streamCap > hardCap || undefined}
             min={1}
             max={hardCap}
             value={streamCap}
@@ -166,7 +168,7 @@ export function CustomStreamCapSection({
 export function StreamPolicyWarning({ text }: { text: string }) {
   if (!text) return null;
   return (
-    <div role="status" className="text-xs text-ink-warning">
+    <div role="status" aria-live="polite" aria-atomic="true" className="text-xs text-ink-warning">
       {text}
     </div>
   );

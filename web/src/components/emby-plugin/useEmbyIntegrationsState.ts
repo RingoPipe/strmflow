@@ -3,6 +3,7 @@ import type { AppConfig } from '../../types/config';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
+import { isValidHttpUrl } from './embyPluginHelpers';
 import { useEmbyWebhookState } from './useEmbyWebhookState';
 import { useMoviePilotState } from './useMoviePilotState';
 
@@ -67,7 +68,15 @@ export function useEmbyIntegrationsState({ config, onSaveConfig }: UseEmbyIntegr
 
   const saveAllDirtyConfigs = async () => {
     if (isWebhookDirty && isMpDirty) {
-      if (savingAllRef.current) return;
+      if (savingAllRef.current || savingWebhook || savingMp) return;
+      if (mpCfg.host.trim() && !isValidHttpUrl(mpCfg.host)) {
+        notify('error', 'MoviePilot 服务地址需为有效的 http:// 或 https:// URL');
+        return;
+      }
+      const clampedTimeout = Math.min(
+        15,
+        Math.max(1, Number.isFinite(mpCfg.timeout_seconds) ? Math.floor(mpCfg.timeout_seconds) : 3)
+      );
       savingAllRef.current = true;
       setSavingWebhook(true);
       setSavingMp(true);
@@ -77,7 +86,7 @@ export function useEmbyIntegrationsState({ config, onSaveConfig }: UseEmbyIntegr
             onSaveConfig({
               ...config,
               emby_webhook: webhookCfg,
-              moviepilot: mpCfg,
+              moviepilot: { ...mpCfg, timeout_seconds: clampedTimeout },
             })
           )
         );

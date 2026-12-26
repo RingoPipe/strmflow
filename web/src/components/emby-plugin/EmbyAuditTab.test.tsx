@@ -155,7 +155,8 @@ describe('EmbyAuditTab', () => {
         expect.objectContaining({
           server_id: 'jf-1',
           target_path: '/data/strm/Movies/Orphan.strm',
-        })
+        }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
     });
 
@@ -592,5 +593,96 @@ describe('EmbyAuditTab', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('normalizes malformed audit reports safely and announces summary in polite live status region', async () => {
+    const user = userEvent.setup();
+    auditEmbyServerMock.mockResolvedValueOnce({
+      server_id: 'jf-1',
+      server_name: '主 Jellyfin',
+      server_type: 'jellyfin',
+      local_strm_total: Number.NaN,
+      server_item_total: -5,
+      matched_total: Number.POSITIVE_INFINITY,
+      unindexed_local_strms: null,
+      ghost_server_items: undefined,
+      invalid_strm_files: null,
+      probe_302_results: undefined,
+      duration_ms: -10,
+    } as unknown as EmbyAuditReport);
+
+    render(
+      <EmbyAuditTab
+        servers={[makeServer()]}
+        tasks={[makeTask({ id: 't1', name: '电影同步', strm_output_dir: '/data/strm/Movies' })]}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: '开始媒体库体检' }));
+    const statusRegion = await screen.findByRole('status');
+    expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(statusRegion).toHaveTextContent('体检完成：幽灵 0 条，未入库 0 条，302 死链 0 条');
+  });
+
+  it('allows multi-digit keyboard entry for timeoutMs and sampleLimit and clamps on blur and submit', async () => {
+    const user = userEvent.setup();
+    render(
+      <EmbyAuditTab
+        servers={[makeServer()]}
+        tasks={[makeTask({ id: 't1', name: '电影同步', strm_output_dir: '/data/strm/Movies' })]}
+      />
+    );
+
+    const timeoutInput = screen.getByLabelText('超时 (ms)');
+    const sampleInput = screen.getByLabelText('抽检上限');
+
+    await user.clear(timeoutInput);
+    await user.type(timeoutInput, '500');
+    expect(timeoutInput).toHaveValue(500);
+
+    await user.clear(timeoutInput);
+    await user.type(timeoutInput, '2000');
+    expect(timeoutInput).toHaveValue(2000);
+
+    await user.clear(sampleInput);
+    await user.type(sampleInput, '25');
+    expect(sampleInput).toHaveValue(25);
+
+    await user.click(screen.getByRole('button', { name: '开始媒体库体检' }));
+    await waitFor(() => {
+      expect(auditEmbyServerMock).toHaveBeenCalledWith(
+        'jf-1',
+        expect.objectContaining({
+          sample_limit: 25,
+          timeout_ms: 2000,
+        }),
+        expect.anything()
+      );
+    });
+
+    await user.clear(timeoutInput);
+    await user.type(timeoutInput, '50');
+    expect(timeoutInput).toHaveValue(50);
+    await user.tab();
+    expect(timeoutInput).toHaveValue(100);
+
+    await user.clear(timeoutInput);
+    await user.type(timeoutInput, '9999');
+    await user.tab();
+    expect(timeoutInput).toHaveValue(5000);
+
+    await user.clear(timeoutInput);
+    await user.tab();
+    expect(timeoutInput).toHaveValue(5000);
+
+    await user.clear(sampleInput);
+    await user.type(sampleInput, '999');
+    await user.tab();
+    expect(sampleInput).toHaveValue(200);
+
+    await user.clear(sampleInput);
+    await user.type(sampleInput, '0');
+    await user.tab();
+    expect(sampleInput).toHaveValue(1);
   });
 });

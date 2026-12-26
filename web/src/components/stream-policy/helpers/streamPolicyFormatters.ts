@@ -12,9 +12,14 @@ export function hasActiveStreamCapOverride(props: StreamPolicyFieldProps): boole
 }
 
 export function parsePositiveStreamInput(rawValue: string): number {
-  return Math.max(1, Number(rawValue) || 1);
+  const n = Number(rawValue);
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.floor(n);
 }
 
 export function clampCustomStreamCap(rawValue: string, hardCap: number): number {
-  return Math.max(1, Math.min(hardCap, Number(rawValue) || 1));
+  const safeHardCap = Number.isFinite(hardCap) ? Math.max(1, Math.floor(hardCap)) : 1;
+  const n = Number(rawValue);
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(safeHardCap, Math.floor(n));
 }

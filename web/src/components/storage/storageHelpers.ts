@@ -51,8 +51,23 @@ export function countRcloneRules(
   return target.mappings.length + (target.regex_mappings?.length || 0);
 }
 
+export function isValidHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function parseTimeoutSeconds(raw: string, fallback = 60): number {
-  return Number(raw) || fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(1, Math.min(600, Math.floor(n)));
 }
 
 export function toggleItemEnabledAt<T extends { enabled: boolean }>(

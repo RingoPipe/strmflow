@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { act, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { integrationsApi } from '../../api/integrations';
 import type { AlistTarget, AppConfig } from '../../types/config';
 import { getToasts } from '../../stores/toastStore';
 import { installFetchRouter, jsonResponse, makeConfig } from '../../test/fixtures';
@@ -177,5 +178,63 @@ describe('useAlistTargetsState', () => {
     await act(async () => {
       await Promise.all([t1, t2]);
     });
+  });
+
+  it('rejects non-HTTP host URLs and aborts pending test when modal closes', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let resolveTest!: (val: { message: string }) => void;
+    const testSpy = vi.spyOn(integrationsApi, 'testAlist').mockImplementation((_target, opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise<{ message: string }>((resolve) => {
+        resolveTest = resolve;
+      });
+    });
+
+    try {
+      const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
+      const target = makeAlist();
+      const config = makeConfig({ alist_targets: [target] });
+      const { result } = renderHook(() => useAlistTargetsState({ config, onSaveConfig }), {
+        wrapper,
+      });
+
+      act(() => {
+        result.current.setEditAl({
+          idx: -1,
+          item: makeAlist({ host: 'ftp://alist.lan:5244' }),
+        });
+      });
+
+      let saved = true;
+      await act(async () => {
+        saved = await result.current.saveAlistItem();
+      });
+      expect(saved).toBe(false);
+      expect(result.current.alFieldErrors.host).toBe('请填写有效的 http:// 或 https:// 地址');
+      expect(onSaveConfig).not.toHaveBeenCalled();
+
+      let testPromise: Promise<void> | undefined;
+      act(() => {
+        testPromise = result.current.testAlist(target);
+      });
+      expect(result.current.testingAlist).toBe(true);
+      expect(result.current.testingAlistId).toBe(target.id);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      act(() => {
+        result.current.closeAlistModal();
+      });
+      expect(result.current.editAl).toBeNull();
+      expect(capturedSignal?.aborted).toBe(true);
+
+      resolveTest({ message: 'late' });
+      await act(async () => {
+        await testPromise;
+      });
+      expect(result.current.testingAlist).toBe(false);
+      expect(result.current.testingAlistId).toBeNull();
+    } finally {
+      testSpy.mockRestore();
+    }
   });
 });

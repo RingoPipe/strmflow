@@ -44,11 +44,14 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
   const [inspectNonce, setInspectNonce] = useState(0);
   const mountedRef = useRef(true);
   const forcingRef = useRef(false);
+  const forceAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      forceAbortRef.current?.abort();
+      forceAbortRef.current = null;
     };
   }, []);
 
@@ -120,36 +123,46 @@ export function useEmbyForceRefresh(servers: EmbyServerConfig[]) {
       notify('error', inspectResult.reason || '当前路径无可拉取的网盘元数据');
       return;
     }
+    const controller = new AbortController();
+    forceAbortRef.current = controller;
     forcingRef.current = true;
     setForcing(true);
     try {
       const isRefreshMetadata = refreshMode === 'refresh_metadata';
-      const res = await integrationsApi.embyForceRefresh({
-        server_id: forceServerId || undefined,
-        target_path: forcePath.trim(),
-        refresh_mode: refreshMode,
-        cloud_meta_sync: cloudMetaSync,
-        replace_all_metadata: isRefreshMetadata ? replaceAllMeta : false,
-        replace_all_images: isRefreshMetadata ? replaceAllImages : false,
-        sync_external_subtitles: syncExternalSubtitles,
-        extract_missing_media_info: extractMissingMediaInfo,
-      });
-      if (!mountedRef.current) return;
-      setForceLogs(res.results);
+      const res = await integrationsApi.embyForceRefresh(
+        {
+          server_id: forceServerId || undefined,
+          target_path: forcePath.trim(),
+          refresh_mode: refreshMode,
+          cloud_meta_sync: cloudMetaSync,
+          replace_all_metadata: isRefreshMetadata ? replaceAllMeta : false,
+          replace_all_images: isRefreshMetadata ? replaceAllImages : false,
+          sync_external_subtitles: syncExternalSubtitles,
+          extract_missing_media_info: extractMissingMediaInfo,
+        },
+        { signal: controller.signal }
+      );
+      if (!mountedRef.current || controller.signal.aborted) return;
+      setForceLogs(Array.isArray(res?.results) ? res.results : []);
       if (cloudMetaSync !== 'none') {
         setInspectNonce((n) => n + 1);
       }
-      if (res.partial_failure) {
+      if (res?.partial_failure) {
         const failedCount = res.failed_count ?? 1;
         notify('error', `部分服务器刷新失败（${failedCount} 台失败），请查看下方日志`);
       } else {
         notify('success', '已下发刷新指令');
       }
     } catch (e: unknown) {
-      if (mountedRef.current) {
+      const isAbort =
+        controller.signal.aborted || (e instanceof DOMException && e.name === 'AbortError');
+      if (!isAbort && mountedRef.current) {
         notify('error', getErrorMessage(e));
       }
     } finally {
+      if (forceAbortRef.current === controller) {
+        forceAbortRef.current = null;
+      }
       forcingRef.current = false;
       if (mountedRef.current) {
         setForcing(false);
