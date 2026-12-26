@@ -123,10 +123,12 @@ fn resolve_download_url(host: &str, raw_url: &str, full_remote: &str) -> Result<
 }
 
 fn redact_secrets_thorough(cfg: &OpenListSourceConfig, raw: &str) -> String {
-    let mut out = cfg.redact_secrets_in(raw);
-    if !cfg.password.is_empty() {
-        out = out.replace(&cfg.password, "***");
-    }
+    let pre = if !cfg.password.trim().is_empty() {
+        raw.replace(&cfg.password, "***")
+    } else {
+        raw.to_string()
+    };
+    let mut out = cfg.redact_secrets_in(&pre);
     let tok = cfg.token.trim();
     if tok
         .get(..7)
@@ -2604,10 +2606,23 @@ mod tests {
         assert!(!safe.contains("super-se"));
         assert!(safe.contains("***"));
 
-        let bearer_echo = "auth failed for Bearer super-secret-jwt-token and spaced-dir-pass";
+        let bearer_echo =
+            "auth failed for Bearer super-secret-jwt-token and [  spaced-dir-pass  ] / spaced-dir-pass";
         let safe_echo = redact_and_truncate(&cfg, bearer_echo, 128);
         assert!(!safe_echo.contains("super-secret-jwt-token"));
         assert!(!safe_echo.contains("spaced-dir-pass"));
+        assert!(safe_echo.contains("[***]"));
+
+        // Whitespace-only passwords must not mask ordinary spaces in log output.
+        let ws_cfg = OpenListSourceConfig {
+            host: "http://127.0.0.1:5244".to_string(),
+            password: "   ".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            redact_and_truncate(&ws_cfg, "plain   spaced message", 64),
+            "plain   spaced message"
+        );
     }
 
     #[tokio::test]

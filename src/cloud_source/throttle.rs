@@ -507,16 +507,27 @@ mod tests {
         );
     }
 
+    async fn wait_for_next_allowed_advance(limiter: &DriveRateLimiter, initial: Instant) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while limiter.state.lock().next_allowed_at == initial {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("limiter.next_allowed_at must advance once acquire reserves its slot");
+    }
+
     #[tokio::test]
     async fn test_acquire_rollback_on_cancel_and_drop_restores_tail_slot() {
         // Low QPS (0.2 => 5s interval) with 500ms jitter so the first caller sleeps in acquire.
         let limiter = Arc::new(DriveRateLimiter::new(0.2, 500, 500));
         let ctrl = Arc::new(JobControl::new());
 
+        let initial_next = limiter.state.lock().next_allowed_at;
         let lim_bg = Arc::clone(&limiter);
         let ctrl_bg = Arc::clone(&ctrl);
         let handle = tokio::spawn(async move { lim_bg.acquire(Some(&ctrl_bg)).await });
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        wait_for_next_allowed_advance(&limiter, initial_next).await;
         ctrl.cancel();
 
         let acquired = tokio::time::timeout(Duration::from_millis(600), handle)
@@ -538,9 +549,10 @@ mod tests {
         );
 
         // Dropping an in-flight acquire future directly must also roll back cleanly.
+        let before_drop_next = limiter.state.lock().next_allowed_at;
         let lim_drop = Arc::clone(&limiter);
         let drop_fut = tokio::spawn(async move { lim_drop.acquire(None).await });
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        wait_for_next_allowed_advance(&limiter, before_drop_next).await;
         drop_fut.abort();
         let _ = drop_fut.await;
 
@@ -558,17 +570,18 @@ mod tests {
 
     #[tokio::test]
     async fn test_acquire_respects_backoff_triggered_mid_sleep() {
-        let limiter = Arc::new(DriveRateLimiter::new(20.0, 40, 40));
+        let limiter = Arc::new(DriveRateLimiter::new(20.0, 150, 150));
+        let initial_next = limiter.state.lock().next_allowed_at;
         let lim_waiter = Arc::clone(&limiter);
 
         let t0 = Instant::now();
         let waiter = tokio::spawn(async move { lim_waiter.acquire(None).await });
 
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        wait_for_next_allowed_advance(&limiter, initial_next).await;
         let cancelled = JobControl::new();
         cancelled.cancel();
         let _ = limiter
-            .backoff_on_rate_limit(0, Some(Duration::from_millis(160)), Some(&cancelled))
+            .backoff_on_rate_limit(0, Some(Duration::from_millis(300)), Some(&cancelled))
             .await;
 
         let ok = tokio::time::timeout(Duration::from_secs(3), waiter)
@@ -577,7 +590,7 @@ mod tests {
             .expect("task join");
         assert!(ok);
         assert!(
-            t0.elapsed() >= Duration::from_millis(150),
+            t0.elapsed() >= Duration::from_millis(250),
             "waiter must honor backoff triggered mid-sleep, elapsed={:?}",
             t0.elapsed()
         );
