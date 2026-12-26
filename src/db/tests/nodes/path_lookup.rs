@@ -286,3 +286,97 @@ fn test_find_folder_id_by_path_windows_sanitized_fallback() {
         None
     );
 }
+
+#[test]
+fn test_path_resolution_and_folder_lookup_boundary_conditions() {
+    let (_tmp, db) = open_blocking_test_db("path_edges.db");
+    db.upsert_drive(&sample_drive("drv_p", "RootDrive"))
+        .unwrap();
+
+    let mut dir_trashed = sample_node("dir_trashed", "drv_p", "drv_p", "TrashedDir", true);
+    dir_trashed.trashed = true;
+    db.upsert_nodes_batch(&[
+        sample_node("drv_p", "drv_p", "", "RootDrive", true),
+        sample_node("orphan_root", "drv_p", "", "DetachedRoot", true),
+        dir_trashed,
+        sample_node(
+            "child_under_trashed",
+            "drv_p",
+            "dir_trashed",
+            "vid.mkv",
+            false,
+        ),
+        sample_node("self_cyc", "drv_p", "self_cyc", "SelfLoop", true),
+        sample_node("cyc_a", "drv_p", "cyc_b", "CycA", true),
+        sample_node("cyc_b", "drv_p", "cyc_a", "CycB", true),
+        sample_node("good_file", "drv_p", "drv_p", "ok.mkv", false),
+    ])
+    .unwrap();
+
+    // resolve_node_path edge cases: empty ID, missing, trashed, trashed ancestor, cycles, roots.
+    assert_eq!(db.resolve_node_path("").unwrap(), None);
+    assert_eq!(db.resolve_node_path("missing").unwrap(), None);
+    assert_eq!(db.resolve_node_path("dir_trashed").unwrap(), None);
+    assert_eq!(db.resolve_node_path("child_under_trashed").unwrap(), None);
+    assert_eq!(db.resolve_node_path("self_cyc").unwrap(), None);
+    assert_eq!(db.resolve_node_path("cyc_a").unwrap(), None);
+    assert_eq!(
+        db.resolve_node_path("drv_p").unwrap().as_deref(),
+        Some("/RootDrive")
+    );
+    assert_eq!(
+        db.resolve_node_path("orphan_root").unwrap().as_deref(),
+        Some("/DetachedRoot")
+    );
+
+    // get_nodes_with_paths_batch: empty slice, empty IDs, missing IDs, trashed & cyclic nodes.
+    assert!(db.get_nodes_with_paths_batch(&[]).unwrap().is_empty());
+    assert!(db.get_nodes_with_paths_batch(&["", ""]).unwrap().is_empty());
+    assert!(db
+        .get_nodes_with_paths_batch(&["nonexistent"])
+        .unwrap()
+        .is_empty());
+
+    let batch = db
+        .get_nodes_with_paths_batch(&[
+            "drv_p",
+            "good_file",
+            "dir_trashed",
+            "child_under_trashed",
+            "self_cyc",
+            "cyc_a",
+            "good_file",
+        ])
+        .unwrap();
+    assert_eq!(batch.len(), 6);
+    assert_eq!(batch["drv_p"].1.as_deref(), Some("/RootDrive"));
+    assert_eq!(batch["good_file"].1.as_deref(), Some("/RootDrive/ok.mkv"));
+    assert_eq!(batch["dir_trashed"].1, None);
+    assert_eq!(batch["child_under_trashed"].1, None);
+    assert_eq!(batch["self_cyc"].1, None);
+    assert_eq!(batch["cyc_a"].1, None);
+
+    // find_folder_ids_by_paths: empty slice, slash/empty paths, duplicates, and missing drive root.
+    assert!(db
+        .find_folder_ids_by_paths("drv_p", &[])
+        .unwrap()
+        .is_empty());
+    let root_only = db
+        .find_folder_ids_by_paths("drv_p", &["/".into(), "  ".into(), "/".into()])
+        .unwrap();
+    assert_eq!(root_only.get("/").unwrap().as_deref(), Some("drv_p"));
+    assert_eq!(root_only.get("  ").unwrap().as_deref(), Some("drv_p"));
+
+    let missing_drive = db
+        .find_folder_ids_by_paths(
+            "drv_missing",
+            &["/".into(), "/Sub".into(), "/Sub/Deep".into()],
+        )
+        .unwrap();
+    assert_eq!(
+        missing_drive.get("/").unwrap().as_deref(),
+        Some("drv_missing")
+    );
+    assert_eq!(missing_drive.get("/Sub").unwrap(), &None);
+    assert_eq!(missing_drive.get("/Sub/Deep").unwrap(), &None);
+}

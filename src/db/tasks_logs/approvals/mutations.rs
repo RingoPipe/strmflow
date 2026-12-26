@@ -74,7 +74,7 @@ pub(crate) fn save_pending_approval_on_tx(
         });
         items.truncate(200);
         let total_bytes: i64 = items.iter().map(|i| i.file_size.max(0)).sum();
-        let limit_mb = items.first().map(|i| i.limit_mb).unwrap_or(0);
+        let limit_mb = items.first().map_or(0, |i| i.limit_mb);
         to_save.reason = format_oversized_meta_reason(items.len(), total_bytes, limit_mb);
         to_save.oversized_meta_items = items;
     }

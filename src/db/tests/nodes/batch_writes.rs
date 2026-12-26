@@ -1,5 +1,6 @@
-use super::open_test_db;
+use super::{open_blocking_test_db, open_test_db};
 use crate::db::test_helpers::*;
+use crate::db::{CloudTransferDbBatch, IncrementalCommitSideEffects};
 
 #[tokio::test]
 async fn test_upsert_nodes_batch_and_update_resolve_paths_batch_atomicity() {
@@ -299,4 +300,81 @@ async fn test_commit_cloud_transfer_batch_atomic_mutations_counts_and_paths() {
         db.get_drive("drv_dst").await.unwrap().unwrap().total_nodes,
         4
     );
+}
+
+#[test]
+fn test_node_crud_empty_batches_single_mutations_and_drive_stats() {
+    let (_tmp, bdb) = open_blocking_test_db("node_crud_edges.db");
+    let mut drive = sample_drive("drv_crud", "CrudDrive");
+    drive.start_page_token = "tok-initial".to_string();
+    bdb.upsert_drive(&drive).unwrap();
+
+    // Empty batch inputs must short-circuit cleanly without error.
+    bdb.upsert_nodes_batch(&[]).unwrap();
+    assert!(bdb
+        .update_nodes_name_and_resolve_paths_batch(&[])
+        .unwrap()
+        .is_empty());
+    assert!(bdb
+        .update_nodes_parent_and_resolve_paths_batch(&[])
+        .unwrap()
+        .is_empty());
+    assert!(bdb
+        .commit_cloud_transfer_batch(&CloudTransferDbBatch::default())
+        .unwrap()
+        .is_empty());
+
+    // Seed root, folders, files, and a trashed node.
+    let mut trashed = sample_node("file_t", "drv_crud", "drv_crud", "trashed.mkv", false);
+    trashed.trashed = true;
+    bdb.upsert_nodes_batch(&[
+        sample_node("drv_crud", "drv_crud", "", "CrudDrive", true),
+        sample_node("dir_b", "drv_crud", "drv_crud", "Beta", true),
+        sample_node("dir_a", "drv_crud", "drv_crud", "Alpha", true),
+        sample_node("file_z", "drv_crud", "drv_crud", "z.mkv", false),
+        sample_node("file_a", "drv_crud", "drv_crud", "a.mkv", false),
+        trashed,
+    ])
+    .unwrap();
+
+    // list_children sorts directories first, then by name ASC, excluding trashed rows.
+    let children = bdb.list_children("drv_crud", "drv_crud").unwrap();
+    let names: Vec<&str> = children.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, vec!["Alpha", "Beta", "a.mkv", "z.mkv"]);
+
+    // refresh_drive_node_count excludes drive root and trashed rows.
+    bdb.refresh_drive_node_count("drv_crud").unwrap();
+    assert_eq!(bdb.get_drive("drv_crud").unwrap().unwrap().total_nodes, 4);
+
+    // Single-node rename, reparent, and delete.
+    bdb.update_node_name("file_z", "renamed.mkv").unwrap();
+    bdb.update_node_parent("file_z", "dir_a").unwrap();
+    assert_eq!(
+        bdb.resolve_node_path("file_z").unwrap().as_deref(),
+        Some("/CrudDrive/Alpha/renamed.mkv")
+    );
+    bdb.delete_single_node("file_a").unwrap();
+    assert!(bdb.get_node("file_a").unwrap().is_none());
+
+    // commit_incremental_batch with new_token = None updates total_nodes but preserves token.
+    bdb.commit_incremental_batch(
+        "drv_crud",
+        &[],
+        &[],
+        &[],
+        None,
+        &IncrementalCommitSideEffects::default(),
+    )
+    .unwrap();
+    let drv_after_inc = bdb.get_drive("drv_crud").unwrap().unwrap();
+    assert_eq!(drv_after_inc.total_nodes, 3);
+    assert_eq!(drv_after_inc.start_page_token, "tok-initial");
+
+    // refresh_drive_stats_and_token updates token, total_nodes, and last_inc_sync_at.
+    bdb.refresh_drive_stats_and_token("drv_crud", "tok-next")
+        .unwrap();
+    let drv_after_refresh = bdb.get_drive("drv_crud").unwrap().unwrap();
+    assert_eq!(drv_after_refresh.start_page_token, "tok-next");
+    assert_eq!(drv_after_refresh.total_nodes, 3);
+    assert!(drv_after_refresh.last_inc_sync_at.is_some());
 }

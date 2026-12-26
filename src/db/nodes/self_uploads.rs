@@ -40,13 +40,13 @@ impl BlockingWriteDb {
                     n.parent_id,
                     n.name,
                     n.mime_type,
-                    if n.is_dir { 1 } else { 0 },
+                    i32::from(n.is_dir),
                     n.size,
                     n.md5_checksum,
                     n.modified_time,
                     n.shortcut_target_id,
                     n.shortcut_target_mime,
-                    if n.trashed { 1 } else { 0 },
+                    i32::from(n.trashed),
                 ])?;
             }
         }
@@ -75,9 +75,7 @@ impl BlockingReadDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(stored
-            .map(|m| m == md5_checksum || md5_checksum.is_empty())
-            .unwrap_or(false))
+        Ok(stored.is_some_and(|m| m == md5_checksum || md5_checksum.is_empty()))
     }
 
     /// Batch-loads stored MD5 checksums from `self_uploads` for the given `file_ids`
@@ -124,7 +122,6 @@ impl BlockingReadDb {
     ) -> bool {
         stored_md5s
             .get(file_id)
-            .map(|m| m == md5_checksum || md5_checksum.is_empty())
-            .unwrap_or(false)
+            .is_some_and(|m| m == md5_checksum || md5_checksum.is_empty())
     }
 }

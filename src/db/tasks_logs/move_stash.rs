@@ -152,7 +152,7 @@ impl BlockingWriteDb {
                     rec.src_drive_id,
                     rec.src_task_id,
                     rec.file_id,
-                    if rec.is_dir { 1i64 } else { 0i64 },
+                    i64::from(rec.is_dir),
                     rec.item_name,
                     rec.src_rel_path,
                     rec.src_local_path,

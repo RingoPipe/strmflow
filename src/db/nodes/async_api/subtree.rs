@@ -10,7 +10,6 @@ impl Database {
             .await
     }
 
-    #[allow(dead_code)]
     pub async fn list_siblings_by_name(
         &self,
         drive_id: &str,
@@ -24,7 +23,6 @@ impl Database {
             .await
     }
 
-    #[allow(dead_code)]
     pub async fn list_direct_children_alive(
         &self,
         drive_id: &str,
@@ -36,7 +34,6 @@ impl Database {
             .await
     }
 
-    #[allow(dead_code)]
     pub async fn find_surviving_sibling(
         &self,
         drive_id: &str,
