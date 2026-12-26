@@ -200,3 +200,133 @@ async fn test_http_sa_provision_routes_auth_csrf_and_offline_responses() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_http_sa_provision_pool_resolution_and_query_params() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let sa_with_email = GoogleAccount {
+        id: "sa-pool-1".to_string(),
+        name: "SA 1".to_string(),
+        auth_type: GoogleAuthType::ServiceAccount,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: "dummy-key".to_string(),
+        sa_token_uri: String::new(),
+        sa_project_id: String::new(),
+        email: "sa1@example.iam.gserviceaccount.com".to_string(),
+        oauth_scopes: String::new(),
+        qps_limit: Some(5.0),
+        enabled: true,
+        read_only_lock: true,
+        created_at: chrono::Utc::now(),
+    };
+    let sa_blank_email = GoogleAccount {
+        id: "sa-pool-2".to_string(),
+        name: "SA 2".to_string(),
+        email: "   ".to_string(),
+        ..sa_with_email.clone()
+    };
+    let oauth_acc = GoogleAccount {
+        id: "oauth-pool-3".to_string(),
+        name: "OAuth 3".to_string(),
+        auth_type: GoogleAuthType::OAuth,
+        email: "user@example.com".to_string(),
+        ..sa_with_email.clone()
+    };
+    db.upsert_account(&sa_with_email).await.unwrap();
+    db.upsert_account(&sa_blank_email).await.unwrap();
+    db.upsert_account(&oauth_acc).await.unwrap();
+    db.upsert_pool(&AccountPool {
+        id: "sa-check-pool".to_string(),
+        name: "SA Check Pool".to_string(),
+        description: String::new(),
+        account_ids: vec![
+            "sa-pool-1".to_string(),
+            "sa-pool-2".to_string(),
+            "oauth-pool-3".to_string(),
+            "missing-acc-id".to_string(),
+        ],
+        strategy: PoolScheduleStrategy::RoundRobin,
+        max_concurrency: 4,
+        cooldown_base_secs: 60,
+        created_at: chrono::Utc::now(),
+    })
+    .await
+    .unwrap();
+
+    let check_with_pool = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sa-provision/check-drives")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "drive_admin_account_id": "missing-admin",
+                        "drive_ids": [],
+                        "pool_id": " sa-check-pool ",
+                        "candidate_emails": ["manual@example.iam.gserviceaccount.com"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(check_with_pool.status(), StatusCode::BAD_REQUEST);
+
+    let gcp_with_project = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(
+                    "/api/sa-provision/gcp-projects?account_id=missing-acc&project_id=%20proj-1%20",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gcp_with_project.status(), StatusCode::BAD_REQUEST);
+
+    let free_groups_blank_admin = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/sa-provision/free-groups?drive_admin_account_id=%20%20")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(free_groups_blank_admin.status(), StatusCode::OK);
+
+    let free_groups_missing_admin = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/sa-provision/free-groups?drive_admin_account_id=missing-admin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(free_groups_missing_admin.status(), StatusCode::OK);
+    assert_eq!(
+        read_json_body(free_groups_missing_admin)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}

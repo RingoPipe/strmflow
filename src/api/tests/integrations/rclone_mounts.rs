@@ -431,3 +431,24 @@ async fn test_action_sync_all_incremental_rejects_during_shutdown_and_drains_in_
         "no incremental sync jobs should have been started after shutdown"
     );
 }
+
+#[tokio::test]
+async fn test_action_rclone_full_refresh_returns_400_when_no_enabled_targets() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/actions/rclone-full-refresh")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}

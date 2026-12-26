@@ -96,12 +96,9 @@ impl ArchiveTokenStore {
     ) -> Option<Arc<filemanager::PreparedArchivePlan>> {
         let mut inner = self.inner.lock();
         inner.entries.retain(|_, v| v.expires_at > now);
-        let reusable = inner
-            .entries
-            .get(token)
-            .map(|p| p.plan.format == filemanager::FmArchiveFormat::Tar)?;
-        if reusable {
-            inner.entries.get(token).map(|p| Arc::clone(&p.plan))
+        let entry = inner.entries.get(token)?;
+        if entry.plan.format == filemanager::FmArchiveFormat::Tar {
+            Some(Arc::clone(&entry.plan))
         } else {
             inner.entries.remove(token).map(|p| p.plan)
         }

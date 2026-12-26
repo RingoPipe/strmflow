@@ -42,11 +42,8 @@ async fn sa_provision_list_gcp_projects(
     Query(q): Query<GcpProjectsQuery>,
 ) -> ApiResult<Vec<GcpProjectBrief>> {
     let sa = st.sa_provision();
-    let inspect = if q.project_id.trim().is_empty() {
-        None
-    } else {
-        Some(q.project_id.trim())
-    };
+    let trimmed_project = q.project_id.trim();
+    let inspect = (!trimmed_project.is_empty()).then_some(trimmed_project);
     let projects = sa
         .list_gcp_projects_with_stats(&q.account_id, inspect)
         .await
@@ -160,11 +157,8 @@ async fn sa_provision_list_free_groups(
     Query(q): Query<FreeGroupsQuery>,
 ) -> ApiResult<Vec<serde_json::Value>> {
     let sa = st.sa_provision();
-    let admin = if q.drive_admin_account_id.trim().is_empty() {
-        None
-    } else {
-        Some(q.drive_admin_account_id.trim())
-    };
+    let trimmed_admin = q.drive_admin_account_id.trim();
+    let admin = (!trimmed_admin.is_empty()).then_some(trimmed_admin);
     let groups = sa
         .list_free_groups_for_account(admin)
         .await

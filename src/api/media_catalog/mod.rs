@@ -202,17 +202,25 @@ fn validate_rule(rule: &MediaMigrationRule) -> Result<(), String> {
     Ok(())
 }
 
+fn normalize_rule_fields(rule: &mut MediaMigrationRule) {
+    rule.name = rule.name.trim().to_string();
+    rule.src_task_id = rule.src_task_id.trim().to_string();
+    rule.dst_task_id = rule.dst_task_id.trim().to_string();
+    rule.cron_expr = rule.cron_expr.trim().to_string();
+    rule.dst_subpath = rule.dst_subpath.trim().to_string();
+}
+
 async fn create_rule(
     State(st): State<ApiState>,
     Json(mut rule): Json<MediaMigrationRule>,
 ) -> ApiResult<MediaMigrationRule> {
     validate_rule(&rule).map_err(bad_request_err)?;
-    if rule.id.trim().is_empty() {
-        rule.id = Uuid::new_v4().to_string();
-    }
-    rule.name = rule.name.trim().to_string();
-    rule.cron_expr = rule.cron_expr.trim().to_string();
-    rule.dst_subpath = rule.dst_subpath.trim().to_string();
+    rule.id = if rule.id.trim().is_empty() {
+        Uuid::new_v4().to_string()
+    } else {
+        rule.id.trim().to_string()
+    };
+    normalize_rule_fields(&mut rule);
     st.coord
         .db
         .upsert_media_migration_rule(&rule)
@@ -228,9 +236,7 @@ async fn update_rule(
 ) -> ApiResult<MediaMigrationRule> {
     validate_rule(&rule).map_err(bad_request_err)?;
     rule.id = id;
-    rule.name = rule.name.trim().to_string();
-    rule.cron_expr = rule.cron_expr.trim().to_string();
-    rule.dst_subpath = rule.dst_subpath.trim().to_string();
+    normalize_rule_fields(&mut rule);
     st.coord
         .db
         .upsert_media_migration_rule(&rule)
@@ -265,3 +271,8 @@ async fn run_rule(
         .map_err(bad_request_err)?;
     Ok(Json(report))
 }
+
+#[cfg(test)]
+#[allow(clippy::too_many_lines)]
+#[path = "../tests/media_catalog.rs"]
+mod tests;

@@ -59,7 +59,7 @@ pub(in crate::api::filemanager) async fn fm_download_archive(
         ),
     );
     let Some(dl) =
-        filemanager::stream_prepared_archive(st.coord.clone(), plan, range_hdr, head_only, permit)
+        filemanager::stream_prepared_archive(st.coord, plan, range_hdr, head_only, permit)
     else {
         return archive_shutting_down_response();
     };

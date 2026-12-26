@@ -50,30 +50,26 @@ pub(in crate::api::filemanager) fn build_attachment_disposition(filename: &str) 
             }
         })
         .collect();
-    let encoded = utf8_percent_encode(effective_name, NON_ALPHANUMERIC).to_string();
+    let encoded = utf8_percent_encode(effective_name, NON_ALPHANUMERIC);
+    let fallback = if ascii_fallback.is_empty() {
+        "download.bin"
+    } else {
+        ascii_fallback.as_str()
+    };
     let value = format!(
         "attachment; filename=\"{}\"; filename*=UTF-8''{}",
-        if ascii_fallback.is_empty() {
-            "download.bin".to_string()
-        } else {
-            ascii_fallback
-        },
-        encoded
+        fallback, encoded
     );
     HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("attachment"))
 }
 
 pub(in crate::api::filemanager) fn is_safe_raster_image_content_type(ctype: &str) -> bool {
-    let media_type = ctype
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    matches!(
-        media_type.as_str(),
-        "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/avif"
-    )
+    let media_type = ctype.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("image/jpeg")
+        || media_type.eq_ignore_ascii_case("image/png")
+        || media_type.eq_ignore_ascii_case("image/webp")
+        || media_type.eq_ignore_ascii_case("image/gif")
+        || media_type.eq_ignore_ascii_case("image/avif")
 }
 
 pub(super) fn build_raw_file_response(body: Body, ctype: String) -> Response {

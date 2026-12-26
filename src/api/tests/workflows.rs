@@ -1813,3 +1813,152 @@ async fn test_async_manual_run_finalizes_prepersisted_row_on_startup_error() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_workflow_create_defaults_disabled_webhook_raw_payload_and_runs_list() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "id": "   ",
+                        "name": "   ",
+                        "description": "",
+                        "enabled": false,
+                        "webhook_token": "   ",
+                        "nodes": [
+                            {
+                                "id": "n-trigger",
+                                "kind": "trigger_webhook",
+                                "label": "Webhook",
+                                "x": 0.0,
+                                "y": 0.0,
+                                "config": {},
+                                "on_error": "stop"
+                            }
+                        ],
+                        "edges": []
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let created = read_json_body(create_resp).await;
+    let wf_id = created["id"].as_str().unwrap().to_string();
+    assert!(
+        wf_id.starts_with("wf-"),
+        "expected generated wf- id, got {}",
+        wf_id
+    );
+    assert_eq!(created["name"], "未命名工作流");
+    let token = created["webhook_token"].as_str().unwrap().to_string();
+    assert!(!token.is_empty());
+
+    let invalid_dag_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "id": "",
+                        "name": "Cycle DAG",
+                        "description": "",
+                        "enabled": true,
+                        "webhook_token": "",
+                        "nodes": [
+                            { "id": "a", "kind": "trigger_webhook", "label": "A", "x": 0.0, "y": 0.0, "config": {}, "on_error": "stop" },
+                            { "id": "b", "kind": "trigger_webhook", "label": "B", "x": 100.0, "y": 0.0, "config": {}, "on_error": "stop" }
+                        ],
+                        "edges": [
+                            { "id": "e1", "source": "a", "source_port": "out", "target": "b" },
+                            { "id": "e2", "source": "b", "source_port": "out", "target": "a" }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid_dag_resp.status(), StatusCode::BAD_REQUEST);
+
+    let missing_trigger = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/no-such-wf/trigger?token=any")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_trigger.status(), StatusCode::NOT_FOUND);
+
+    let disabled_trigger = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/workflows/{}/trigger?token={}", wf_id, token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disabled_trigger.status(), StatusCode::FORBIDDEN);
+
+    let mut wf = db.get_workflow(&wf_id).await.unwrap().unwrap();
+    wf.enabled = true;
+    db.upsert_workflow(&wf).await.unwrap();
+
+    for body in [
+        Body::empty(),
+        Body::from("plain-text-not-json"),
+        Body::from(r#"{"k":"v"}"#),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/workflows/{}/trigger?token={}", wf_id, token))
+                    .body(body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    let runs_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/workflows/{}/runs", wf_id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(runs_resp.status(), StatusCode::OK);
+    let runs = read_json_body(runs_resp).await;
+    assert_eq!(runs.as_array().unwrap().len(), 3);
+}

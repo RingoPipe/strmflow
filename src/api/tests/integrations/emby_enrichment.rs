@@ -1023,3 +1023,85 @@ async fn test_emby_debounced_season_drop_defers_enrichment_and_runs_single_pass_
     state.coord.shutdown_log_writer().await;
     mock_handle.abort();
 }
+
+#[tokio::test]
+async fn test_emby_audit_and_inspect_validation_boundaries() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = false;
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-audit-srv".to_string(),
+        name: "Audit Server".to_string(),
+        server_type: MediaServerType::Emby,
+        enabled: true,
+        host: "http://127.0.0.1:8096".to_string(),
+        public_host: String::new(),
+        api_key: "secret-key".to_string(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: Vec::new(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let missing_srv = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/emby/no-such-server/audit")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_srv.status(), StatusCode::NOT_FOUND);
+
+    let missing_task = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/emby/emby-audit-srv/audit")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"task_id":"no-such-task"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_task.status(), StatusCode::BAD_REQUEST);
+
+    let empty_inspect = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/emby/force-refresh/inspect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"target_path":"   "}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_inspect.status(), StatusCode::BAD_REQUEST);
+
+    let unmatched_url_inspect = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/emby/force-refresh/inspect")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"target_path":"HTTPS://unmatched.example/Movies/Test.mkv"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unmatched_url_inspect.status(), StatusCode::BAD_REQUEST);
+}
