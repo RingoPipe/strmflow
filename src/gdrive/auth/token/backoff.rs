@@ -145,6 +145,38 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+
+        // Zero Retry-After on 429 falls back to default backoff rather than skipping cooldown.
+        auth.record_auth_failure_backoff(
+            "acc-429-zero",
+            StatusCode::TOO_MANY_REQUESTS,
+            Some(Duration::ZERO),
+        );
+        assert!(hub
+            .inner
+            .auth_backoffs
+            .read()
+            .get("acc-429-zero")
+            .is_some_and(|st| st.rate_limited));
+        assert!(hub.pool().is_account_cooling("acc-429-zero"));
+
+        // Expired backoff entries are cleaned up without sleeping or bailing.
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+        hub.inner.auth_backoffs.write().insert(
+            "acc-expired".to_string(),
+            AuthBackoffState {
+                until: past,
+                rate_limited: true,
+            },
+        );
+        assert!(auth
+            .check_auth_backoff_locked("acc-expired", None)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!hub.inner.auth_backoffs.read().contains_key("acc-expired"));
     }
 
     #[tokio::test]

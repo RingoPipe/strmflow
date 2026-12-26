@@ -20,7 +20,9 @@ impl HubInner {
         if retry_after.is_zero() {
             return;
         }
-        let deadline = self.now() + retry_after;
+        let Some(deadline) = self.now().checked_add(retry_after) else {
+            return;
+        };
         let mut pool = self.pool.lock();
         let st = pool.health.entry(account_id.to_string()).or_default();
         extend_cooldown_until(st, deadline);

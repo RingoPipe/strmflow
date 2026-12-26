@@ -26,7 +26,7 @@ impl RampUpCalibrator {
         window_secs: f64,
         delta_rate_limits: usize,
     ) -> RampDecision {
-        if self.locked || window_secs <= 0.1 {
+        if self.locked || !window_secs.is_finite() || window_secs <= 0.1 {
             return RampDecision::KeepMeasuring;
         }
         self.windows_seen += 1;

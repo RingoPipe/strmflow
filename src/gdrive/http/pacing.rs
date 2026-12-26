@@ -36,9 +36,18 @@ pub(in crate::gdrive) fn compute_rate_limit_delay(
 }
 
 impl HubInner {
-    fn effective_rate_interval(&self, acc: &GoogleAccount) -> Duration {
-        let default_qps = f64::from_bits(self.qps_limit.load(Ordering::Acquire));
-        let qps = acc.qps_limit.unwrap_or(default_qps).clamp(0.2, 500.0);
+    pub(in crate::gdrive) fn effective_rate_interval(&self, acc: &GoogleAccount) -> Duration {
+        let raw_default = f64::from_bits(self.qps_limit.load(Ordering::Acquire));
+        let default_qps = if raw_default.is_finite() {
+            raw_default
+        } else {
+            5.0
+        };
+        let qps = acc
+            .qps_limit
+            .filter(|v| v.is_finite())
+            .unwrap_or(default_qps)
+            .clamp(0.2, 500.0);
         Duration::from_secs_f64(1.0 / qps)
     }
 
