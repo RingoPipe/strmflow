@@ -1389,3 +1389,142 @@ async fn test_workflows_crud_validation_and_runs_lifecycle() {
         .unwrap();
     assert!(final_workflows.is_empty());
 }
+
+#[tokio::test]
+async fn test_api_crud_malformed_payloads_and_not_found_boundaries() {
+    let srv = ApiTestServer::start().await;
+
+    // Malformed JSON payloads must return 4xx client errors (never 5xx) across CRUD routes.
+    for path in [
+        "/api/accounts",
+        "/api/pools",
+        "/api/drives",
+        "/api/tasks",
+        "/api/workflows",
+    ] {
+        let resp = srv
+            .client
+            .post(srv.url(path))
+            .header("content-type", "application/json")
+            .body("{not-valid-json")
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            resp.status().is_client_error(),
+            "malformed JSON POST {} must return 4xx, got {}",
+            path,
+            resp.status()
+        );
+    }
+
+    // Wrong Content-Type must be rejected with 415 Unsupported Media Type.
+    let wrong_ct = srv
+        .client
+        .post(srv.url("/api/pools"))
+        .header("content-type", "text/plain")
+        .body("name=plain")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_ct.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // Unsupported HTTP method on /api/accounts/:id returns 405, and missing account/pool actions return 404.
+    let put_unsupported_acc = srv
+        .client
+        .put(srv.url("/api/accounts/nonexistent-acc"))
+        .json(&json!({ "name": "Ghost Account" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_unsupported_acc.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    let discover_missing_acc = srv
+        .client
+        .post(srv.url("/api/accounts/nonexistent-acc/discover-drives"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(discover_missing_acc.status(), StatusCode::NOT_FOUND);
+
+    // PUT /api/pools/:id performs an upsert keyed by path ID, while missing pool actions return 404.
+    let upsert_pool = srv
+        .client
+        .put(srv.url("/api/pools/custom-upsert-pool"))
+        .json(&json!({ "name": "Upserted Pool" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upsert_pool.status(), StatusCode::OK);
+    let upserted_body: Value = upsert_pool.json().await.unwrap();
+    assert_eq!(upserted_body["id"], json!("custom-upsert-pool"));
+
+    let missing_pool_sa = srv
+        .client
+        .get(srv.url("/api/pools/nonexistent-pool/sa-emails"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_pool_sa.status(), StatusCode::NOT_FOUND);
+
+    // Switching provider_type on an existing drive or omitting OpenList host must return 400.
+    srv.harness.seed_account("acc-drv-imm").await;
+    srv.harness
+        .seed_drive("drv-immutable-provider", "acc-drv-imm", "tok-1")
+        .await;
+    let switch_provider = srv
+        .client
+        .post(srv.url("/api/drives"))
+        .json(&json!({
+            "drive_id": "drv-immutable-provider",
+            "account_id": "acc-drv-imm",
+            "drive_name": "AttemptSwitch",
+            "is_team_drive": false,
+            "provider_type": "open_list",
+            "provider_config": { "host": "http://127.0.0.1:5244" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(switch_provider.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        !srv.harness
+            .db
+            .get_drive("drv-immutable-provider")
+            .await
+            .unwrap()
+            .expect("existing drive preserved")
+            .is_openlist(),
+        "rejected provider_type change must not mutate persisted drive"
+    );
+
+    let missing_openlist_host = srv
+        .client
+        .post(srv.url("/api/drives"))
+        .json(&json!({
+            "drive_id": "ol-empty-host",
+            "account_id": "",
+            "drive_name": "MissingHost",
+            "is_team_drive": false,
+            "provider_type": "open_list",
+            "provider_config": { "host": "" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_openlist_host.status(), StatusCode::BAD_REQUEST);
+
+    // Creating a task with negative max_delete_ratio must be rejected with 400 Bad Request.
+    let valid_strm_dir = srv.media_root.join("boundary_strm");
+    std::fs::create_dir_all(&valid_strm_dir).unwrap();
+    let mut neg_ratio_task = sample_sync_task("drv-none", &valid_strm_dir.to_string_lossy());
+    neg_ratio_task.max_delete_ratio = -0.1;
+    let neg_ratio_resp = srv
+        .client
+        .post(srv.url("/api/tasks"))
+        .json(&neg_ratio_task)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(neg_ratio_resp.status(), StatusCode::BAD_REQUEST);
+}
