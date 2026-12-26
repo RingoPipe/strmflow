@@ -42,7 +42,11 @@ fn is_safe_raster_image_content_type_rejects_svg_and_octet_stream() {
 async fn fm_raw_file_sandboxes_svg_and_preserves_raster_images() {
     use tower::ServiceExt;
 
-    let root = std::env::temp_dir().join(format!("strmflow-fm-raw-svg-test-{}", Uuid::new_v4()));
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("strmflow-fm-raw-svg-test-{}", Uuid::new_v4()))
+        .tempdir()
+        .unwrap();
+    let root = tmp.path();
     let data_dir = root.join("data");
     let media_dir = root.join("media");
     std::fs::create_dir_all(&data_dir).unwrap();
@@ -234,8 +238,6 @@ async fn fm_raw_file_sandboxes_svg_and_preserves_raster_images() {
     )
     .unwrap();
     assert_eq!(png_preview_json["preview_kind"], "image");
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

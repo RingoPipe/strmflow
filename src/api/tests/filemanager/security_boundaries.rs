@@ -526,4 +526,62 @@ async fn test_api_fm_http_security_boundaries_oneshot() {
             label
         );
     }
+
+    // Sibling directory sharing the allowed root's string prefix must not bypass confinement
+    let prefix_sibling = tmp.path().join("library_evil");
+    std::fs::create_dir_all(&prefix_sibling).unwrap();
+    let prefix_secret = prefix_sibling.join("leak.txt");
+    std::fs::write(&prefix_secret, "PREFIX_SECRET").unwrap();
+
+    let prefix_delete = app
+        .clone()
+        .oneshot(post_json(
+            "/api/fm/delete",
+            json!({
+                "medium": "local",
+                "item_ids": [prefix_secret.to_string_lossy()]
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        prefix_delete.status(),
+        StatusCode::FORBIDDEN,
+        "sibling-prefix path outside allowed root must be rejected"
+    );
+    assert!(
+        prefix_secret.exists(),
+        "sibling-prefix target must remain untouched"
+    );
+
+    // NUL byte in filename must be rejected with 400 Bad Request
+    let nul_mkdir = app
+        .clone()
+        .oneshot(post_json(
+            "/api/fm/mkdir",
+            json!({
+                "medium": "local",
+                "parent_path": allowed_root.to_string_lossy(),
+                "name": "bad\0name"
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(nul_mkdir.status(), StatusCode::BAD_REQUEST);
+
+    // Traversal in parent_path escaping allowed root must be rejected with 403 Forbidden
+    let traversal_parent = format!("{}/../outside", allowed_root.to_string_lossy());
+    let trav_mkdir = app
+        .oneshot(post_json(
+            "/api/fm/mkdir",
+            json!({
+                "medium": "local",
+                "parent_path": traversal_parent,
+                "name": "escaped_dir"
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(trav_mkdir.status(), StatusCode::FORBIDDEN);
+    assert!(!outside_dir.join("escaped_dir").exists());
 }
