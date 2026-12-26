@@ -7,15 +7,16 @@ import type {
   SaProvisionRunReport,
   SaProvisionRunReq,
 } from '../../types/accounts';
-import { type ApiRequestOptions, req } from '../client';
+import { type ApiRequestOptions, pickRequestOptions, req } from '../client';
 
 export const saProvisionApi = {
   listGcpProjects: (accountId: string, projectId = '', opts?: ApiRequestOptions) => {
     const qs = new URLSearchParams({ account_id: accountId });
     if (projectId) qs.set('project_id', projectId);
-    return req<GcpProjectBrief[]>(`/api/sa-provision/gcp-projects?${qs.toString()}`, {
-      signal: opts?.signal,
-    });
+    return req<GcpProjectBrief[]>(
+      `/api/sa-provision/gcp-projects?${qs.toString()}`,
+      pickRequestOptions(opts)
+    );
   },
   checkSaProvisionDrives: (
     payload: {
@@ -29,18 +30,20 @@ export const saProvisionApi = {
     req<DriveAdminCheckItem[]>('/api/sa-provision/check-drives', {
       method: 'POST',
       body: JSON.stringify(payload),
-      signal: opts?.signal,
+      ...pickRequestOptions(opts),
     }),
-  runSaProvision: (payload: SaProvisionRunReq) =>
+  runSaProvision: (payload: SaProvisionRunReq, opts?: ApiRequestOptions) =>
     req<SaProvisionRunReport>('/api/sa-provision/run', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
   listOrgGroups: (accountId: string, opts?: ApiRequestOptions) => {
     const qs = new URLSearchParams({ account_id: accountId });
-    return req<OrgGroupBrief[]>(`/api/sa-provision/org-groups?${qs.toString()}`, {
-      signal: opts?.signal,
-    });
+    return req<OrgGroupBrief[]>(
+      `/api/sa-provision/org-groups?${qs.toString()}`,
+      pickRequestOptions(opts)
+    );
   },
   listFreeGroups: (driveAdminAccountId = '', opts?: ApiRequestOptions) => {
     const qs = new URLSearchParams();
@@ -48,12 +51,13 @@ export const saProvisionApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return req<{ email: string; drive_names: string[]; source: string; manage_url: string }[]>(
       `/api/sa-provision/free-groups${suffix}`,
-      { signal: opts?.signal }
+      pickRequestOptions(opts)
     );
   },
-  cleanupSaProvision: (payload: SaCleanupReq) =>
+  cleanupSaProvision: (payload: SaCleanupReq, opts?: ApiRequestOptions) =>
     req<SaCleanupReport>('/api/sa-provision/cleanup', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
 };

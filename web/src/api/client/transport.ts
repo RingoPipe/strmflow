@@ -20,6 +20,19 @@ export interface ReqInit extends RequestInit {
   timeoutMs?: number;
 }
 
+export function pickRequestOptions(
+  opts?: ApiRequestOptions
+): Pick<ReqInit, 'signal' | 'timeoutMs'> {
+  const result: Pick<ReqInit, 'signal' | 'timeoutMs'> = {};
+  if (opts?.signal !== undefined) {
+    result.signal = opts.signal;
+  }
+  if (opts?.timeoutMs !== undefined) {
+    result.timeoutMs = opts.timeoutMs;
+  }
+  return result;
+}
+
 function isIdempotentMethod(method?: string): boolean {
   const m = (method || 'GET').trim().toUpperCase();
   return m === 'GET' || m === 'HEAD';
@@ -123,7 +136,17 @@ async function fetchWithTransientRetry(
       if (init.signal?.aborted) {
         throw makeAbortError(init.signal);
       }
-      return fetch(path, init);
+      try {
+        return await fetch(path, init);
+      } catch (retryErr) {
+        if (didTimeout() && typeof timeoutMs === 'number') {
+          throw makeTimeoutError(timeoutMs);
+        }
+        if (init.signal?.aborted) {
+          throw makeAbortError(init.signal);
+        }
+        throw retryErr;
+      }
     }
     throw err;
   }
@@ -182,6 +205,10 @@ export async function req<T>(path: string, init?: ReqInit): Promise<T> {
         notifyUnauthorized();
       }
       throw new ApiError('UNAUTHORIZED', 401);
+    }
+    if (res.status === 204 || res.status === 205) {
+      handleServerBuildHeader(res.headers?.get?.('x-strmflow-build'));
+      return {} as T;
     }
     let text: string;
     try {

@@ -65,31 +65,76 @@ export function parseResponseBody(text: string): { data: unknown; parsedJson: bo
   }
 }
 
+const SENSITIVE_KEY_PATTERN =
+  /^(?:.*[_-])?(?:password|passwd|secret|token|api_?key|private_?key|authorization|cookie|set-cookie|credential)s?$/i;
+const MAX_SANITIZE_DEPTH = 8;
+
+function sanitizeErrorBody(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (depth >= MAX_SANITIZE_DEPTH || seen.has(value)) {
+    return '[TRUNCATED]';
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeErrorBody(item, depth + 1, seen));
+  }
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (SENSITIVE_KEY_PATTERN.test(key)) {
+      sanitized[key] = '[REDACTED]';
+    } else {
+      sanitized[key] = sanitizeErrorBody(entry, depth + 1, seen);
+    }
+  }
+  return sanitized;
+}
+
+function extractStructuredErrorMessage(data: unknown): string {
+  if (typeof data === 'string' && data.trim()) {
+    return data.trim();
+  }
+  if (!isRecord(data)) {
+    return '';
+  }
+  if (typeof data.error === 'string' && data.error.trim()) {
+    return data.error.trim();
+  }
+  if (isRecord(data.error) && typeof data.error.message === 'string' && data.error.message.trim()) {
+    return data.error.message.trim();
+  }
+  if (typeof data.message === 'string' && data.message.trim()) {
+    return data.message.trim();
+  }
+  if (typeof data.detail === 'string' && data.detail.trim()) {
+    return data.detail.trim();
+  }
+  return '';
+}
+
 export function buildHttpError(
   res: Response,
   text: string,
   data: unknown,
   parsedJson: boolean
 ): ApiError {
-  let message = '';
-  if (parsedJson && isRecord(data)) {
-    if (typeof data.error === 'string' && data.error.trim()) {
-      message = data.error.trim();
-    } else if (typeof data.message === 'string' && data.message.trim()) {
-      message = data.message.trim();
+  const statusLabel = res.statusText
+    ? `HTTP ${res.status} ${res.statusText}`
+    : `HTTP ${res.status}`;
+  let message = parsedJson ? extractStructuredErrorMessage(data) : '';
+  if (!message) {
+    if (parsedJson) {
+      message = statusLabel;
+    } else {
+      const snippet = summarizeNonJsonBody(text);
+      message =
+        snippet && !snippet.toLowerCase().includes(String(res.status))
+          ? `${statusLabel}: ${snippet}`
+          : snippet || statusLabel;
     }
   }
-  if (!message) {
-    const snippet = summarizeNonJsonBody(text);
-    const statusLabel = res.statusText
-      ? `HTTP ${res.status} ${res.statusText}`
-      : `HTTP ${res.status}`;
-    message =
-      snippet && !snippet.toLowerCase().includes(String(res.status))
-        ? `${statusLabel}: ${snippet}`
-        : snippet || statusLabel;
-  }
-  return new ApiError(message, res.status, parsedJson ? data : text);
+  return new ApiError(message, res.status, parsedJson ? sanitizeErrorBody(data) : text);
 }
 
 export function buildNonJsonOkError(res: Response, text: string): ApiError {

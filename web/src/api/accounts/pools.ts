@@ -5,7 +5,7 @@ import type {
   PoolSaEmailsResp,
   PoolScheduleStrategy,
 } from '../../types/accounts';
-import { type ApiRequestOptions, req } from '../client';
+import { type ApiRequestOptions, pickRequestOptions, req } from '../client';
 
 export const accountPoolsApi = {
   listPools: (opts?: ApiRequestOptions) =>
@@ -13,27 +13,34 @@ export const accountPoolsApi = {
       pools: AccountPool[];
       health: AccountHealthSnapshot[];
       drive_roles?: AccountDriveRole[];
-    }>('/api/pools', { signal: opts?.signal }),
-  savePool: (pool: {
-    id?: string;
-    name: string;
-    description?: string;
-    account_ids: string[];
-    strategy: PoolScheduleStrategy;
-    max_concurrency?: number;
-    cooldown_base_secs: number;
-  }) =>
-    req<AccountPool>(pool.id ? `/api/pools/${pool.id}` : '/api/pools', {
+    }>('/api/pools', pickRequestOptions(opts)),
+  savePool: (
+    pool: {
+      id?: string;
+      name: string;
+      description?: string;
+      account_ids: string[];
+      strategy: PoolScheduleStrategy;
+      max_concurrency?: number;
+      cooldown_base_secs: number;
+    },
+    opts?: ApiRequestOptions
+  ) =>
+    req<AccountPool>(pool.id ? `/api/pools/${encodeURIComponent(pool.id)}` : '/api/pools', {
       method: pool.id ? 'PUT' : 'POST',
       body: JSON.stringify(pool),
+      ...pickRequestOptions(opts),
     }),
-  deletePool: (id: string, deleteSaMembers = false) =>
+  deletePool: (id: string, deleteSaMembers = false, opts?: ApiRequestOptions) =>
     req<{ ok: boolean; deleted_sa_count?: number; unbound_drives?: string[] }>(
-      `/api/pools/${id}${deleteSaMembers ? '?delete_sa_members=true' : ''}`,
-      { method: 'DELETE' }
+      `/api/pools/${encodeURIComponent(id)}${deleteSaMembers ? '?delete_sa_members=true' : ''}`,
+      { method: 'DELETE', ...pickRequestOptions(opts) }
     ),
-  resetPoolHealth: (id: string) =>
-    req<{ ok: boolean; reset_count: number }>(`/api/pools/${id}/reset-health`, { method: 'POST' }),
+  resetPoolHealth: (id: string, opts?: ApiRequestOptions) =>
+    req<{ ok: boolean; reset_count: number }>(`/api/pools/${encodeURIComponent(id)}/reset-health`, {
+      method: 'POST',
+      ...pickRequestOptions(opts),
+    }),
   testPoolAccounts: (id: string, opts?: ApiRequestOptions) =>
     req<{
       pool_id: string;
@@ -47,7 +54,10 @@ export const accountPoolsApi = {
         latency_ms: number;
         message: string;
       }[];
-    }>(`/api/pools/${id}/test`, { method: 'POST', signal: opts?.signal }),
+    }>(`/api/pools/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      ...pickRequestOptions(opts),
+    }),
   probePoolRoles: (id: string, driveId = '', opts?: ApiRequestOptions) =>
     req<{
       pool_id: string;
@@ -64,11 +74,14 @@ export const accountPoolsApi = {
         no_access: number;
         error: number;
       }[];
-    }>(`/api/pools/${id}/probe-roles`, {
+    }>(`/api/pools/${encodeURIComponent(id)}/probe-roles`, {
       method: 'POST',
       body: JSON.stringify({ drive_id: driveId }),
-      signal: opts?.signal,
+      ...pickRequestOptions(opts),
     }),
   getPoolSaEmails: (id: string, opts?: ApiRequestOptions) =>
-    req<PoolSaEmailsResp>(`/api/pools/${id}/sa-emails`, { signal: opts?.signal }),
+    req<PoolSaEmailsResp>(
+      `/api/pools/${encodeURIComponent(id)}/sa-emails`,
+      pickRequestOptions(opts)
+    ),
 };

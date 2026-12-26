@@ -3,20 +3,20 @@ import type {
   MoviePilotTestResult,
   MpTemplateParseResult,
 } from '../../types/config';
-import { type ApiRequestOptions, req } from '../client';
+import { type ApiRequestOptions, pickRequestOptions, req } from '../client';
 
 export const moviePilotIntegrationsApi = {
   testMoviePilot: (cfg: MoviePilotConfig, opts?: ApiRequestOptions) =>
     req<MoviePilotTestResult>('/api/moviepilot/test', {
       method: 'POST',
       body: JSON.stringify(cfg),
-      signal: opts?.signal,
+      ...pickRequestOptions(opts),
     }),
   syncMoviePilotTemplates: (cfg: MoviePilotConfig, opts?: ApiRequestOptions) =>
     req<MoviePilotTestResult>('/api/moviepilot/sync-templates', {
       method: 'POST',
       body: JSON.stringify(cfg),
-      signal: opts?.signal,
+      ...pickRequestOptions(opts),
     }),
   testMoviePilotParse: (
     payload: {
@@ -30,6 +30,6 @@ export const moviePilotIntegrationsApi = {
     req<MpTemplateParseResult>('/api/moviepilot/test-parse', {
       method: 'POST',
       body: JSON.stringify(payload),
-      signal: opts?.signal,
+      ...pickRequestOptions(opts),
     }),
 };
