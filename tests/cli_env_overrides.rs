@@ -193,3 +193,48 @@ fn rejects_invalid_metrics_loopback_only_env() {
         },
     );
 }
+
+#[test]
+fn validate_handles_env_override_boundaries() {
+    run_isolated_case(
+        "validate_handles_env_override_boundaries",
+        &[
+            ("STRMFLOW_LISTEN", "127.0.0.1:8686"),
+            ("STRMFLOW_DATA_DIR", "/tmp/strmflow-valid"),
+            ("STRMFLOW_ALLOWED_LOCAL_ROOTS", "/srv/media,/mnt/nas"),
+        ],
+        || {
+            let args = CliArgs::try_parse_from(["strmflow"]).expect("valid env overrides parse");
+            assert!(args.validate().is_ok());
+        },
+    );
+}
+
+#[test]
+fn rejects_empty_allowed_local_roots_env() {
+    run_isolated_case(
+        "rejects_empty_allowed_local_roots_env",
+        &[("STRMFLOW_ALLOWED_LOCAL_ROOTS", "")],
+        || {
+            assert!(
+                CliArgs::try_parse_from(["strmflow"]).is_err(),
+                "empty STRMFLOW_ALLOWED_LOCAL_ROOTS must be rejected"
+            );
+        },
+    );
+}
+
+#[test]
+fn validate_rejects_invalid_listen_and_empty_data_dir_env() {
+    run_isolated_case(
+        "validate_rejects_invalid_listen_and_empty_data_dir_env",
+        &[
+            ("STRMFLOW_LISTEN", "not-a-socket"),
+            ("STRMFLOW_DATA_DIR", "   "),
+        ],
+        || {
+            let args = CliArgs::try_parse_from(["strmflow"]).expect("raw env strings parse");
+            assert!(args.validate().is_err());
+        },
+    );
+}

@@ -2,14 +2,24 @@
 /// Google Drive API role name (or `"remove"` for permission revocation targets).
 #[must_use]
 pub fn normalize_drive_role_target(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "reader" | "viewer" => Some("reader"),
-        "commenter" => Some("commenter"),
-        "writer" | "contributor" => Some("writer"),
-        "fileorganizer" | "content_manager" => Some("fileOrganizer"),
-        "organizer" | "manager" => Some("organizer"),
-        "remove" => Some("remove"),
-        _ => None,
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("reader") || trimmed.eq_ignore_ascii_case("viewer") {
+        Some("reader")
+    } else if trimmed.eq_ignore_ascii_case("commenter") {
+        Some("commenter")
+    } else if trimmed.eq_ignore_ascii_case("writer") || trimmed.eq_ignore_ascii_case("contributor")
+    {
+        Some("writer")
+    } else if trimmed.eq_ignore_ascii_case("fileorganizer")
+        || trimmed.eq_ignore_ascii_case("content_manager")
+    {
+        Some("fileOrganizer")
+    } else if trimmed.eq_ignore_ascii_case("organizer") || trimmed.eq_ignore_ascii_case("manager") {
+        Some("organizer")
+    } else if trimmed.eq_ignore_ascii_case("remove") {
+        Some("remove")
+    } else {
+        None
     }
 }
 
@@ -41,13 +51,14 @@ pub fn drive_role_rank(role: &str) -> u8 {
 /// Maps a Google Drive role (canonical or alias, case-insensitive) to a Chinese UI label.
 #[must_use]
 pub fn drive_role_cn_label(role: &str) -> &'static str {
-    match role.trim().to_ascii_lowercase().as_str() {
-        "organizer" | "manager" => "管理员 (manager)",
-        "fileorganizer" | "content_manager" => "内容管理员 (content_manager)",
-        "writer" | "contributor" => "贡献者 (contributor)",
-        "commenter" => "评论者 (commenter)",
-        "reader" | "viewer" => "查看者 (viewer)",
-        "no_access" | "remove" => "无访问权限",
+    match normalize_drive_role_target(role) {
+        Some("organizer") => "管理员 (manager)",
+        Some("fileOrganizer") => "内容管理员 (content_manager)",
+        Some("writer") => "贡献者 (contributor)",
+        Some("commenter") => "评论者 (commenter)",
+        Some("reader") => "查看者 (viewer)",
+        Some("remove") => "无访问权限",
+        _ if role.trim().eq_ignore_ascii_case("no_access") => "无访问权限",
         _ => "未知",
     }
 }
@@ -175,5 +186,41 @@ mod tests {
         assert_eq!(drive_role_cn_label("mystery"), "未知");
         assert_eq!(drive_role_cn_label(""), "未知");
         assert_eq!(drive_role_cn_label("管理员"), "未知");
+    }
+
+    #[test]
+    fn test_drive_role_oversized_inputs_and_cross_function_invariants() {
+        let oversized = "a".repeat(16 * 1024);
+        assert_eq!(normalize_drive_role_target(&oversized), None);
+        assert_eq!(normalize_sa_drive_role(&oversized), "reader");
+        assert_eq!(drive_role_rank(&oversized), 0);
+        assert_eq!(drive_role_cn_label(&oversized), "未知");
+
+        // Embedded NUL or whitespace breaks exact role match.
+        for bad in ["reader\0", "reader viewer", "file organizer", "no access"] {
+            assert_eq!(normalize_drive_role_target(bad), None);
+            assert_eq!(normalize_sa_drive_role(bad), "reader");
+            assert_eq!(drive_role_rank(bad), 0);
+            assert_eq!(drive_role_cn_label(bad), "未知");
+        }
+
+        // Every recognized role target produces a non-unknown CN label and idempotent normalization.
+        for input in [
+            "reader",
+            "VIEWER",
+            "commenter",
+            "writer",
+            "CONTRIBUTOR",
+            "fileOrganizer",
+            "content_manager",
+            "organizer",
+            "MANAGER",
+            "remove",
+        ] {
+            let canonical = normalize_drive_role_target(input).expect("known role must normalize");
+            assert_eq!(normalize_drive_role_target(canonical), Some(canonical));
+            assert_eq!(drive_role_cn_label(input), drive_role_cn_label(canonical));
+            assert_ne!(drive_role_cn_label(input), "未知");
+        }
     }
 }
