@@ -87,7 +87,19 @@ export const PosterWallCard = memo(function PosterWallCard({
           {item.name}
         </div>
         <div className="text-[11px] text-ink-muted tabular-nums flex items-center justify-between">
-          <span aria-label={item.year ? `${item.year} 年` : '年份未知'}>{item.year || '-'}</span>
+          <span>
+            {item.year ? (
+              <>
+                {item.year}
+                <span className="sr-only"> 年</span>
+              </>
+            ) : (
+              <>
+                <span aria-hidden="true">-</span>
+                <span className="sr-only">年份未知</span>
+              </>
+            )}
+          </span>
           <span>{item.item_type === 'Movie' ? '电影' : '剧集'}</span>
         </div>
       </div>

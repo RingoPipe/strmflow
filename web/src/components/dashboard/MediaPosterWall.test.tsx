@@ -249,7 +249,7 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     expect(onNavigate).toHaveBeenCalledWith('emby');
   });
 
-  it('handles broken poster image fallback, public host link, and Movie metadata formatting', () => {
+  it('handles broken poster image fallback, public host link, and Movie metadata formatting', async () => {
     const mediaData = makeMediaResp();
     mediaData.emby_summaries = [
       {
@@ -273,9 +273,19 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
         child_count: 0,
         emby_web_url: '',
       },
+      {
+        ...mediaData.latest_items[1],
+        name: 'Year Non-Link Movie',
+        item_type: 'Movie',
+        year: 2024,
+        rating: 0,
+        child_count: 0,
+        library_name: 'Movies',
+        emby_web_url: '',
+      },
     ];
 
-    render(
+    const { container } = render(
       <MediaPosterWall
         mediaData={mediaData}
         loadingMedia={false}
@@ -287,8 +297,17 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     const embyLink = screen.getByRole('link', { name: '打开 Emby' });
     expect(embyLink).toHaveAttribute('href', 'https://emby.example.com');
     expect(screen.queryByRole('link', { name: /Broken Movie/ })).not.toBeInTheDocument();
-    expect(screen.getByText('-')).toBeInTheDocument();
-    expect(screen.getByText('电影')).toBeInTheDocument();
+    expect(screen.getByText('-')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByText('年份未知')).toHaveClass('sr-only');
+    expect(screen.getByText('2024')).toBeInTheDocument();
+    expect(screen.getByText('年')).toHaveClass('sr-only');
+    expect(screen.getAllByText('电影')).toHaveLength(2);
+    expect(container.querySelector('span[aria-label]')).toBeNull();
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
 
     const img = screen.getByRole('img', { name: 'Broken Movie' });
     fireEvent.error(img);
