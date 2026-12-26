@@ -21,10 +21,13 @@ const { existsSync, readFileSync } = (await import(/* @vite-ignore */ fsModuleNa
 const { resolve } = (await import(/* @vite-ignore */ pathModuleName)) as {
   resolve: (...segments: string[]) => string;
 };
-const INDEX_CSS = readFileSync('src/index.css', 'utf8');
-const FONTS_CSS = readFileSync('src/styles/fonts.css', 'utf8');
+const INDEX_CSS = readFileSync(resolve('src/index.css'), 'utf8');
+const FONTS_CSS = readFileSync(resolve('src/styles/fonts.css'), 'utf8');
 
-function parseHexColor(value: string, tokenName: string, theme: ThemeName): RgbTuple {
+function parseHexColor(value: string | undefined, tokenName: string, theme: ThemeName): RgbTuple {
+  if (typeof value !== 'string') {
+    throw new Error(`Missing hex color token ${tokenName} in ${theme}`);
+  }
   const normalized = value.trim();
   const match = normalized.match(/^#([0-9a-f]{6})$/i);
   if (!match) {
@@ -52,9 +55,12 @@ function extractThemeBlock(css: string, selectorPattern: RegExp): Record<string,
   return tokens;
 }
 
-function parseRgbTriplet(value: string, tokenName: string, theme: ThemeName): RgbTuple {
-  const parts = value.split(/\s+/).map(Number);
-  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+function parseRgbTriplet(value: string | undefined, tokenName: string, theme: ThemeName): RgbTuple {
+  if (typeof value !== 'string') {
+    throw new Error(`Missing RGB triplet token ${tokenName} in ${theme}`);
+  }
+  const parts = value.trim().split(/\s+/).map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) {
     throw new Error(`Expected RGB triplet for ${tokenName} in ${theme}, got "${value}"`);
   }
   return [parts[0], parts[1], parts[2]];
@@ -296,6 +302,58 @@ describe('Four-theme WCAG 2.2 SC 1.4.11 non-text contrast tokens', () => {
       const btnHover = parseHexColor(tokens['--btn-primary-hover'], '--btn-primary-hover', theme);
       expect(contrastRatio(btnFg, btnBg)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(btnFg, btnHover)).toBeGreaterThanOrEqual(4.5);
+
+      const white: RgbTuple = [255, 255, 255];
+      for (const solidToken of [
+        '--surface-warning-solid',
+        '--surface-success-solid',
+        '--surface-info-solid',
+      ]) {
+        const solidBg = parseRgbTriplet(tokens[solidToken], solidToken, theme);
+        expect(contrastRatio(white, solidBg)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  );
+
+  it.each(themeNames)(
+    'meets WCAG 2.2 SC 1.4.11 (>= 3:1) contrast for focus rings and workflow canvas edges/nodes in %s',
+    (theme) => {
+      const tokens = themes[theme];
+      const surfaceCanvas = parseRgbTriplet(tokens['--surface-canvas'], '--surface-canvas', theme);
+      const surfaceCard = parseRgbTriplet(tokens['--surface-card'], '--surface-card', theme);
+      const surfaceElevated = parseRgbTriplet(
+        tokens['--surface-elevated'],
+        '--surface-elevated',
+        theme
+      );
+      const focusRing = parseHexColor(tokens['--focus-ring-color'], '--focus-ring-color', theme);
+      const focusRingDanger = parseRgbTriplet(
+        tokens['--focus-ring-danger'],
+        '--focus-ring-danger',
+        theme
+      );
+
+      for (const bg of [surfaceCanvas, surfaceCard, surfaceElevated]) {
+        expect(contrastRatio(focusRing, bg)).toBeGreaterThanOrEqual(3.0);
+        expect(contrastRatio(focusRingDanger, bg)).toBeGreaterThanOrEqual(3.0);
+      }
+
+      const workflowBg = parseHexColor(
+        tokens['--workflow-canvas-bg'],
+        '--workflow-canvas-bg',
+        theme
+      );
+      for (const edgeToken of [
+        '--edge-default',
+        '--edge-active',
+        '--edge-true',
+        '--edge-false',
+        '--workflow-node-border',
+        '--workflow-node-border-hover',
+      ]) {
+        const stroke = parseHexColor(tokens[edgeToken], edgeToken, theme);
+        expect(contrastRatio(stroke, workflowBg)).toBeGreaterThanOrEqual(3.0);
+      }
     }
   );
 });
@@ -310,8 +368,15 @@ describe('Global accessibility & offline webfont stylesheet invariants', () => {
     expect(INDEX_CSS).toContain('transition-duration: 0.01ms !important');
   });
 
-  it('keeps src/styles/fonts.css 100% offline with existing assets and disjoint Noto Sans SC unicode-range slices', () => {
+  it('keeps src/styles/fonts.css 100% offline with existing assets, swap display, and disjoint Noto Sans SC unicode-range slices', () => {
     expect(FONTS_CSS).not.toMatch(/https?:\/\//i);
+
+    const startMarkerIdx = FONTS_CSS.indexOf(
+      '/* Noto Sans SC Variable (frequency-tiered unicode-range slices) */'
+    );
+    const endMarkerIdx = FONTS_CSS.indexOf('/* End Noto Sans SC Variable slices */');
+    expect(startMarkerIdx).toBeGreaterThanOrEqual(0);
+    expect(endMarkerIdx).toBeGreaterThan(startMarkerIdx);
 
     const fontUrls = Array.from(FONTS_CSS.matchAll(/url\('([^']+)'\)/g), (m) => m[1]);
     expect(fontUrls.length).toBeGreaterThanOrEqual(8);
@@ -321,10 +386,26 @@ describe('Global accessibility & offline webfont stylesheet invariants', () => {
     }
 
     const faceBlocks = Array.from(FONTS_CSS.matchAll(/@font-face\s*\{([^}]*)\}/g), (m) => m[1]);
+    expect(faceBlocks.length).toBeGreaterThanOrEqual(9);
     const seenCjkCodepoints = new Set<number>();
     let cjkSliceCount = 0;
+    let sawInterFallback = false;
 
     for (const block of faceBlocks) {
+      expect(block).toMatch(/font-family:\s*'[^']+';/);
+      expect(block).toMatch(/src:\s*[^;]+;/);
+      expect(block).toMatch(/font-display:\s*swap;/);
+      expect(block).toMatch(/font-style:\s*normal;/);
+      expect(block).toMatch(/font-weight:\s*\d+\s+\d+;/);
+
+      if (block.includes("font-family: 'Inter Fallback'")) {
+        sawInterFallback = true;
+        expect(block).toMatch(/ascent-override:\s*[0-9.]+%;/);
+        expect(block).toMatch(/descent-override:\s*[0-9.]+%;/);
+        expect(block).toMatch(/line-gap-override:\s*[0-9.]+%;/);
+        expect(block).toMatch(/size-adjust:\s*[0-9.]+%;/);
+      }
+
       if (!block.includes("font-family: 'Noto Sans SC Variable'")) continue;
       cjkSliceCount += 1;
       const rangeMatch = block.match(/unicode-range:\s*([^;]+);/s);
@@ -338,6 +419,8 @@ describe('Global accessibility & offline webfont stylesheet invariants', () => {
         expect(range).not.toBeNull();
         const start = Number.parseInt(range![1], 16);
         const end = range![2] ? Number.parseInt(range![2], 16) : start;
+        expect(start).toBeLessThanOrEqual(end);
+        expect(end).toBeLessThanOrEqual(0x10ffff);
         for (let cp = start; cp <= end; cp += 1) {
           expect(seenCjkCodepoints.has(cp)).toBe(false);
           seenCjkCodepoints.add(cp);
@@ -345,6 +428,7 @@ describe('Global accessibility & offline webfont stylesheet invariants', () => {
       }
     }
 
+    expect(sawInterFallback).toBe(true);
     expect(cjkSliceCount).toBe(6);
     expect(seenCjkCodepoints.size).toBeGreaterThan(3000);
   });

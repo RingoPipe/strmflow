@@ -17,7 +17,8 @@ from __future__ import annotations
 import argparse
 import pathlib
 import re
-from typing import Iterable
+import sys
+from typing import Iterable, Sequence
 
 EXT_SLICE_COUNT = 4
 CSS_START_MARKER = "/* Noto Sans SC Variable (frequency-tiered unicode-range slices) */"
@@ -41,6 +42,9 @@ def format_unicode_range(codepoints: Iterable[int]) -> str:
     sorted_cps = sorted(set(codepoints))
     if not sorted_cps:
         return ""
+    for cp in sorted_cps:
+        if cp < 0 or cp > 0x10FFFF:
+            raise ValueError(f"Unicode codepoint out of range: {cp}")
     ranges: list[str] = []
     start = prev = sorted_cps[0]
     for cp in sorted_cps[1:]:
@@ -95,7 +99,7 @@ def build_tiers(src_dir: pathlib.Path, font_cps: set[int]) -> list[tuple[str, se
             if p.is_file()
             and not p.name.endswith(".test.ts")
             and not p.name.endswith(".test.tsx")
-            and "/test/" not in p.as_posix()
+            and "test" not in p.relative_to(src_dir).parts
         ]
         if src_dir.is_dir()
         else []
@@ -148,7 +152,12 @@ def render_css_block(tiers: list[tuple[str, set[int]]]) -> str:
 
 def update_fonts_css(css_path: pathlib.Path, css_block: str) -> None:
     content = css_path.read_text(encoding="utf-8")
-    if CSS_START_MARKER in content and CSS_END_MARKER in content:
+    start_idx = content.find(CSS_START_MARKER)
+    end_idx = content.find(CSS_END_MARKER)
+
+    if start_idx != -1 or end_idx != -1:
+        if start_idx == -1 or end_idx == -1 or end_idx < start_idx:
+            raise RuntimeError("Malformed Noto Sans SC Variable slice markers in fonts.css")
         pattern = re.compile(
             re.escape(CSS_START_MARKER) + r".*?" + re.escape(CSS_END_MARKER),
             re.DOTALL,
@@ -162,12 +171,10 @@ def update_fonts_css(css_path: pathlib.Path, css_block: str) -> None:
         updated, count = single_face_re.subn(lambda _: css_block, content, count=1)
         if count != 1:
             raise RuntimeError("Could not locate Noto Sans SC Variable @font-face block in fonts.css")
-    css_path.write_text(updated, encoding="utf-8")
+    css_path.write_text(updated, encoding="utf-8", newline="\n")
 
 
-def main() -> None:
-    from fontTools.ttLib import TTFont
-
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=pathlib.Path)
     parser.add_argument("--src-dir", default=pathlib.Path("web/src"), type=pathlib.Path)
@@ -175,35 +182,71 @@ def main() -> None:
         "--out-dir", default=pathlib.Path("web/src/assets/fonts"), type=pathlib.Path
     )
     parser.add_argument("--css", default=pathlib.Path("web/src/styles/fonts.css"), type=pathlib.Path)
-    args = parser.parse_args()
+    return parser.parse_args(argv)
 
-    with TTFont(str(args.input)) as source_font:
-        font_cps = set((source_font.getBestCmap() or {}).keys())
 
-    tiers = build_tiers(args.src_dir, font_cps)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
 
-    covered: set[int] = set()
-    for name, cps in tiers:
-        out_file = args.out_dir / f"noto-sans-sc-{name}.woff2"
-        subset_woff2(args.input, out_file, cps)
-        with TTFont(str(out_file)) as verify_font:
-            out_cps = set((verify_font.getBestCmap() or {}).keys())
-        overlap = covered & out_cps
-        if overlap:
-            raise RuntimeError(f"Slice {name} overlaps previous slices on {len(overlap)} codepoints")
-        covered |= out_cps
-        size_kb = out_file.stat().st_size / 1024
-        print(f"wrote {out_file.name}: {len(out_cps)} codepoints, {size_kb:.1f} KiB")
+    if not args.input.is_file():
+        print(f"ERROR: input font file not found: {args.input}", file=sys.stderr)
+        return 2
+    if not args.src_dir.is_dir():
+        print(f"ERROR: source directory not found: {args.src_dir}", file=sys.stderr)
+        return 2
+    if not args.css.is_file():
+        print(f"ERROR: CSS file not found: {args.css}", file=sys.stderr)
+        return 2
+    if args.out_dir.exists() and not args.out_dir.is_dir():
+        print(f"ERROR: output path is not a directory: {args.out_dir}", file=sys.stderr)
+        return 2
 
-    missing = font_cps - covered
-    if missing:
-        raise RuntimeError(f"Missing {len(missing)} codepoints across generated slices")
+    try:
+        from fontTools.ttLib import TTFont
+    except ImportError:
+        print(
+            "ERROR: fontTools is required to slice WOFF2 fonts. Install with: pip install fonttools brotli",
+            file=sys.stderr,
+        )
+        return 2
 
-    css_block = render_css_block(tiers)
-    update_fonts_css(args.css, css_block)
-    print(f"updated {args.css} with {len(tiers)} slices covering {len(covered)}/{len(font_cps)} codepoints")
+    try:
+        with TTFont(str(args.input)) as source_font:
+            font_cps = set((source_font.getBestCmap() or {}).keys())
+
+        if not font_cps:
+            raise RuntimeError(f"Source font contains no cmap codepoints: {args.input}")
+
+        tiers = build_tiers(args.src_dir, font_cps)
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+
+        covered: set[int] = set()
+        for name, cps in tiers:
+            out_file = args.out_dir / f"noto-sans-sc-{name}.woff2"
+            subset_woff2(args.input, out_file, cps)
+            with TTFont(str(out_file)) as verify_font:
+                out_cps = set((verify_font.getBestCmap() or {}).keys())
+            overlap = covered & out_cps
+            if overlap:
+                raise RuntimeError(f"Slice {name} overlaps previous slices on {len(overlap)} codepoints")
+            covered |= out_cps
+            size_kb = out_file.stat().st_size / 1024
+            print(f"wrote {out_file.name}: {len(out_cps)} codepoints, {size_kb:.1f} KiB")
+
+        missing = font_cps - covered
+        if missing:
+            raise RuntimeError(f"Missing {len(missing)} codepoints across generated slices")
+
+        css_block = render_css_block(tiers)
+        update_fonts_css(args.css, css_block)
+        print(
+            f"updated {args.css} with {len(tiers)} slices covering {len(covered)}/{len(font_cps)} codepoints"
+        )
+        return 0
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

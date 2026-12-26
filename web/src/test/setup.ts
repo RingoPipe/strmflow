@@ -116,44 +116,139 @@ export class MockEventSource {
   }
 }
 
-const memoryLocalStorage = new MemoryStorage();
-const memorySessionStorage = new MemoryStorage();
+interface TestHarnessState {
+  memoryLocalStorage: MemoryStorage;
+  memorySessionStorage: MemoryStorage;
+  matchMediaMock: ReturnType<typeof vi.fn<typeof window.matchMedia>>;
+  confirmMock: ReturnType<typeof vi.fn<(...args: [message?: string]) => boolean>>;
+  openMock: ReturnType<typeof vi.fn<typeof window.open>>;
+  fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+  clipboardWriteTextMock: ReturnType<typeof vi.fn<(text: string) => Promise<void>>>;
+  hooksRegistered: boolean;
+}
 
-Object.defineProperty(globalThis, 'localStorage', {
-  value: memoryLocalStorage,
-  configurable: true,
-  writable: true,
-});
+const TEST_HARNESS_SYMBOL = Symbol.for('strmflow.web.testHarness');
+const globalHarnessHolder = globalThis as Record<PropertyKey, unknown>;
 
-Object.defineProperty(window, 'localStorage', {
-  value: memoryLocalStorage,
-  configurable: true,
-  writable: true,
-});
+function createDefaultMatchMedia(query: string): MediaQueryList {
+  return {
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  };
+}
 
-Object.defineProperty(globalThis, 'sessionStorage', {
-  value: memorySessionStorage,
-  configurable: true,
-  writable: true,
-});
+function getOrCreateHarness(): TestHarnessState {
+  const existing = globalHarnessHolder[TEST_HARNESS_SYMBOL] as TestHarnessState | undefined;
+  if (existing) return existing;
+  const created: TestHarnessState = {
+    memoryLocalStorage: new MemoryStorage(),
+    memorySessionStorage: new MemoryStorage(),
+    matchMediaMock: vi.fn<typeof window.matchMedia>(createDefaultMatchMedia),
+    confirmMock: vi.fn<(...args: [message?: string]) => boolean>(() => true),
+    openMock: vi.fn<typeof window.open>(() => null),
+    fetchMock: vi.fn<typeof fetch>(),
+    clipboardWriteTextMock: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
+    hooksRegistered: false,
+  };
+  globalHarnessHolder[TEST_HARNESS_SYMBOL] = created;
+  return created;
+}
 
-Object.defineProperty(window, 'sessionStorage', {
-  value: memorySessionStorage,
-  configurable: true,
-  writable: true,
-});
+const harness = getOrCreateHarness();
+const memoryLocalStorage = harness.memoryLocalStorage;
+const memorySessionStorage = harness.memorySessionStorage;
 
-Object.defineProperty(globalThis, 'EventSource', {
-  value: MockEventSource,
-  configurable: true,
-  writable: true,
-});
+export const matchMediaMock = harness.matchMediaMock;
+export const confirmMock = harness.confirmMock;
+export const openMock = harness.openMock;
+export const fetchMock = harness.fetchMock;
+export const clipboardWriteTextMock = harness.clipboardWriteTextMock;
 
-Object.defineProperty(window, 'EventSource', {
-  value: MockEventSource,
-  configurable: true,
-  writable: true,
-});
+function installGlobalMocks() {
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: memoryLocalStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(window, 'localStorage', {
+    value: memoryLocalStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    value: memorySessionStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(window, 'sessionStorage', {
+    value: memorySessionStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(globalThis, 'EventSource', {
+    value: MockEventSource,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(window, 'EventSource', {
+    value: MockEventSource,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(window, 'matchMedia', {
+    value: matchMediaMock,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(window, 'confirm', {
+    value: confirmMock,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(globalThis, 'confirm', {
+    value: confirmMock,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(window, 'open', {
+    value: openMock,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: fetchMock,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(window, 'fetch', {
+    value: fetchMock,
+    configurable: true,
+    writable: true,
+  });
+
+  Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText: clipboardWriteTextMock },
+    configurable: true,
+    writable: true,
+  });
+}
 
 if (!globalThis.ResizeObserver) {
   globalThis.ResizeObserver = class ResizeObserver {
@@ -163,61 +258,11 @@ if (!globalThis.ResizeObserver) {
   };
 }
 
-if (!window.matchMedia) {
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    dispatchEvent: vi.fn(),
-  }));
-}
+installGlobalMocks();
 
-export const confirmMock = vi.fn<(...args: [message?: string]) => boolean>(() => true);
-export const openMock = vi.fn<typeof window.open>(() => null);
-export const fetchMock = vi.fn<typeof fetch>();
-export const clipboardWriteTextMock = vi.fn<(text: string) => Promise<void>>(() =>
-  Promise.resolve()
-);
-
-Object.defineProperty(window, 'confirm', {
-  value: confirmMock,
-  configurable: true,
-  writable: true,
-});
-
-Object.defineProperty(globalThis, 'confirm', {
-  value: confirmMock,
-  configurable: true,
-  writable: true,
-});
-
-Object.defineProperty(window, 'open', {
-  value: openMock,
-  configurable: true,
-  writable: true,
-});
-
-Object.defineProperty(globalThis, 'fetch', {
-  value: fetchMock,
-  configurable: true,
-  writable: true,
-});
-
-Object.defineProperty(navigator, 'clipboard', {
-  value: { writeText: clipboardWriteTextMock },
-  configurable: true,
-  writable: true,
-});
-
-beforeEach(() => {
-  memoryLocalStorage.clear();
-  memorySessionStorage.clear();
-  resetServerBuildTrackerForTest();
-  MockEventSource.instances = [];
+function resetMocksAndGlobals() {
+  installGlobalMocks();
+  matchMediaMock.mockReset().mockImplementation(createDefaultMatchMedia);
   confirmMock.mockReset().mockReturnValue(true);
   openMock.mockReset().mockReturnValue(null);
   clipboardWriteTextMock.mockReset().mockResolvedValue(undefined);
@@ -226,26 +271,60 @@ beforeEach(() => {
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     throw new Error(`Unexpected unmocked fetch call to ${url}`);
   });
-  syncSseConnection(false);
-  clearSseLogs();
-  resetToastStore();
-  resetOverviewStore();
-  resetActiveJobsStore();
-  resetAppDomainsStore();
-  registerJobPollTrigger(null);
-});
+}
 
-afterEach(() => {
-  cleanup();
-  syncSseConnection(false);
-  clearSseLogs();
-  resetToastStore();
-  resetOverviewStore();
-  resetActiveJobsStore();
-  resetAppDomainsStore();
-  registerJobPollTrigger(null);
-  resetServerBuildTrackerForTest();
+function closeAndClearEventSources() {
+  for (const instance of MockEventSource.instances) {
+    if (!instance.closed) {
+      instance.close();
+    }
+  }
   MockEventSource.instances = [];
-  memoryLocalStorage.clear();
-  memorySessionStorage.clear();
-});
+}
+
+function resetDomState() {
+  document.documentElement.className = '';
+  document.documentElement.removeAttribute('data-theme');
+  document.documentElement.removeAttribute('style');
+  document.body.className = '';
+  document.body.removeAttribute('style');
+  document.body.removeAttribute('data-scroll-locked');
+  document.body.replaceChildren();
+}
+
+if (!harness.hooksRegistered) {
+  harness.hooksRegistered = true;
+
+  beforeEach(() => {
+    memoryLocalStorage.clear();
+    memorySessionStorage.clear();
+    resetServerBuildTrackerForTest();
+    closeAndClearEventSources();
+    resetMocksAndGlobals();
+    syncSseConnection(false);
+    clearSseLogs();
+    resetToastStore();
+    resetOverviewStore();
+    resetActiveJobsStore();
+    resetAppDomainsStore();
+    registerJobPollTrigger(null);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    syncSseConnection(false);
+    clearSseLogs();
+    resetToastStore();
+    resetOverviewStore();
+    resetActiveJobsStore();
+    resetAppDomainsStore();
+    registerJobPollTrigger(null);
+    resetServerBuildTrackerForTest();
+    closeAndClearEventSources();
+    memoryLocalStorage.clear();
+    memorySessionStorage.clear();
+    resetDomState();
+    resetMocksAndGlobals();
+  });
+}

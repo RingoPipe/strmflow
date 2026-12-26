@@ -3,7 +3,9 @@
 in all four themes (fog-light, mist-light, soft-graphite, carbon-dark) using Playwright + axe-core.
 """
 
+import argparse
 import json
+import math
 import os
 import socket
 import subprocess
@@ -12,6 +14,7 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Sequence
 
 WEB_DIR = Path(__file__).resolve().parent.parent
 DIST_DIR = WEB_DIR / "dist"
@@ -373,8 +376,14 @@ MOCK_DASHBOARD_MEDIA = {
 
 
 def pick_free_port(env_port: str = "") -> int:
-    if env_port:
-        port = int(env_port)
+    raw = env_port.strip()
+    if raw:
+        try:
+            port = int(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"AUDIT_PORT must be an integer between 1 and 65535, got {env_port!r}"
+            ) from exc
         if not (1 <= port <= 65535):
             raise ValueError(f"AUDIT_PORT must be between 1 and 65535, got {port}")
         return port
@@ -384,8 +393,10 @@ def pick_free_port(env_port: str = "") -> int:
 
 
 def wait_for_server(url: str, proc: subprocess.Popen | None = None, timeout: float = 15.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError(f"timeout must be a positive finite number, got {timeout}")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if proc is not None and proc.poll() is not None:
             stderr_output = ""
             if proc.stderr is not None:
@@ -621,7 +632,59 @@ def audit_extra_states(page, axe_source: str, theme: str, tab_key: str, screensh
     return extra_nodes
 
 
-def main() -> int:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--port",
+        default=os.environ.get("AUDIT_PORT", ""),
+        help="Port for local vite preview server (defaults to AUDIT_PORT env or an ephemeral free port).",
+    )
+    parser.add_argument(
+        "--screenshot-dir",
+        default=os.environ.get("AUDIT_SCREENSHOT_DIR", ""),
+        help="Optional directory to save full-page PNG screenshots (defaults to AUDIT_SCREENSHOT_DIR).",
+    )
+    parser.add_argument(
+        "--output-json",
+        default=os.environ.get("AUDIT_OUTPUT_JSON", ""),
+        help="Optional path to write JSON violation report (defaults to AUDIT_OUTPUT_JSON).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=15.0,
+        help="Seconds to wait for preview server startup (default: 15.0).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print(f"ERROR: --timeout must be a positive finite number, got {args.timeout}", file=sys.stderr)
+        return 2
+
+    try:
+        port = pick_free_port(args.port)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    screenshot_dir = args.screenshot_dir.strip()
+    if screenshot_dir:
+        screenshot_path = Path(screenshot_dir)
+        if screenshot_path.exists() and not screenshot_path.is_dir():
+            print(f"ERROR: screenshot output path is not a directory: {screenshot_path}", file=sys.stderr)
+            return 2
+
+    out_json = args.output_json.strip()
+    if out_json:
+        out_json_path = Path(out_json)
+        if out_json_path.exists() and out_json_path.is_dir():
+            print(f"ERROR: JSON output path is a directory: {out_json_path}", file=sys.stderr)
+            return 2
+
     if not AXE_JS_PATH.exists():
         print(f"ERROR: axe-core not found at {AXE_JS_PATH}", file=sys.stderr)
         return 2
@@ -632,14 +695,19 @@ def main() -> int:
         )
         return 2
 
-    from playwright.sync_api import sync_playwright
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print(
+            "ERROR: playwright is required to run contrast audit. Install with: pip install playwright",
+            file=sys.stderr,
+        )
+        return 2
 
     axe_source = AXE_JS_PATH.read_text(encoding="utf-8")
-    screenshot_dir = os.environ.get("AUDIT_SCREENSHOT_DIR", "")
     if screenshot_dir:
         Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
 
-    port = pick_free_port(os.environ.get("AUDIT_PORT", ""))
     base_url = f"http://127.0.0.1:{port}"
 
     proc = subprocess.Popen(
@@ -659,7 +727,7 @@ def main() -> int:
     )
 
     try:
-        wait_for_server(base_url, proc=proc)
+        wait_for_server(base_url, proc=proc, timeout=args.timeout)
         total_violations = 0
         report = {theme: {} for theme in THEMES}
 
@@ -693,11 +761,12 @@ def main() -> int:
 
             browser.close()
 
-        out_json = os.environ.get("AUDIT_OUTPUT_JSON", "")
         if out_json:
             out_json_path = Path(out_json)
             out_json_path.parent.mkdir(parents=True, exist_ok=True)
-            out_json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+            out_json_path.write_text(
+                json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8", newline="\n"
+            )
 
         print(f"\nTotal color-contrast violations: {total_violations}")
         if total_violations > 0:
@@ -712,11 +781,15 @@ def main() -> int:
             return 1
         return 0
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        if proc.stderr is not None:
+            proc.stderr.close()
 
 
 if __name__ == "__main__":
