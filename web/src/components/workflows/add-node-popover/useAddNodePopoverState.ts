@@ -51,7 +51,11 @@ export function useAddNodePopoverState() {
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (e: PointerEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+      if (
+        wrapperRef.current &&
+        e.target instanceof Node &&
+        !wrapperRef.current.contains(e.target)
+      ) {
         closeAndReturnFocus(false);
       }
     };
@@ -63,7 +67,11 @@ export function useAddNodePopoverState() {
       }
     };
     const handleFocusIn = (e: FocusEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+      if (
+        wrapperRef.current &&
+        e.target instanceof Node &&
+        !wrapperRef.current.contains(e.target)
+      ) {
         closeAndReturnFocus(false);
       }
     };
@@ -80,7 +88,7 @@ export function useAddNodePopoverState() {
   const handleWrapperBlur = useCallback(
     (e: React.FocusEvent<HTMLDivElement>) => {
       if (!open) return;
-      const nextFocused = e.relatedTarget as Node | null;
+      const nextFocused = e.relatedTarget instanceof Node ? e.relatedTarget : null;
       if (nextFocused && !wrapperRef.current?.contains(nextFocused)) {
         closeAndReturnFocus(false);
       }
@@ -93,7 +101,8 @@ export function useAddNodePopoverState() {
       const items = Array.from(
         popoverRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') || []
       );
-      const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+      const activeEl = document.activeElement;
+      const currentIdx = activeEl instanceof HTMLButtonElement ? items.indexOf(activeEl) : -1;
       const target = resolveNextMenuFocusTarget(e.key, {
         isSearchFocused: document.activeElement === searchRef.current,
         currentIdx,

@@ -97,19 +97,19 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
     }
   };
 
+  const cardStyle: React.CSSProperties & { '--port-hit-size': string } = {
+    left: node.x,
+    top: node.y,
+    width: NODE_W,
+    height: NODE_H,
+    '--port-hit-size': NODE_PORT_HIT_SIZE,
+  };
+
   return (
     <div
       role="group"
       aria-label={nodeLabel}
-      style={
-        {
-          left: node.x,
-          top: node.y,
-          width: NODE_W,
-          height: NODE_H,
-          '--port-hit-size': NODE_PORT_HIT_SIZE,
-        } as React.CSSProperties
-      }
+      style={cardStyle}
       onPointerDown={(e) => {
         e.stopPropagation();
         onSelectEdge(null);

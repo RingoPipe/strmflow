@@ -92,7 +92,7 @@ export function NodeConnectionsSection({
             aria-label="选择分支端口"
             value={newConnPort}
             onChange={(e) => {
-              setNewConnPort(e.target.value as 'true' | 'false');
+              setNewConnPort(e.target.value === 'false' ? 'false' : 'true');
               setNewConnTarget('');
             }}
             className={`${selectCls} lg:h-8 text-xs`}

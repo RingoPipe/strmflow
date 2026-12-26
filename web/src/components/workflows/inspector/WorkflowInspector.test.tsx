@@ -349,4 +349,39 @@ describe('WorkflowInspector', () => {
       account_id: '',
     });
   });
+
+  it('handles all position nudges, ignores invalid coordinate input, renders dangling edge targets, and forwards webhook copy', async () => {
+    const user = userEvent.setup();
+    const webhookNode: WorkflowNode = {
+      id: 'w1',
+      kind: 'trigger_webhook',
+      label: 'Webhook 触发',
+      x: 100,
+      y: 200,
+      config: {},
+      on_error: 'stop',
+    };
+    const draft = makeWorkflow({
+      nodes: [webhookNode],
+      edges: [{ id: 'e-dangling', source: 'w1', source_port: 'out', target: 'missing-node-id' }],
+    });
+    const { props } = renderInspector({ draft, selectedNode: webhookNode });
+
+    expect(screen.getByText('missing-node-id')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '添加连线' })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('X 坐标'), { target: { value: '' } });
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ x: 0 }, true);
+    fireEvent.change(screen.getByLabelText('Y 坐标'), { target: { value: '' } });
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ y: 0 }, true);
+
+    await user.click(screen.getByRole('button', { name: '下移节点' }));
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ y: 210 }, true);
+
+    await user.click(screen.getByRole('button', { name: '左移节点' }));
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ x: 90 }, true);
+
+    await user.click(screen.getByTitle('复制触发地址'));
+    expect(props.onCopyWebhook).toHaveBeenCalledWith('已复制触发地址');
+  });
 });

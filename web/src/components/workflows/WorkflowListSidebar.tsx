@@ -44,6 +44,7 @@ export function WorkflowListSidebar({
           <button
             type="button"
             title="从模板创建"
+            aria-expanded={showTemplates}
             onClick={onToggleTemplates}
             className="inline-flex items-center justify-center gap-1 rounded-md border border-border-default px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs lg:text-[11px] text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
           >
