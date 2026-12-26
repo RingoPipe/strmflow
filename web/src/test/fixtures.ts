@@ -47,6 +47,22 @@ function extractHeaders(source: HeadersInit | undefined): Record<string, string>
   return headers;
 }
 
+function lookupRoute(
+  routes: Record<string, MockRouteHandler>,
+  key: string
+): MockRouteHandler | undefined {
+  return Object.prototype.hasOwnProperty.call(routes, key) ? routes[key] : undefined;
+}
+
+function parseBodyText(rawText: string): unknown {
+  if (rawText.length === 0) return undefined;
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    return rawText;
+  }
+}
+
 export function installFetchRouter(
   routes: Record<string, MockRouteHandler>,
   fallback?: MockRouteHandler
@@ -60,14 +76,13 @@ export function installFetchRouter(
     const headers = extractHeaders(init?.headers ?? (isRequest ? input.headers : undefined));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- parsed JSON request payload for test assertions
     let body: any = undefined;
-    if (typeof init?.body === 'string' && init.body.length > 0) {
-      try {
-        body = JSON.parse(init.body);
-      } catch {
-        body = init.body;
-      }
-    } else if (init?.body !== undefined && init.body !== null && typeof init.body !== 'string') {
+    if (typeof init?.body === 'string') {
+      body = parseBodyText(init.body);
+    } else if (init?.body !== undefined && init.body !== null) {
       body = init.body;
+    } else if (init?.body === undefined && isRequest && input.body !== null) {
+      const rawText = await input.clone().text();
+      body = parseBodyText(rawText);
     }
     const recorded: RecordedRequest = { url: rawUrl, method, headers, body };
     calls.push(recorded);
@@ -83,12 +98,12 @@ export function installFetchRouter(
     }
     const keyWithMethod = `${method} ${pathOnly}`;
     const handler =
-      routes[`${method} ${rawUrl}`] ||
-      routes[keyWithMethod] ||
-      (pathnameOnly ? routes[`${method} ${pathnameOnly}`] : undefined) ||
-      routes[rawUrl] ||
-      routes[pathOnly] ||
-      (pathnameOnly ? routes[pathnameOnly] : undefined) ||
+      lookupRoute(routes, `${method} ${rawUrl}`) ||
+      lookupRoute(routes, keyWithMethod) ||
+      (pathnameOnly ? lookupRoute(routes, `${method} ${pathnameOnly}`) : undefined) ||
+      lookupRoute(routes, rawUrl) ||
+      lookupRoute(routes, pathOnly) ||
+      (pathnameOnly ? lookupRoute(routes, pathnameOnly) : undefined) ||
       fallback;
     if (!handler) {
       throw new Error(`No mock route for ${method} ${rawUrl}`);

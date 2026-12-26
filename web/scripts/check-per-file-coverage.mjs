@@ -19,7 +19,30 @@ function normalizeRelPath(webRoot, filePath) {
   return relPath.split(path.sep).join('/').replace(/\\/g, '/');
 }
 
+function validateThresholds(thresholds) {
+  if (!thresholds || typeof thresholds !== 'object' || Array.isArray(thresholds)) {
+    return 'Invalid thresholds configuration';
+  }
+  for (const metricName of METRICS) {
+    const floor = thresholds[metricName];
+    if (typeof floor !== 'number' || !Number.isFinite(floor) || floor < 0 || floor > 100) {
+      return `Invalid threshold for ${metricName}: ${String(floor)}`;
+    }
+  }
+  return null;
+}
+
 export function evaluateCoverageSummary(summary, webRoot, thresholds = PER_FILE_THRESHOLDS) {
+  const thresholdError = validateThresholds(thresholds);
+  if (thresholdError) {
+    return {
+      ok: false,
+      error: thresholdError,
+      fileCount: 0,
+      violations: [],
+    };
+  }
+
   if (!summary || typeof summary !== 'object' || Array.isArray(summary)) {
     return {
       ok: false,
@@ -59,15 +82,24 @@ export function evaluateCoverageSummary(summary, webRoot, thresholds = PER_FILE_
         failedMetrics.push(`${metricName}: missing metric`);
         continue;
       }
+      if (typeof metric.total !== 'number' || !Number.isFinite(metric.total) || metric.total < 0) {
+        failedMetrics.push(`${metricName}: invalid total (${String(metric.total)})`);
+        continue;
+      }
       // Skip metrics with zero measurable items (e.g. files without branches or functions).
       if (metric.total === 0) continue;
       const floor = thresholds[metricName];
-      if (typeof metric.pct !== 'number' || !Number.isFinite(metric.pct) || metric.pct < floor) {
-        const formatted =
-          typeof metric.pct === 'number' && Number.isFinite(metric.pct)
-            ? metric.pct.toFixed(2)
-            : String(metric.pct);
-        failedMetrics.push(`${metricName}: ${formatted}% < ${floor}%`);
+      if (
+        typeof metric.pct !== 'number' ||
+        !Number.isFinite(metric.pct) ||
+        metric.pct < 0 ||
+        metric.pct > 100
+      ) {
+        failedMetrics.push(`${metricName}: ${String(metric.pct)}% < ${floor}%`);
+        continue;
+      }
+      if (metric.pct < floor) {
+        failedMetrics.push(`${metricName}: ${metric.pct.toFixed(2)}% < ${floor}%`);
       }
     }
 
@@ -91,8 +123,31 @@ export function runCoverageCheck(argv = process.argv.slice(2), options = {}) {
   const thresholds = options.thresholds ?? PER_FILE_THRESHOLDS;
   const log = options.log ?? console.log;
   const errorLog = options.errorLog ?? console.error;
-  const summaryPath = argv[0]
-    ? path.resolve(cwd, argv[0])
+
+  const args = Array.isArray(argv) ? argv : [];
+  if (args.includes('--help') || args.includes('-h')) {
+    log('Usage: node scripts/check-per-file-coverage.mjs [coverage-summary.json]');
+    return 0;
+  }
+
+  const unknownFlag = args.find((arg) => typeof arg === 'string' && arg.startsWith('-'));
+  if (unknownFlag) {
+    errorLog(`[FAIL] Unknown option: ${unknownFlag}`);
+    return 2;
+  }
+
+  if (args.length > 1) {
+    errorLog(`[FAIL] Expected at most one coverage summary path argument, got ${args.length}`);
+    return 2;
+  }
+
+  if (args.length === 1 && (typeof args[0] !== 'string' || args[0].trim() === '')) {
+    errorLog('[FAIL] Coverage summary path argument must be a non-empty string');
+    return 2;
+  }
+
+  const summaryPath = args[0]
+    ? path.resolve(cwd, args[0])
     : path.join(webRoot, 'coverage', 'coverage-summary.json');
 
   if (!fs.existsSync(summaryPath)) {
@@ -100,9 +155,32 @@ export function runCoverageCheck(argv = process.argv.slice(2), options = {}) {
     return 1;
   }
 
+  let stat;
+  try {
+    stat = fs.statSync(summaryPath);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    errorLog(`[FAIL] Failed to stat coverage summary at ${summaryPath}: ${message}`);
+    return 1;
+  }
+
+  if (!stat.isFile()) {
+    errorLog(`[FAIL] Coverage summary path is not a regular file: ${summaryPath}`);
+    return 1;
+  }
+
+  let rawText;
+  try {
+    rawText = fs.readFileSync(summaryPath, 'utf8');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    errorLog(`[FAIL] Failed to read coverage summary at ${summaryPath}: ${message}`);
+    return 1;
+  }
+
   let summary;
   try {
-    summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
+    summary = JSON.parse(rawText);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     errorLog(`[FAIL] Failed to parse coverage summary at ${summaryPath}: ${message}`);

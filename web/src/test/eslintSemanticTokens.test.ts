@@ -62,6 +62,31 @@ describe('strmflow-tokens/no-low-contrast-status-text ESLint guardrail', () => {
     const messages = await lintSnippet(code);
     expect(messages).toHaveLength(0);
   });
+  it('flags opacity modifiers, template literals, and mixed icon+text containers while exempting svg elements', async () => {
+    const code = `
+      import { AlertTriangle } from 'lucide-react';
+      export function EdgeStatus({ failed }: { failed: boolean }) {
+        return (
+          <div>
+            <span className="text-xs text-emerald-600/80">Synced</span>
+            <span className={\`text-xs \${failed ? 'text-red-500/90' : 'text-ink-muted'}\`}>State</span>
+            <div className="flex items-center gap-1 text-red-600">
+              <AlertTriangle className="h-4 w-4" />
+              Failed
+            </div>
+            <svg className="h-4 w-4 text-emerald-600" viewBox="0 0 16 16" />
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code);
+    expect(messages).toHaveLength(3);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('text-ink-success'),
+      expect.stringContaining('text-ink-danger'),
+      expect.stringContaining('text-ink-danger'),
+    ]);
+  });
 });
 
 describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () => {
@@ -150,6 +175,28 @@ describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () =
     const messages = await lintSnippet(code, ruleId);
     expect(messages).toHaveLength(0);
   });
+
+  it('flags call/array className expressions with rounded-full while allowing non-rounded-full fills', async () => {
+    const code = `
+      function cn(...parts: Array<string | string[]>) {
+        return parts.flat().join(' ');
+      }
+      export function DynamicDots({ active }: { active: boolean }) {
+        return (
+          <div>
+            <span className={cn(['h-2 w-2 rounded-full', active ? 'bg-emerald-500' : 'bg-amber-500'])} />
+            <div className="rounded-md bg-emerald-500 text-white">Banner</div>
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(2);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-warn'),
+    ]);
+  });
 });
 
 describe('strmflow-tokens/no-menuitem-outline-none ESLint guardrail', () => {
@@ -214,6 +261,25 @@ describe('strmflow-tokens/no-menuitem-outline-none ESLint guardrail', () => {
     `;
     const messages = await lintSnippet(code, ruleId);
     expect(messages).toHaveLength(0);
+  });
+
+  it('flags focus-visible:outline-none and JSX expression role="menuitem" attributes', async () => {
+    const code = `
+      export function ExpressionRoleMenu() {
+        return (
+          <div>
+            <button type="button" role={'menuitem'} className="focus-visible:outline-none">A</button>
+            <button type="button" role={\`menuitem\`} className="outline-none">B</button>
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(2);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('focus-visible:outline-none'),
+      expect.stringContaining('outline-none'),
+    ]);
   });
 });
 
@@ -296,6 +362,25 @@ describe('strmflow-tokens/no-hairline-form-control-border ESLint guardrail', () 
     `;
     const messages = await lintSnippet(code, ruleId);
     expect(messages).toHaveLength(0);
+  });
+
+  it('flags state-prefixed and opacity hairline borders on form controls while ignoring non-class props', async () => {
+    const code = `
+      export function PrefixedFormControl() {
+        return (
+          <input
+            placeholder="border-border-default"
+            className="border focus:border-border-default dark:border-border-subtle/80"
+          />
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(2);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('border-control-border'),
+      expect.stringContaining('border-control-border'),
+    ]);
   });
 });
 
@@ -392,6 +477,25 @@ describe('strmflow-tokens/no-hardcoded-dark-tokens ESLint guardrail', () => {
       expect.stringContaining('text-ink-muted'),
     ]);
   });
+
+  it('flags group-hover zinc borders, data-state 950 fills, and hover colored shadows while allowing bracket opacity tints', async () => {
+    const code = `
+      export function VariantDarkTokens() {
+        return (
+          <div className="bg-black/[0.04] ${dark('group-hover:border-zinc-700')} ${dark('data-[state=open]:bg-emerald-950/60')}">
+            <button type="button" className="hover:${coloredShadow('blue-500/20')}">Run</button>
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(3);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('bg-surface-danger'),
+      expect.stringContaining('border-border-default'),
+      expect.stringContaining('pure-flat'),
+    ]);
+  });
 });
 
 describe('no-restricted-imports removed barrel guardrails', () => {
@@ -422,5 +526,20 @@ describe('no-restricted-imports removed barrel guardrails', () => {
     `;
     const messages = await lintSnippet(code, ruleId, 'src/components/Sample.tsx');
     expect(messages).toHaveLength(0);
+  });
+
+  it('blocks explicit .ts and .tsx extensions on removed root barrels', async () => {
+    const code = `
+      import type { AppConfig } from '../types.ts';
+      import { Button } from './UiPrimitives.tsx';
+      export { Button };
+      export type C = AppConfig;
+    `;
+    const messages = await lintSnippet(code, ruleId, 'src/components/Sample.tsx');
+    expect(messages).toHaveLength(2);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('src/types/<domain>'),
+      expect.stringContaining('UiPrimitives'),
+    ]);
   });
 });
