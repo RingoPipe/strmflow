@@ -1,5 +1,5 @@
 import type { AppConfig } from '../../types/config';
-import { req } from '../client';
+import { type ApiRequestOptions, pickRequestOptions, req } from '../client';
 
 export interface TelegramTemplateDiagnostic {
   line: number;
@@ -27,29 +27,41 @@ export interface TelegramTemplateValidationResult {
 }
 
 export const telegramIntegrationsApi = {
-  validateTelegramTemplate: (payload: {
-    event: string;
-    preset?: string;
-    standard_template: string;
-    rich_html: string;
-  }) =>
+  validateTelegramTemplate: (
+    payload: {
+      event: string;
+      preset?: string;
+      standard_template: string;
+      rich_html: string;
+    },
+    opts?: ApiRequestOptions
+  ) =>
     req<TelegramTemplateValidationResult>('/api/telegram/template/validate', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
-  transpileTelegramTemplate: (payload: { event: string; standard_template: string }) =>
+  transpileTelegramTemplate: (
+    payload: { event: string; standard_template: string },
+    opts?: ApiRequestOptions
+  ) =>
     req<{ rich_html: string }>('/api/telegram/template/transpile', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
-  testTelegramTemplate: (payload: {
-    event: string;
-    scenario: string;
-    mode?: string;
-    telegram: AppConfig['telegram'];
-  }) =>
+  testTelegramTemplate: (
+    payload: {
+      event: string;
+      scenario: string;
+      mode?: string;
+      telegram: AppConfig['telegram'];
+    },
+    opts?: ApiRequestOptions
+  ) =>
     req<{ message: string }>('/api/telegram/template/test', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
 };

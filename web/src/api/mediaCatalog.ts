@@ -9,62 +9,69 @@ import type {
   MergeVersionsResp,
   RuleEvalReport,
 } from '../types/mediaCatalog';
-import { type ApiRequestOptions, req } from './client';
+import { type ApiRequestOptions, pickRequestOptions, req } from './client';
 
 export const mediaCatalogApi = {
   listEntries: (taskId: string, refresh = false, opts?: ApiRequestOptions) =>
     req<MediaCatalogListResp>(
       `/api/media-catalog/entries?task_id=${encodeURIComponent(taskId)}${refresh ? '&refresh=true' : ''}`,
-      { signal: opts?.signal }
+      pickRequestOptions(opts)
     ),
 
   getEntryDetail: (taskId: string, folderId: string, refresh = false, opts?: ApiRequestOptions) =>
     req<MediaCatalogEntryDetail>(
       `/api/media-catalog/entry/${encodeURIComponent(taskId)}/${encodeURIComponent(folderId)}${refresh ? '?refresh=true' : ''}`,
-      { signal: opts?.signal }
+      pickRequestOptions(opts)
     ),
 
-  saveOverride: (payload: MediaSeriesOverrideReq) =>
+  saveOverride: (payload: MediaSeriesOverrideReq, opts?: ApiRequestOptions) =>
     req<MediaCatalogEntryDetail>('/api/media-catalog/override', {
       method: 'PUT',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
 
-  migrate: (payload: MediaCatalogMigrateReq) =>
+  migrate: (payload: MediaCatalogMigrateReq, opts?: ApiRequestOptions) =>
     req<MediaCatalogMigrateResp>('/api/media-catalog/migrate', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
 
-  mergeVersions: (payload: MergeVersionsReq) =>
+  mergeVersions: (payload: MergeVersionsReq, opts?: ApiRequestOptions) =>
     req<MergeVersionsResp>('/api/media-catalog/merge-versions', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
 
   listRules: (opts?: ApiRequestOptions) =>
-    req<MediaMigrationRule[]>('/api/media-catalog/rules', { signal: opts?.signal }),
+    req<MediaMigrationRule[]>('/api/media-catalog/rules', pickRequestOptions(opts)),
 
-  createRule: (rule: Partial<MediaMigrationRule>) =>
+  createRule: (rule: Partial<MediaMigrationRule>, opts?: ApiRequestOptions) =>
     req<MediaMigrationRule>('/api/media-catalog/rules', {
       method: 'POST',
       body: JSON.stringify(rule),
+      ...pickRequestOptions(opts),
     }),
 
-  updateRule: (id: string, rule: MediaMigrationRule) =>
+  updateRule: (id: string, rule: MediaMigrationRule, opts?: ApiRequestOptions) =>
     req<MediaMigrationRule>(`/api/media-catalog/rules/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(rule),
+      ...pickRequestOptions(opts),
     }),
 
-  deleteRule: (id: string) =>
+  deleteRule: (id: string, opts?: ApiRequestOptions) =>
     req<{ deleted: boolean; id: string }>(`/api/media-catalog/rules/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      ...pickRequestOptions(opts),
     }),
 
-  runRule: (id: string, dryRun = false) =>
+  runRule: (id: string, dryRun = false, opts?: ApiRequestOptions) =>
     req<RuleEvalReport>(`/api/media-catalog/rules/${encodeURIComponent(id)}/run`, {
       method: 'POST',
       body: JSON.stringify({ dry_run: dryRun }),
+      ...pickRequestOptions(opts),
     }),
 };

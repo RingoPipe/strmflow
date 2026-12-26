@@ -7,6 +7,7 @@ import {
   isAbortError,
   isTimeoutError,
   isUnauthorizedError,
+  pickRequestOptions,
   purgeLegacyStoredToken,
   reloadForServerBuild,
   req,
@@ -782,5 +783,188 @@ describe('api/client helpers', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('handles empty 204 and 205 responses cleanly and still observes x-strmflow-build headers', async () => {
+    const listener = vi.fn();
+    const unsub = subscribeServerBuildChange(listener);
+    try {
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(null, { status: 204, headers: { 'x-strmflow-build': 'build-a' } })
+        )
+        .mockResolvedValueOnce(
+          new Response(null, { status: 205, headers: { 'x-strmflow-build': 'build-b' } })
+        );
+
+      await expect(req('/api/items/1', { method: 'DELETE' })).resolves.toEqual({});
+      await expect(req('/api/items/reset', { method: 'POST' })).resolves.toEqual({});
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith('build-b');
+    } finally {
+      unsub();
+    }
+  });
+
+  it('extracts nested error.message, detail, and string JSON errors while avoiding raw JSON dumps on empty error objects', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: { message: '  配额已耗尽  ' } }, 429));
+    await expect(req('/api/quota')).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(429);
+      expect((err as ApiError).message).toBe('配额已耗尽');
+      return true;
+    });
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: '  上游响应格式异常  ' }, 502));
+    await expect(req('/api/upstream')).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(502);
+      expect((err as ApiError).message).toBe('上游响应格式异常');
+      return true;
+    });
+
+    fetchMock.mockResolvedValueOnce(jsonResponse('  直接字符串错误  ', 400));
+    await expect(req('/api/string-err')).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).message).toBe('直接字符串错误');
+      return true;
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'E_FAIL', secret_token: 'super-secret' }), {
+        status: 500,
+        statusText: 'Internal Server Error',
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(req('/api/raw-json-err')).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      const apiErr = err as ApiError;
+      expect(apiErr.message).toBe('HTTP 500 Internal Server Error');
+      expect(apiErr.message).not.toContain('super-secret');
+      expect(apiErr.body).toEqual({ code: 'E_FAIL', secret_token: '[REDACTED]' });
+      return true;
+    });
+  });
+
+  it('redacts sensitive fields recursively in structured JSON ApiError bodies while preserving safe fields', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: '校验失败',
+          token_count: 3,
+          password: 'pw',
+          client_secret: 'cs',
+          refresh_token: 'rt',
+          api_key: 'ak',
+          sa_private_key: 'pk',
+          headers: {
+            Authorization: 'Bearer xyz',
+            Cookie: 'session=abc',
+            'X-Trace-Id': 'trace-1',
+          },
+          items: [{ access_token: 'at', name: 'safe' }],
+        },
+        400
+      )
+    );
+
+    await expect(req('/api/accounts', { method: 'POST', body: '{}' })).rejects.toSatisfy(
+      (err: unknown) => {
+        expect(err).toBeInstanceOf(ApiError);
+        const apiErr = err as ApiError;
+        expect(apiErr.message).toBe('校验失败');
+        expect(apiErr.body).toEqual({
+          error: '校验失败',
+          token_count: 3,
+          password: '[REDACTED]',
+          client_secret: '[REDACTED]',
+          refresh_token: '[REDACTED]',
+          api_key: '[REDACTED]',
+          sa_private_key: '[REDACTED]',
+          headers: {
+            Authorization: '[REDACTED]',
+            Cookie: '[REDACTED]',
+            'X-Trace-Id': 'trace-1',
+          },
+          items: [{ access_token: '[REDACTED]', name: 'safe' }],
+        });
+        return true;
+      }
+    );
+  });
+
+  it('normalizes timeout and abort errors occurring during transient retry backoff and retry fetch', async () => {
+    vi.useFakeTimers();
+    try {
+      // Timeout fires during the 350ms backoff window.
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      const backoffTimeout = req('/api/retry-backoff-timeout', { timeoutMs: 200 }).catch(
+        (err: unknown) => err
+      );
+      await vi.advanceTimersByTimeAsync(200);
+      const backoffErr = await backoffTimeout;
+      expect(isTimeoutError(backoffErr)).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Timeout fires while the second (retry) fetch attempt is in flight.
+      fetchMock
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockImplementationOnce((_input, init) => {
+          const signal = init?.signal;
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+        });
+
+      const retryTimeout = req('/api/retry-fetch-timeout', { timeoutMs: 500 }).catch(
+        (err: unknown) => err
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      await vi.advanceTimersByTimeAsync(150);
+      const retryErr = await retryTimeout;
+      expect(isTimeoutError(retryErr)).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      // Caller aborts while the second (retry) fetch attempt is in flight.
+      const controller = new AbortController();
+      fetchMock
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockImplementationOnce((_input, init) => {
+          const signal = init?.signal;
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+        });
+
+      const retryAbort = req('/api/retry-fetch-abort', { signal: controller.signal }).catch(
+        (err: unknown) => err
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      controller.abort();
+      const abortErr = await retryAbort;
+      expect(isAbortError(abortErr)).toBe(true);
+      expect(isTimeoutError(abortErr)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pickRequestOptions forwards only defined signal and timeoutMs fields', () => {
+    const controller = new AbortController();
+    expect(pickRequestOptions()).toEqual({});
+    expect(pickRequestOptions({})).toEqual({});
+    expect(pickRequestOptions({ signal: controller.signal })).toEqual({
+      signal: controller.signal,
+    });
+    expect(pickRequestOptions({ timeoutMs: 1500 })).toEqual({ timeoutMs: 1500 });
+    expect(pickRequestOptions({ signal: controller.signal, timeoutMs: 1500 })).toEqual({
+      signal: controller.signal,
+      timeoutMs: 1500,
+    });
   });
 });

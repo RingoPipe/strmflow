@@ -1,4 +1,4 @@
-import { req } from '../client';
+import { type ApiRequestOptions, pickRequestOptions, req } from '../client';
 
 export type FmArchiveFormat = 'zip' | 'zip_store' | 'tar_gz' | 'tar';
 
@@ -44,15 +44,19 @@ export interface FmDownloadArchivePrepareResp {
 }
 
 export const fileManagerArchiveApi = {
-  fmPrepareArchive: (payload: {
-    medium: string;
-    drive_id?: string;
-    item_ids: string[];
-    format: FmArchiveFormat;
-    archive_name?: string;
-  }) =>
+  fmPrepareArchive: (
+    payload: {
+      medium: string;
+      drive_id?: string;
+      item_ids: string[];
+      format: FmArchiveFormat;
+      archive_name?: string;
+    },
+    opts?: ApiRequestOptions
+  ) =>
     req<FmDownloadArchivePrepareResp>('/api/fm/download-archive/prepare', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
 };

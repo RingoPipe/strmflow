@@ -5,38 +5,47 @@ import type {
   FmSyncSelectedReq,
   FmSyncSelectedResp,
 } from '../../types/filemanager';
-import { type ApiRequestOptions, req } from '../client';
+import { type ApiRequestOptions, pickRequestOptions, req } from '../client';
 
-function fmSync(payload: FmSyncSelectedReq) {
+function fmSync(payload: FmSyncSelectedReq, opts?: ApiRequestOptions) {
   return req<FmSyncSelectedResp>('/api/fm/sync', {
     method: 'POST',
     body: JSON.stringify(payload),
+    ...pickRequestOptions(opts),
   });
 }
 
 export const fileManagerWorkflowApi = {
   fmSync,
   fmGenerateStrm: fmSync,
-  fmCompareStrm: (payload: {
-    drive_id: string;
-    folder_id?: string;
-    task_id?: string;
-    local_strm_dir?: string;
-  }) =>
+  fmCompareStrm: (
+    payload: {
+      drive_id: string;
+      folder_id?: string;
+      task_id?: string;
+      local_strm_dir?: string;
+    },
+    opts?: ApiRequestOptions
+  ) =>
     req<FmCompareStrmResp>('/api/fm/compare-strm', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
-  fmNotifyRefresh: (payload: {
-    medium: string;
-    drive_id?: string;
-    paths: string[];
-    refresh_rclone?: boolean;
-    refresh_emby?: boolean;
-  }) =>
+  fmNotifyRefresh: (
+    payload: {
+      medium: string;
+      drive_id?: string;
+      paths: string[];
+      refresh_rclone?: boolean;
+      refresh_emby?: boolean;
+    },
+    opts?: ApiRequestOptions
+  ) =>
     req<FmOpResult>('/api/fm/notify-refresh', {
       method: 'POST',
       body: JSON.stringify(payload),
+      ...pickRequestOptions(opts),
     }),
   fmLocalOrganize: (
     payload: {
@@ -51,6 +60,6 @@ export const fileManagerWorkflowApi = {
     req<FmLocalOrganizeResp>('/api/fm/local-organize', {
       method: 'POST',
       body: JSON.stringify(payload),
-      signal: opts?.signal,
+      ...pickRequestOptions(opts),
     }),
 };

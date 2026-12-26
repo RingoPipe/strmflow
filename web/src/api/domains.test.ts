@@ -1,8 +1,15 @@
-import { describe, expect, it } from 'vitest';
-import { installFetchRouter, makeConfig, makeTask, makeWorkflow } from '../test/fixtures';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  installFetchRouter,
+  jsonResponse,
+  makeConfig,
+  makeTask,
+  makeWorkflow,
+} from '../test/fixtures';
 import { fetchMock } from '../test/setup';
 import { accountsApi } from './accounts';
 import { authApi } from './auth';
+import { ApiError, isAbortError, isTimeoutError } from './client';
 import { drivesApi } from './drives';
 import { fileManagerApi } from './filemanager';
 import { integrationsApi } from './integrations';
@@ -621,5 +628,201 @@ describe('domain API modules', () => {
     expect(calls[10].body).toEqual({ selected_keys: ['k1', 'k2'] });
     expect(calls[11].body).toBeUndefined();
     expect(calls[12].body).toEqual({ selected_keys: ['k1'] });
+  });
+
+  it('encodes special-character IDs across accounts, drives, tasks, workflows, and auth modules', async () => {
+    const calls = installFetchRouter({}, () => ({ ok: true }));
+    const specialId = 'a/b c?x=1#frag%20';
+    const encoded = encodeURIComponent(specialId);
+    const task = makeTask({ id: specialId });
+    const wf = makeWorkflow({ id: specialId });
+
+    await accountsApi.deleteAccount(specialId);
+    await accountsApi.discoverDrives(specialId);
+    await accountsApi.updateAccountDriveRoles(specialId, 'admin-1', ['drv-1'], 'reader');
+    await accountsApi.resetAccountHealth(specialId);
+    await accountsApi.savePool({
+      id: specialId,
+      name: 'Pool',
+      account_ids: [],
+      strategy: 'round_robin',
+      cooldown_base_secs: 30,
+    });
+    await accountsApi.deletePool(specialId, true);
+    await accountsApi.resetPoolHealth(specialId);
+    await accountsApi.testPoolAccounts(specialId);
+    await accountsApi.probePoolRoles(specialId);
+    await accountsApi.getPoolSaEmails(specialId);
+
+    await drivesApi.updateDrive(specialId, { remark: 'r' });
+    await drivesApi.deleteDrive(specialId);
+    await drivesApi.pullTree(specialId);
+    await drivesApi.runDriveIncremental(specialId, true);
+    await drivesApi.registerWatch(specialId);
+    await drivesApi.stopWatch(specialId);
+    await drivesApi.browseTree(specialId, 'dir/sub#1');
+    await drivesApi.inspectDuplicates(specialId);
+    await drivesApi.runDriveDedupe(specialId, {
+      dry_run: true,
+      path_prefix: '/',
+      merge_duplicate_dirs: false,
+      dedupe_identical_files: true,
+      size_mismatch_policy: 'skip',
+      clean_zero_byte_files: false,
+      clean_empty_dirs: false,
+    });
+    await drivesApi.startDriveDedupe(specialId, {
+      dry_run: true,
+      path_prefix: '/',
+      merge_duplicate_dirs: false,
+      dedupe_identical_files: true,
+      size_mismatch_policy: 'skip',
+      clean_zero_byte_files: false,
+      clean_empty_dirs: false,
+    });
+
+    await tasksApi.updateTask(specialId, task);
+    await tasksApi.deleteTask(specialId);
+    await tasksApi.runTask(specialId, 'full_tree');
+    await tasksApi.startRunTask(specialId, 'full_tree');
+    await tasksApi.approveBatch(specialId);
+    await tasksApi.startApproveBatch(specialId);
+    await tasksApi.rejectBatch(specialId, { mute: true });
+
+    await workflowsApi.updateWorkflow(specialId, wf);
+    await workflowsApi.rotateWorkflowToken(specialId);
+    await workflowsApi.deleteWorkflow(specialId);
+    await workflowsApi.runWorkflow(specialId);
+    await workflowsApi.listWorkflowRuns(specialId);
+
+    await authApi.pauseJob(specialId);
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      `DELETE /api/accounts/${encoded}`,
+      `POST /api/accounts/${encoded}/discover-drives`,
+      `POST /api/accounts/${encoded}/drive-roles`,
+      `POST /api/accounts/${encoded}/reset-health`,
+      `PUT /api/pools/${encoded}`,
+      `DELETE /api/pools/${encoded}?delete_sa_members=true`,
+      `POST /api/pools/${encoded}/reset-health`,
+      `POST /api/pools/${encoded}/test`,
+      `POST /api/pools/${encoded}/probe-roles`,
+      `GET /api/pools/${encoded}/sa-emails`,
+      `PUT /api/drives/${encoded}`,
+      `DELETE /api/drives/${encoded}`,
+      `POST /api/drives/${encoded}/pull-tree`,
+      `POST /api/drives/${encoded}/incremental?dry_run=true`,
+      `POST /api/drives/${encoded}/watch`,
+      `DELETE /api/drives/${encoded}/watch`,
+      `GET /api/drives/${encoded}/browse?parent_id=dir%2Fsub%231`,
+      `GET /api/drives/${encoded}/duplicates`,
+      `POST /api/drives/${encoded}/dedupe`,
+      `POST /api/drives/${encoded}/dedupe/start`,
+      `PUT /api/tasks/${encoded}`,
+      `DELETE /api/tasks/${encoded}`,
+      `POST /api/tasks/${encoded}/run`,
+      `POST /api/tasks/${encoded}/run/start`,
+      `POST /api/approvals/${encoded}/approve`,
+      `POST /api/approvals/${encoded}/approve/start`,
+      `DELETE /api/approvals/${encoded}?mute=true`,
+      `PUT /api/workflows/${encoded}`,
+      `POST /api/workflows/${encoded}/rotate-token`,
+      `DELETE /api/workflows/${encoded}`,
+      `POST /api/workflows/${encoded}/run`,
+      `GET /api/workflows/${encoded}/runs`,
+      `POST /api/jobs/${encoded}/pause`,
+    ]);
+  });
+
+  it('fileManagerApi.fmSearch sanitizes limit to positive finite integers only', async () => {
+    const calls = installFetchRouter({}, () => ({ ok: true }));
+
+    await fileManagerApi.fmSearch({ medium: 'local', q: 'dune', limit: 15.8 });
+    await fileManagerApi.fmSearch({ medium: 'local', q: 'dune', limit: 0 });
+    await fileManagerApi.fmSearch({ medium: 'local', q: 'dune', limit: -10 });
+    await fileManagerApi.fmSearch({ medium: 'local', q: 'dune', limit: Number.NaN });
+    await fileManagerApi.fmSearch({ medium: 'local', q: 'dune', limit: Number.POSITIVE_INFINITY });
+
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/fm/search?medium=local&q=dune&limit=15',
+      '/api/fm/search?medium=local&q=dune',
+      '/api/fm/search?medium=local&q=dune',
+      '/api/fm/search?medium=local&q=dune',
+      '/api/fm/search?medium=local&q=dune',
+    ]);
+  });
+
+  it('forwards AbortSignal and timeoutMs, handles 204 responses, and propagates HTTP errors across domain modules', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await expect(tasksApi.deleteTask('task-204', { signal: controller.signal })).resolves.toEqual(
+        {}
+      );
+      expect((fetchMock.mock.calls[0][1] as RequestInit | undefined)?.signal).toBe(
+        controller.signal
+      );
+
+      fetchMock.mockResolvedValueOnce(jsonResponse({ error: '任务正在运行，无法删除' }, 409));
+      await expect(tasksApi.deleteTask('task-busy')).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ApiError);
+        expect((err as ApiError).status).toBe(409);
+        expect((err as ApiError).message).toBe('任务正在运行，无法删除');
+        return true;
+      });
+
+      const aborted = new AbortController();
+      aborted.abort();
+      fetchMock.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+      const abortErr = await logsApi
+        .getLogs({ signal: aborted.signal })
+        .catch((err: unknown) => err);
+      expect(isAbortError(abortErr)).toBe(true);
+
+      fetchMock.mockImplementationOnce((_input, init) => {
+        const signal = init?.signal;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      });
+      const timeoutPromise = drivesApi
+        .pullTree('drv-slow', { recalibrate: true, timeoutMs: 300 })
+        .catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(isTimeoutError(await timeoutPromise)).toBe(true);
+
+      fetchMock.mockImplementationOnce((_input, init) => {
+        const signal = init?.signal;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      });
+      const authTimeout = authApi
+        .getDashboardMedia({ force: true, timeoutMs: 250 })
+        .catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(isTimeoutError(await authTimeout)).toBe(true);
+
+      fetchMock.mockImplementationOnce((_input, init) => {
+        const signal = init?.signal;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      });
+      const wfTimeout = workflowsApi
+        .listWorkflowRuns('wf-1', { timeoutMs: 200 })
+        .catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(isTimeoutError(await wfTimeout)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
