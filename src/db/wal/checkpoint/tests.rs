@@ -271,3 +271,25 @@ async fn checkpoint_wal_with_timeout_handles_duration_max_without_overflow() {
     assert_eq!(db.writer_available_permits(), 1);
     assert_eq!(*db.inner.wal_checkpoint_state.lock(), None);
 }
+
+#[tokio::test]
+async fn checkpoint_wal_with_timeout_zero_duration_skips_writer_acquire_and_closed_sem_wins() {
+    let tmp = TempDir::new().expect("tempdir");
+    let db = Database::open(&tmp.path().join("wal_zero_fast.db")).expect("open db");
+    db.reset_query_stats();
+
+    let err = db
+        .checkpoint_wal_with_timeout(Duration::ZERO)
+        .await
+        .expect_err("zero timeout should fail fast");
+    assert!(err.to_string().contains("timed out"));
+    assert_eq!(db.query_stats().blocking_write_calls, 0);
+    assert_eq!(db.writer_available_permits(), 1);
+
+    db.inner.writer_sem.close();
+    let closed_err = db
+        .checkpoint_wal_with_timeout(Duration::ZERO)
+        .await
+        .expect_err("closed writer sem should fail before zero timeout");
+    assert!(closed_err.to_string().contains("semaphore closed"));
+}

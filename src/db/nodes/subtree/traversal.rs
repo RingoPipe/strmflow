@@ -132,7 +132,7 @@ impl BlockingReadDb {
              SELECT COUNT(*) FROM sub WHERE is_dir = 0",
         )?;
         let file_count: i64 = stmt.query_row(params![folder_id], |r| r.get(0))?;
-        Ok(file_count.max(0) as usize)
+        Ok(usize::try_from(file_count.max(0)).unwrap_or(usize::MAX))
     }
 
     pub fn list_active_descendants_for_dirs(
@@ -157,12 +157,15 @@ impl BlockingReadDb {
         drive_id: &str,
         root_folder_id: &str,
     ) -> Result<Vec<(CloudNode, String)>> {
+        if drive_id.is_empty() || root_folder_id.is_empty() {
+            return Ok(Vec::new());
+        }
         let conn = self.read_conn()?;
         let mut stmt = conn.prepare_cached(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT g.id, g.is_dir
                 FROM gd_nodes g
-                WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
+                WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.id != ?1 AND g.trashed = 0
                 UNION
                 SELECT c.id, c.is_dir
                 FROM sub s
@@ -170,6 +173,7 @@ impl BlockingReadDb {
                 WHERE s.is_dir = 1
                   AND c.drive_id = ?1
                   AND c.parent_id = s.id
+                  AND c.id != ?1
                   AND c.trashed = 0
             )
             SELECT n.id, n.drive_id, n.parent_id, n.name, n.mime_type, n.is_dir, n.size,
@@ -209,5 +213,58 @@ impl BlockingReadDb {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::db::test_helpers::{sample_drive, sample_node};
+    use crate::db::Database;
+    use rusqlite::params;
+    use tempfile::TempDir;
+
+    #[test]
+    fn list_subtree_files_with_rel_path_guards_empty_ids_and_corrupt_root_self_loop() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("traversal_harden.db")).expect("open db");
+        let drive = sample_drive("drv_tr", "TravDrive");
+        db.blocking().upsert_drive(&drive).expect("upsert drive");
+        db.blocking()
+            .replace_drive_tree(
+                &drive,
+                &[
+                    sample_node("d_sub", "drv_tr", "drv_tr", "Sub", true),
+                    sample_node("f_leaf", "drv_tr", "d_sub", "leaf.mkv", false),
+                ],
+            )
+            .expect("replace drive tree");
+
+        // Corrupt the drive root row so parent_id == drive_id (self-loop).
+        {
+            let conn = db.lock_writer_raw();
+            conn.execute(
+                "UPDATE gd_nodes SET parent_id = ?1 WHERE id = ?1",
+                params!["drv_tr"],
+            )
+            .expect("corrupt root parent_id");
+        }
+
+        let read = db.blocking();
+        assert!(read
+            .list_subtree_files_with_rel_path("", "drv_tr")
+            .expect("empty drive_id")
+            .is_empty());
+        assert!(read
+            .list_subtree_files_with_rel_path("drv_tr", "")
+            .expect("empty root_folder_id")
+            .is_empty());
+
+        let rows = read
+            .list_subtree_files_with_rel_path("drv_tr", "drv_tr")
+            .expect("subtree traversal with corrupt root");
+        let ids: Vec<&str> = rows.iter().map(|(n, _)| n.id.as_str()).collect();
+        assert!(!ids.contains(&"drv_tr"));
+        assert!(ids.contains(&"d_sub"));
+        assert!(ids.contains(&"f_leaf"));
     }
 }

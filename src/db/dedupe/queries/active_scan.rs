@@ -49,7 +49,7 @@ impl ActiveScanAccumulator {
             self.has_cur_parent = true;
             self.has_prev = false;
         }
-        self.cur_parent_child_count += 1;
+        self.cur_parent_child_count = self.cur_parent_child_count.saturating_add(1);
         if is_dir {
             self.dir_info
                 .insert(id.to_string(), (parent_id.to_string(), name.to_string()));

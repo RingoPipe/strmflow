@@ -19,15 +19,15 @@ impl<'a> ReadSnapshotGuard<'a> {
     }
 
     pub(super) fn commit(mut self) -> Result<()> {
-        self.finished = true;
         self.conn.execute_batch("COMMIT")?;
+        self.finished = true;
         Ok(())
     }
 }
 
 impl Drop for ReadSnapshotGuard<'_> {
     fn drop(&mut self) {
-        if !self.finished {
+        if !self.finished && !self.conn.is_autocommit() {
             if let Err(err) = self.conn.execute_batch("ROLLBACK") {
                 tracing::warn!("Failed to roll back dedupe read snapshot transaction: {err}");
             }
@@ -128,6 +128,30 @@ mod tests {
         assert!(
             conn.is_autocommit(),
             "dropping ReadSnapshotGuard without commit must rollback"
+        );
+
+        // If SQLite already exited the transaction before drop, Drop must stay a clean no-op.
+        {
+            let _already_rolled_back =
+                ReadSnapshotGuard::begin(&conn).expect("begin tx for manual rollback");
+            conn.execute_batch("ROLLBACK").expect("manual rollback");
+            assert!(conn.is_autocommit());
+        }
+        assert!(conn.is_autocommit());
+
+        // If COMMIT fails, Drop must still roll back so the connection returns to autocommit.
+        conn.execute_batch("CREATE TABLE t_fk_p(id INTEGER PRIMARY KEY); CREATE TABLE t_fk_c(p INTEGER REFERENCES t_fk_p(id) DEFERRABLE INITIALLY DEFERRED); PRAGMA foreign_keys = ON;")
+            .expect("setup deferred fk tables");
+        let tx_fail = ReadSnapshotGuard::begin(&conn).expect("begin deferred fk tx");
+        conn.execute("INSERT INTO t_fk_c(p) VALUES (999)", [])
+            .expect("insert deferred fk violation");
+        assert!(
+            tx_fail.commit().is_err(),
+            "commit must fail on deferred foreign key violation"
+        );
+        assert!(
+            conn.is_autocommit(),
+            "failed commit must roll back on drop so pooled connection is reusable"
         );
     }
 }
