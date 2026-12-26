@@ -47,6 +47,9 @@ pub(super) fn validate_core_and_logging_config(cfg: &AppConfig) -> Result<(), St
     if cfg.strm_defaults.default_min_video_size_mb > 1_048_576 {
         return Err("strm_defaults.default_min_video_size_mb 不能超过 1048576".to_string());
     }
+    if cfg.strm_defaults.default_max_meta_size_mb > 1_048_576 {
+        return Err("strm_defaults.default_max_meta_size_mb 不能超过 1048576".to_string());
+    }
     if cfg.health_monitor.mount_probe_interval_secs == 0
         || cfg.health_monitor.mount_probe_interval_secs > 86_400
     {
@@ -85,6 +88,10 @@ pub(super) fn validate_urls_and_integrations_config(cfg: &AppConfig) -> Result<(
     validate_strm_base_url_optional(
         "strm_defaults.default_cloud_base_url",
         &cfg.strm_defaults.default_cloud_base_url,
+    )?;
+    validate_strm_base_url_optional(
+        "strm_defaults.default_cloud_url_suffix",
+        &cfg.strm_defaults.default_cloud_url_suffix,
     )?;
     validate_http_url_optional("telegram.api_base_url", &cfg.telegram.api_base_url)?;
     validate_http_url_optional("wechat.proxy_url", &cfg.wechat.proxy_url)?;
@@ -198,6 +205,10 @@ mod tests {
         c.strm_defaults.default_min_video_size_mb = 1_048_577;
         assert!(validate_core_and_logging_config(&c).is_err());
 
+        let mut c = base.clone();
+        c.strm_defaults.default_max_meta_size_mb = 1_048_577;
+        assert!(validate_core_and_logging_config(&c).is_err());
+
         for bad_probe in [0, 86_401] {
             let mut c = base.clone();
             c.health_monitor.mount_probe_interval_secs = bad_probe;
@@ -234,6 +245,10 @@ mod tests {
             c.moviepilot.timeout_seconds = bad_timeout;
             assert!(validate_urls_and_integrations_config(&c).is_err());
         }
+
+        let mut c = base.clone();
+        c.strm_defaults.default_cloud_url_suffix = "https://cdn.example.com/\r\n".into();
+        assert!(validate_urls_and_integrations_config(&c).is_err());
 
         let mut c = base.clone();
         c.emby_servers.push(EmbyServerConfig {

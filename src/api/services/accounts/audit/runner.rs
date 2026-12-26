@@ -2,7 +2,7 @@ use super::plan::load_audit_plan;
 use super::probe::{drain_audit_join_set, probe_single_account_audit};
 use super::types::AuditAccountContext;
 use super::AccountAuditOutcome;
-use crate::api::services::{bad_request_service_err, ServiceError};
+use crate::api::services::{internal_service_err, ServiceError};
 use crate::engine::SyncCoordinator;
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ pub(in crate::api) async fn audit_accounts_service(
                 join_set.abort_all();
                 break;
             }
-            permit = sem.clone().acquire_owned() => permit.map_err(bad_request_service_err)?,
+            permit = sem.clone().acquire_owned() => permit.map_err(internal_service_err)?,
         };
         if coord.is_shutting_down() {
             drop(permit);

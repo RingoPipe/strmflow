@@ -15,6 +15,9 @@ pub(in crate::api) async fn update_account_drive_roles_service(
     drive_ids: &[String],
     role: &str,
 ) -> Result<AccountDriveRoleUpdateOutcome, ServiceError> {
+    if coord.is_shutting_down() {
+        return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+    }
     let ctx =
         load_and_validate_role_update_context(coord, target_id, admin_account_id, drive_ids, role)
             .await?;
@@ -24,6 +27,12 @@ pub(in crate::api) async fn update_account_drive_roles_service(
     let target_email_low = ctx.target_email.to_lowercase();
 
     for raw_did in drive_ids {
+        if coord.is_shutting_down() {
+            if results.is_empty() {
+                return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+            }
+            break;
+        }
         let did = raw_did.trim();
         if did.is_empty() || !seen_ids.insert(did.to_string()) {
             continue;

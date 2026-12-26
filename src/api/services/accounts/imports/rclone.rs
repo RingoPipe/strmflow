@@ -43,7 +43,12 @@ pub(in crate::api) async fn import_rclone_conf_service(
         let Ok(tok_json) = serde_json::from_str::<serde_json::Value>(&tok_raw) else {
             continue;
         };
-        let Some(rt) = tok_json.get("refresh_token").and_then(|v| v.as_str()) else {
+        let Some(rt) = tok_json
+            .get("refresh_token")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
 
@@ -81,11 +86,15 @@ pub(in crate::api) async fn import_rclone_conf_service(
         };
 
         if input.auto_add_team_drives {
-            if let Some(td) = kv.get("team_drive").filter(|s| !s.is_empty()) {
+            if let Some(td) = kv
+                .get("team_drive")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 coord
                     .db
                     .upsert_drive_metadata(DriveMetadataUpsert {
-                        drive_id: td.clone(),
+                        drive_id: td.to_string(),
                         account_id: acc_id,
                         watch_account_id: String::new(),
                         pool_id: String::new(),
@@ -153,6 +162,11 @@ token = not-json
 client_id = c1
 client_secret = s1
 token = {"access_token":"only-access"}
+
+[blank-rt]
+client_id = c1
+client_secret = s1
+token = {"refresh_token":"   "}
 
 [movies]
 client_id = cid-shared

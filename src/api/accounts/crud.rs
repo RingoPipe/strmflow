@@ -2,10 +2,11 @@ use super::default_true_fn;
 use crate::api::config::redact_account;
 use crate::api::drives::stop_cleared_watch_targets;
 use crate::api::services::accounts::{upsert_account_service, UpsertAccountInput};
-use crate::api::{internal_err, service_err, ApiResult, ApiState};
+use crate::api::{err_resp, internal_err, service_err, ApiResult, ApiState};
 use crate::models::*;
 use axum::{
     extract::{Path as AxumPath, State},
+    http::StatusCode,
     Json,
 };
 use serde::Deserialize;
@@ -74,13 +75,12 @@ pub(super) async fn delete_account(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    let cleared_watches = st
-        .coord
-        .db
-        .delete_account(&id)
-        .await
-        .map_err(internal_err)?;
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "账号 ID 不能为空"));
+    }
+    let cleared_watches = st.coord.db.delete_account(id).await.map_err(internal_err)?;
     stop_cleared_watch_targets(&st.coord, &cleared_watches).await;
-    st.coord.gdrive.invalidate_account_cache(&id);
+    st.coord.gdrive.invalidate_account_cache(id);
     Ok(Json(json!({ "ok": true })))
 }

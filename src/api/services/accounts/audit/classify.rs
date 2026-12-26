@@ -1,5 +1,64 @@
 use crate::models::GoogleAccount;
 
+fn sanitize_audit_error_snippet(err_msg: &str) -> String {
+    let mut out = String::with_capacity(err_msg.len().min(200));
+    let mut rest = err_msg;
+    while !rest.is_empty() {
+        if let Some(idx) = rest.find("-----BEGIN ") {
+            out.push_str(&rest[..idx]);
+            out.push_str("[REDACTED_PEM]");
+            if let Some(end_idx) = rest[idx..].find("-----END ") {
+                let after_end = &rest[idx + end_idx..];
+                if let Some(tail_idx) = after_end.find("-----") {
+                    let after_marker = &after_end[tail_idx + 5..];
+                    if let Some(close_idx) = after_marker.find("-----") {
+                        rest = &after_marker[close_idx + 5..];
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        out.push_str(rest);
+        break;
+    }
+
+    let mut tokens_redacted = String::with_capacity(out.len());
+    let mut prev_was_bearer = false;
+    for (idx, part) in out.split_whitespace().enumerate() {
+        if idx > 0 {
+            tokens_redacted.push(' ');
+        }
+        if prev_was_bearer {
+            tokens_redacted.push_str("[REDACTED]");
+            prev_was_bearer = false;
+            continue;
+        }
+        let lower = part.to_ascii_lowercase();
+        if let Some((key, _val)) = part.split_once('=') {
+            let key_low = key.to_ascii_lowercase();
+            if key_low.contains("token")
+                || key_low.contains("secret")
+                || key_low.contains("password")
+                || key_low.contains("private_key")
+                || key_low.contains("assertion")
+            {
+                tokens_redacted.push_str(key);
+                tokens_redacted.push_str("=[REDACTED]");
+                continue;
+            }
+        }
+        if lower == "bearer" {
+            tokens_redacted.push_str(part);
+            prev_was_bearer = true;
+            continue;
+        }
+        tokens_redacted.push_str(part);
+    }
+
+    tokens_redacted.chars().take(180).collect()
+}
+
 pub(in crate::api) fn classify_audit_token_error(
     is_sa: bool,
     err_msg: &str,
@@ -25,7 +84,7 @@ pub(in crate::api) fn classify_audit_token_error(
         || low.contains("400 bad request")
         || low.contains("401 unauthorized");
 
-    let snippet: String = err_msg.chars().take(180).collect();
+    let snippet = sanitize_audit_error_snippet(err_msg);
     if is_permanent {
         let prefix = if is_sa {
             "SA 凭证永久失效（云端 SA 可能已被删除或私钥吊销）"
@@ -113,6 +172,27 @@ mod tests {
         let expected_snippet = "错".repeat(180);
         assert!(reason.ends_with(&expected_snippet));
         assert!(!reason.ends_with(&"错".repeat(181)));
+    }
+
+    #[test]
+    fn classify_audit_token_error_redacts_sensitive_tokens_and_pem_material() {
+        let (st1, reason1) = classify_audit_token_error(
+            false,
+            "HTTP 401 Unauthorized: Bearer ya29.super-secret-tok refresh_token=1//0secret client_secret=csec-123",
+        );
+        assert_eq!(st1, "dead");
+        assert!(!reason1.contains("ya29.super-secret-tok"));
+        assert!(!reason1.contains("1//0secret"));
+        assert!(!reason1.contains("csec-123"));
+        assert!(reason1.contains("[REDACTED]"));
+
+        let (st2, reason2) = classify_audit_token_error(
+            true,
+            "pkcs8 parse failed: -----BEGIN PRIVATE KEY-----MIIEvgIBADAN-----END PRIVATE KEY-----",
+        );
+        assert_eq!(st2, "dead");
+        assert!(!reason2.contains("MIIEvgIBADAN"));
+        assert!(reason2.contains("[REDACTED_PEM]"));
     }
 
     #[test]

@@ -101,7 +101,12 @@ pub(super) async fn update_single_drive_role(
     };
 
     if matches!(action.as_str(), "created" | "updated" | "removed") {
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let mut shutdown_rx = coord.shutdown_rx();
+        tokio::select! {
+            biased;
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {}
+            _ = tokio::time::sleep(std::time::Duration::from_millis(600)) => {}
+        }
     }
 
     let probed = coord

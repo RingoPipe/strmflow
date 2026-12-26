@@ -34,7 +34,7 @@ fn resolve_account_credentials(
     if auth_type == GoogleAuthType::ServiceAccount {
         let sa_private_key = if !input.sa_private_key.trim().is_empty() {
             input.sa_private_key.trim().to_string()
-        } else if let Some(ex) = existing {
+        } else if let Some(ex) = existing.filter(|e| !e.sa_private_key.trim().is_empty()) {
             ex.sa_private_key.clone()
         } else {
             return Err(ServiceError::BadRequest(
@@ -55,21 +55,21 @@ fn resolve_account_credentials(
 
     let client_id = if !input.client_id.trim().is_empty() {
         input.client_id.trim().to_string()
-    } else if let Some(ex) = existing {
+    } else if let Some(ex) = existing.filter(|e| !e.client_id.trim().is_empty()) {
         ex.client_id.clone()
     } else {
         return Err(ServiceError::BadRequest("请填写 Client ID".to_string()));
     };
     let client_secret = if !input.client_secret.trim().is_empty() {
         input.client_secret.trim().to_string()
-    } else if let Some(ex) = existing {
+    } else if let Some(ex) = existing.filter(|e| !e.client_secret.trim().is_empty()) {
         ex.client_secret.clone()
     } else {
         return Err(ServiceError::BadRequest("请填写 Client Secret".to_string()));
     };
     let refresh_token = if !input.refresh_token.trim().is_empty() {
         input.refresh_token.trim().to_string()
-    } else if let Some(ex) = existing {
+    } else if let Some(ex) = existing.filter(|e| !e.refresh_token.trim().is_empty()) {
         ex.refresh_token.clone()
     } else {
         return Err(ServiceError::BadRequest("请填写 Refresh Token".to_string()));
@@ -136,7 +136,7 @@ pub(in crate::api) async fn upsert_account_service(
             .as_ref()
             .map(|e| e.oauth_scopes.clone())
             .unwrap_or_default(),
-        qps_limit: input.qps_limit.filter(|q| *q > 0.0),
+        qps_limit: input.qps_limit.filter(|q| q.is_finite() && *q > 0.0),
         enabled: input.enabled,
         read_only_lock: input
             .read_only_lock
@@ -292,5 +292,16 @@ mod tests {
         assert_eq!(preserved.client_id, "old-cid");
         assert_eq!(preserved.client_secret, "old-csec");
         assert_eq!(preserved.refresh_token, "old-rt");
+
+        // Switching auth types without providing the new auth type's credentials must fail closed.
+        let sa = existing_sa();
+        assert!(matches!(
+            resolve_account_credentials(GoogleAuthType::OAuth, &empty_input(), Some(&sa)),
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            resolve_account_credentials(GoogleAuthType::ServiceAccount, &empty_input(), Some(&ex)),
+            Err(ServiceError::BadRequest(_))
+        ));
     }
 }

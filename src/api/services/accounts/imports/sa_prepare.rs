@@ -37,31 +37,33 @@ pub(super) fn build_sa_import_items(
 
 pub(super) async fn validate_sa_private_keys_blocking(
     items: Vec<crate::db::ServiceAccountImportItem>,
-) -> Result<(), ServiceError> {
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        let now_ts = Utc::now().timestamp();
-        for item in &items {
-            let dry_acc = GoogleAccount {
-                id: String::new(),
-                name: String::new(),
-                email: item.email.clone(),
-                auth_type: GoogleAuthType::ServiceAccount,
-                client_id: item.client_id.clone(),
-                client_secret: String::new(),
-                refresh_token: String::new(),
-                sa_private_key: item.sa_private_key.clone(),
-                sa_project_id: item.sa_project_id.clone(),
-                sa_token_uri: item.sa_token_uri.clone(),
-                oauth_scopes: String::new(),
-                qps_limit: item.qps_limit,
-                enabled: true,
-                read_only_lock: item.read_only_lock,
-                created_at: Utc::now(),
-            };
-            crate::gdrive::sign_service_account_jwt(&dry_acc, now_ts)?;
-        }
-        Ok(())
-    })
+) -> Result<Vec<crate::db::ServiceAccountImportItem>, ServiceError> {
+    tokio::task::spawn_blocking(
+        move || -> anyhow::Result<Vec<crate::db::ServiceAccountImportItem>> {
+            let now_ts = Utc::now().timestamp();
+            for item in &items {
+                let dry_acc = GoogleAccount {
+                    id: String::new(),
+                    name: String::new(),
+                    email: item.email.clone(),
+                    auth_type: GoogleAuthType::ServiceAccount,
+                    client_id: item.client_id.clone(),
+                    client_secret: String::new(),
+                    refresh_token: String::new(),
+                    sa_private_key: item.sa_private_key.clone(),
+                    sa_project_id: item.sa_project_id.clone(),
+                    sa_token_uri: item.sa_token_uri.clone(),
+                    oauth_scopes: String::new(),
+                    qps_limit: item.qps_limit,
+                    enabled: true,
+                    read_only_lock: item.read_only_lock,
+                    created_at: Utc::now(),
+                };
+                crate::gdrive::sign_service_account_jwt(&dry_acc, now_ts)?;
+            }
+            Ok(items)
+        },
+    )
     .await
     .map_err(|e| internal_service_err(format!("Service Account 密钥校验任务失败: {}", e)))?
     .map_err(bad_request_service_err)

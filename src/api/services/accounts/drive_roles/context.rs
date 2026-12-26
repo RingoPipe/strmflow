@@ -1,5 +1,5 @@
 use super::types::RoleUpdateContext;
-use crate::api::services::{bad_request_service_err, ServiceError};
+use crate::api::services::{internal_service_err, ServiceError};
 use crate::drive_role::normalize_drive_role_target;
 use crate::engine::SyncCoordinator;
 
@@ -17,7 +17,7 @@ pub(super) async fn load_and_validate_role_update_context(
         )
     })?;
 
-    if drive_ids.is_empty() {
+    if drive_ids.iter().all(|s| s.trim().is_empty()) {
         return Err(ServiceError::BadRequest(
             "请至少选择一个目标共享盘".to_string(),
         ));
@@ -34,7 +34,7 @@ pub(super) async fn load_and_validate_role_update_context(
             Ok((target_acc, admin_acc, all_drives))
         })
         .await
-        .map_err(bad_request_service_err)?;
+        .map_err(internal_service_err)?;
 
     let target_acc =
         target_acc_opt.ok_or_else(|| ServiceError::NotFound("未找到目标账号".to_string()))?;
@@ -148,6 +148,17 @@ mod tests {
         assert!(matches!(
             load_and_validate_role_update_context(&coord, "target-ok", "admin-rw", &[], "viewer")
                 .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            load_and_validate_role_update_context(
+                &coord,
+                "target-ok",
+                "admin-rw",
+                &["  ".to_string(), "".to_string()],
+                "viewer"
+            )
+            .await,
             Err(ServiceError::BadRequest(_))
         ));
         assert!(matches!(

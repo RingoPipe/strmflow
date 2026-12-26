@@ -24,7 +24,11 @@ pub(super) async fn reset_single_account_health(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.gdrive.reset_accounts_health(&[id]);
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "账号 ID 不能为空"));
+    }
+    st.coord.gdrive.reset_accounts_health(&[id.to_string()]);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -78,6 +82,9 @@ pub(super) async fn cleanup_invalid_accounts(
     State(st): State<ApiState>,
     Json(req): Json<CleanupInvalidAccountsReq>,
 ) -> ApiResult<serde_json::Value> {
+    if st.is_shutting_down() {
+        return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
+    }
     let mode = req.mode.trim();
     if mode != "delete_accounts" && mode != "remove_from_pool" {
         return Err(err_resp(

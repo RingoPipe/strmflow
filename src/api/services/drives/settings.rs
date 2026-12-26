@@ -1,4 +1,4 @@
-use super::super::{bad_request_service_err, ServiceError};
+use super::super::{internal_service_err, ServiceError};
 use crate::engine::SyncCoordinator;
 use crate::models::{CloudProviderType, DriveRecord, GoogleAccount};
 
@@ -126,7 +126,7 @@ async fn prepare_drive_settings_update(
             },
         )
         .await
-        .map_err(bad_request_service_err)?
+        .map_err(internal_service_err)?
 }
 
 async fn finalize_drive_settings_update(
