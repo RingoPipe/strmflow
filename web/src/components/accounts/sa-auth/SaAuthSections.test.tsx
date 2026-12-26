@@ -278,7 +278,10 @@ describe('SaAuthSections', () => {
         </TooltipProvider>
       );
 
-      expect(screen.getByPlaceholderText('your-group@googlegroups.com')).toBeInTheDocument();
+      const poolModalInput = screen.getByPlaceholderText('your-group@googlegroups.com');
+      expect(poolModalInput).toBeInTheDocument();
+      await user.type(poolModalInput, 'a');
+      expect(onChange).toHaveBeenCalledWith({ groupEmail: 'a' });
 
       rerender(
         <TooltipProvider>
@@ -307,6 +310,12 @@ describe('SaAuthSections', () => {
           </SaAuthProvider>
         </TooltipProvider>
       );
+
+      await user.type(screen.getByDisplayValue('pool@googlegroups.com'), 'x');
+      expect(onChange).toHaveBeenCalledWith({ groupEmail: 'pool@googlegroups.comx' });
+
+      await user.click(screen.getByRole('button', { name: /pool@googlegroups\.com/ }));
+      expect(onChange).toHaveBeenCalledWith({ groupEmail: 'pool@googlegroups.com' });
 
       await user.click(screen.getByRole('button', { name: '从共享盘反查已有群' }));
       expect(onScanFreeGroups).toHaveBeenCalledWith('acc-drive', true);

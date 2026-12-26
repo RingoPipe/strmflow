@@ -1032,4 +1032,27 @@ describe('useSaCleanupState', () => {
     expect(getToasts()).toHaveLength(0);
     expect(consoleErrorSpy).not.toHaveBeenCalled();
   });
+
+  it('resets stale cleanup report when selectedSas changes in direct_sas mode', async () => {
+    const listFreeSpy = vi.spyOn(accountsApi, 'listFreeGroups').mockResolvedValue([]);
+    const { result, rerender } = renderHook(
+      (props: SaCleanupFlowProps) => useSaCleanupState(props),
+      {
+        wrapper: Wrapper,
+        initialProps: makeDirectProps({ selectedSas: [sa1] }),
+      }
+    );
+
+    await waitFor(() => {
+      expect(listFreeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      result.current.setReport(makeCleanupReport({ total_matched: 2 }));
+    });
+    expect(result.current.report?.total_matched).toBe(2);
+
+    rerender(makeDirectProps({ selectedSas: [sa1, sa2] }));
+    expect(result.current.report).toBeNull();
+  });
 });

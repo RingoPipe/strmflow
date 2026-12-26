@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { accountsApi } from '../../../api/accounts';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import { notify } from '../../../stores/toastStore';
@@ -48,7 +48,7 @@ export function useInvalidAccountAudit({
     };
   }, []);
 
-  const runAudit = async () => {
+  const runAudit = useCallback(async () => {
     setCleanRes(null);
     await runAuditRequest((signal) => accountsApi.auditAccounts(poolId, { signal }), {
       onSuccess: (res) => {
@@ -61,7 +61,7 @@ export function useInvalidAccountAudit({
         notify('error', getErrorMessage(e, '账号巡检失败'));
       },
     });
-  };
+  }, [poolId, runAuditRequest]);
 
   useEffect(() => {
     cleanupSeqRef.current += 1;
@@ -73,8 +73,7 @@ export function useInvalidAccountAudit({
     return () => {
       cancelAudit();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [poolId, cancelAudit]);
+  }, [runAudit, cancelAudit]);
 
   const filteredItems = useMemo(() => filterAuditItems(audit, filterMode), [audit, filterMode]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);

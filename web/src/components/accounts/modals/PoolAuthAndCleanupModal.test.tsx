@@ -309,4 +309,77 @@ describe('PoolAuthAndCleanupModal', () => {
     await user.click(screen.getByRole('button', { name: '关闭' }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('updates org_group fields, drive admin, drive role, and target drives and renders failed steps', async () => {
+    const user = userEvent.setup();
+    const orgAdmin = makeAccount({
+      id: 'acc-org',
+      name: 'Org Admin',
+      email: 'org@company.com',
+      auth_type: 'oauth',
+      oauth_scopes: 'https://www.googleapis.com/auth/admin.directory.group',
+    });
+    const driveAdmin = makeAccount({
+      id: 'acc-drive-admin',
+      name: 'Drive Admin',
+      email: 'drive-admin@example.com',
+      auth_type: 'oauth',
+      read_only_lock: false,
+      oauth_scopes: 'https://www.googleapis.com/auth/drive',
+    });
+    const calls = installFetchRouter({
+      'POST /api/sa-provision/run': (req) =>
+        makeProvisionReport({
+          auth_mode: req.body.auth_mode,
+          group_email: req.body.group_email,
+          steps: [
+            { stage: 'group', ok: true, message: '群组成员已同步' },
+            { stage: 'drive', ok: false, message: '共享盘权限写入失败' },
+          ],
+          errors: ['drive write error'],
+        }),
+    });
+
+    renderModal({
+      accounts: [orgAdmin, driveAdmin],
+      drives: [
+        makeDrive({
+          drive_id: 'drv-1',
+          drive_name: 'Movies Team Drive',
+          pool_id: 'pool-1',
+          is_team_drive: true,
+        }),
+        makeDrive({
+          drive_id: 'drv-2',
+          drive_name: 'Series Team Drive',
+          pool_id: 'pool-1',
+          is_team_drive: true,
+        }),
+      ],
+    });
+
+    await user.selectOptions(screen.getByRole('combobox', { name: /域名群组管理员/ }), 'acc-org');
+    await user.type(screen.getByPlaceholderText(/sa-pool@your-domain\.com/), 'pool-sa@company.com');
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: /共享盘管理员/ }),
+      'acc-drive-admin'
+    );
+    await user.selectOptions(screen.getByRole('combobox', { name: /授予角色/ }), 'fileOrganizer');
+    await user.click(screen.getByLabelText('Series Team Drive'));
+
+    await user.click(screen.getByRole('button', { name: '执行授权' }));
+
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0].body).toMatchObject({
+      auth_mode: 'org_group',
+      org_group_account_id: 'acc-org',
+      group_email: 'pool-sa@company.com',
+      drive_admin_account_id: 'acc-drive-admin',
+      drive_role: 'fileOrganizer',
+      drive_ids: ['drv-1'],
+    });
+    expect(screen.getByText('共享盘权限写入失败')).toBeInTheDocument();
+  });
 });

@@ -183,4 +183,50 @@ describe('ServiceAccountImportTab', () => {
     expect(onImported).not.toHaveBeenCalled();
     expect(textarea.value).toBe('{"type":"service_account"}');
   });
+
+  it('allows switching between all pool target modes, editing new pool name, and choosing among multiple existing pools', async () => {
+    const user = userEvent.setup();
+    const calls = installFetchRouter({
+      'POST /api/accounts/import-sa': () => ({
+        created: 1,
+        updated: 0,
+        account_ids: ['sa-9'],
+        pool_id: 'pool-b',
+      }),
+    });
+    const poolA = makePool({ id: 'pool-a', name: '号池 A', account_ids: ['a1'] });
+    const poolB = makePool({ id: 'pool-b', name: '号池 B', account_ids: ['b1', 'b2'] });
+    renderTab({ pools: [poolA, poolB] });
+
+    const radios = screen.getAllByRole('radio');
+    const newPoolInput = screen.getByLabelText('新号池名称');
+    await user.clear(newPoolInput);
+    await user.type(newPoolInput, '自定义 SA 号池');
+    expect(newPoolInput).toHaveValue('自定义 SA 号池');
+
+    await user.click(radios[1]);
+    await user.selectOptions(screen.getByLabelText('选择目标号池'), 'pool-b');
+    expect(screen.getByLabelText('选择目标号池')).toHaveValue('pool-b');
+
+    await user.click(radios[0]);
+    expect(screen.getByLabelText('新号池名称')).toHaveValue('自定义 SA 号池');
+
+    const textarea = screen.getByLabelText(/SA JSON 内容/, {
+      selector: 'textarea',
+    }) as HTMLTextAreaElement;
+    fireEvent.change(textarea, {
+      target: {
+        value: '{"type":"service_account","client_email":"sa9@p.iam.gserviceaccount.com"}',
+      },
+    });
+    await user.click(screen.getByRole('button', { name: /校验私钥并批量导入/ }));
+
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0].body).toMatchObject({
+      pool_id: '',
+      new_pool_name: '自定义 SA 号池',
+    });
+  });
 });

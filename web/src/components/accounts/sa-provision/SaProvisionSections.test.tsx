@@ -212,6 +212,12 @@ describe('SaProvisionSections', () => {
       );
 
       expect(screen.getByText('选择已有 SA 号池')).toBeInTheDocument();
+      await user.selectOptions(screen.getByRole('combobox'), 'pool-2');
+      expect(existingCtrl.handleExistingPoolChange).toHaveBeenCalledWith('pool-2');
+
+      await user.click(screen.getByRole('button', { name: '自动新建 SA' }));
+      expect(existingCtrl.setSourceMode).toHaveBeenCalledWith('generate');
+
       await user.click(screen.getByRole('button', { name: '展开 10 个一批邮箱复制' }));
       expect(existingCtrl.handleLoadExistingPoolEmails).toHaveBeenCalledWith('pool-1');
       expect(screen.getByText(/sa-1@proj\.iam\.gserviceaccount\.com/)).toBeInTheDocument();
@@ -295,6 +301,10 @@ describe('SaProvisionSections', () => {
       expect(screen.getByText('Drive API 已启用')).toBeInTheDocument();
       expect(screen.getByText(/中等水位提示/)).toBeInTheDocument();
 
+      // Selecting from project dropdown calls handleProjectSelect
+      await user.selectOptions(screen.getByLabelText('选择 GCP 项目'), 'proj-1');
+      expect(ctrl.handleProjectSelect).toHaveBeenCalledWith('proj-1');
+
       // SA count preset click & number input clamping
       await user.click(screen.getByRole('button', { name: '30 个' }));
       expect(ctrl.setSaCount).toHaveBeenCalledWith(30);
@@ -304,22 +314,31 @@ describe('SaProvisionSections', () => {
       expect(ctrl.setSaCount).toHaveBeenLastCalledWith(100);
 
       // High risk banner + createNewProject inputs + existing targetPoolId hides newPoolName
+      const createNewCtrl = makeController({
+        createNewProject: true,
+        projectedProjectSas: 65,
+        targetPoolId: 'pool-1',
+      });
       rerender(
         <TooltipProvider>
           <GcpProjectQuotaSection
-            ctrl={makeController({
-              createNewProject: true,
-              projectedProjectSas: 65,
-              targetPoolId: 'pool-1',
-            })}
+            ctrl={createNewCtrl}
             pools={pools}
             onOpenAddOAuth={onOpenAddOAuth}
           />
         </TooltipProvider>
       );
 
-      expect(screen.getByPlaceholderText(/新项目显示名/)).toBeInTheDocument();
-      expect(screen.getByPlaceholderText(/自定义 Project ID/)).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('新项目显示名'), {
+        target: { value: 'Pool Project 2' },
+      });
+      expect(createNewCtrl.setNewProjectName).toHaveBeenCalledWith('Pool Project 2');
+
+      fireEvent.change(screen.getByLabelText('自定义 Project ID'), {
+        target: { value: 'custom-proj-id-2' },
+      });
+      expect(createNewCtrl.setProjectId).toHaveBeenCalledWith('custom-proj-id-2');
+
       expect(screen.getByText(/高风控预警/)).toBeInTheDocument();
       expect(screen.queryByPlaceholderText(/新号池名称/)).not.toBeInTheDocument();
     });

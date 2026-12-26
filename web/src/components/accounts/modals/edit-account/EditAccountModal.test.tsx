@@ -562,6 +562,164 @@ describe('EditAccountModal', () => {
     });
   });
 
+  it('edits OAuth and SA credentials, QPS limit, enabled switch, and surfaces save errors', async () => {
+    const user = userEvent.setup();
+    saveAccountMock.mockRejectedValueOnce(new Error('保存失败：凭证冲突'));
+    const { props, unmount } = renderModal();
+
+    const clientIdInput = screen.getByLabelText('Client ID');
+    await user.clear(clientIdInput);
+    await user.type(clientIdInput, 'cid-updated');
+
+    const clientSecretInput = screen.getByLabelText('Client Secret');
+    await user.clear(clientSecretInput);
+    await user.type(clientSecretInput, 'csec-updated');
+
+    const refreshTokenInput = screen.getByLabelText('Refresh Token');
+    await user.clear(refreshTokenInput);
+    await user.type(refreshTokenInput, 'rtok-updated');
+
+    const qpsInput = screen.getByPlaceholderText('留空继承全局默认');
+    await user.clear(qpsInput);
+    await user.type(qpsInput, '12');
+
+    const enabledSwitch = screen.getByRole('switch', { name: /^账号启用/ });
+    await user.click(enabledSwitch);
+    expect(screen.getByText('已禁用（不参与调度）')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '保存失败：凭证冲突' })
+      );
+    });
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    saveAccountMock.mockResolvedValueOnce({});
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => {
+      expect(saveAccountMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: 'acc-1',
+          client_id: 'cid-updated',
+          client_secret: 'csec-updated',
+          refresh_token: 'rtok-updated',
+          qps_limit: 12,
+          enabled: false,
+        })
+      );
+    });
+    unmount();
+
+    const saAccount = makeAccount({
+      id: 'sa-2',
+      name: 'SA 节点 02',
+      auth_type: 'service_account',
+      oauth_scopes: '',
+      read_only_lock: true,
+    });
+    renderModal({ account: saAccount });
+    const saKeyInput = screen.getByPlaceholderText('留空保持原私钥不变');
+    await user.type(saKeyInput, '-----BEGIN PRIVATE KEY-----');
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => {
+      expect(saveAccountMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: 'sa-2',
+          sa_private_key: '-----BEGIN PRIVATE KEY-----',
+        })
+      );
+    });
+  });
+
+  it('handles reauth URL generation errors, manual exchange errors, and drive role selector changes and errors', async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    // Empty name blocks reauth generation
+    const nameInput = screen.getByDisplayValue('主 OAuth 账号');
+    await user.clear(nameInput);
+    await user.click(screen.getByRole('button', { name: '重新授权' }));
+    expect(generateOAuthUrlMock).not.toHaveBeenCalled();
+    await user.type(nameInput, '主 OAuth 账号');
+
+    // Reauth generation API error
+    generateOAuthUrlMock.mockRejectedValueOnce(new Error('oauth url failed'));
+    await user.click(screen.getByRole('button', { name: '重新授权' }));
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'oauth url failed' })
+      );
+    });
+
+    // Manual exchange API error
+    await user.click(
+      screen.getByRole('button', { name: /桌面端 \/ rclone 客户端（localhost 回调）/ })
+    );
+    exchangeOAuthCodeMock.mockRejectedValueOnce(new Error('invalid_grant'));
+    await user.type(
+      screen.getByPlaceholderText('如回调页无法自动跳回，粘贴浏览器地址栏完整 URL 或 code=...'),
+      '4/bad-code'
+    );
+    await user.click(screen.getByRole('button', { name: '手动完成更新' }));
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'invalid_grant' })
+      );
+    });
+
+    // Shared drive role selectors, partial-success note rendering, and API error
+    await user.selectOptions(screen.getByLabelText('执行管理员'), 'acc-admin');
+    await user.selectOptions(screen.getByLabelText('设为角色'), 'writer');
+    await user.click(screen.getByRole('button', { name: '全选' }));
+
+    updateAccountDriveRolesMock.mockResolvedValueOnce({
+      target_account_id: 'acc-1',
+      target_email: 'owner@example.com',
+      role: 'writer',
+      results: [
+        {
+          drive_id: 'drv-1',
+          drive_name: '影视共享盘 A',
+          ok: true,
+          action: 'updated',
+          effective_role: 'writer',
+          note: '权限生效可能延迟数秒',
+          error: '',
+        },
+        {
+          drive_id: 'drv-2',
+          drive_name: '备份共享盘 B',
+          ok: false,
+          action: 'failed',
+          effective_role: '',
+          note: '',
+          error: '403 forbidden',
+        },
+      ],
+    });
+    await user.click(screen.getByRole('button', { name: '应用到所选 (2)' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('提示：权限生效可能延迟数秒')).toBeInTheDocument();
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: '共享盘角色调整完成：成功 1/2，详见下方逐盘结果',
+      })
+    );
+
+    updateAccountDriveRolesMock.mockRejectedValueOnce(new Error('drive role rpc failed'));
+    await user.click(screen.getByRole('button', { name: '应用到所选 (2)' }));
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'drive role rpc failed' })
+      );
+    });
+  });
+
   it('has no critical or serious accessibility violations', async () => {
     const { container } = renderModal();
     const results = await axe.run(container);
