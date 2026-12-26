@@ -105,11 +105,18 @@ impl Database {
                 current_version
             );
         }
-        let max_supported_version = migrations
-            .iter()
-            .map(|step| step.version)
-            .max()
-            .unwrap_or(0);
+        let mut prev_version = 0i32;
+        for step in migrations {
+            if step.version <= 0 || step.version <= prev_version {
+                anyhow::bail!(
+                    "Invalid migration sequence: version {} must be strictly greater than {}",
+                    step.version,
+                    prev_version
+                );
+            }
+            prev_version = step.version;
+        }
+        let max_supported_version = prev_version;
         if current_version > max_supported_version {
             anyhow::bail!(
                 "Database schema version {} is newer than this StrmFlow binary supports (max supported version: {}). Upgrade StrmFlow or restore a compatible database backup.",

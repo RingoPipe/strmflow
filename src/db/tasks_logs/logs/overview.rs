@@ -105,6 +105,6 @@ impl BlockingReadDb {
             params![day_start, next_day_start],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        Ok((added as usize, deleted as usize))
+        Ok((added.max(0) as usize, deleted.max(0) as usize))
     }
 }

@@ -1418,3 +1418,24 @@ fn test_logs_limit_bounds_move_stash_tie_break_and_approval_edge_cases() {
     let merged = bdb.get_pending_approval("json-id-1").unwrap().unwrap();
     assert_eq!(merged.delete_strm_paths.len(), 2);
 }
+
+#[test]
+fn test_sum_recent_task_deletes_saturates_without_sqlite_overflow_and_max_utc_day_bounds() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("delete_sum_overflow.db")).unwrap();
+    let bdb = db.blocking();
+
+    // Two i64::MAX rows would cause SQLite SUM() to fail with integer overflow.
+    bdb.record_task_delete_event_at("t-overflow", usize::MAX, 1_700_000_010, 900)
+        .unwrap();
+    bdb.record_task_delete_event_at("t-overflow", usize::MAX, 1_700_000_020, 900)
+        .unwrap();
+    let total = bdb
+        .sum_recent_task_deletes_at("t-overflow", 1_700_000_030, 900)
+        .unwrap();
+    assert_eq!(total, (i64::MAX as usize).saturating_mul(2));
+
+    // Extreme UTC timestamp must not panic when computing day bounds.
+    let (start, end) = super::logs::utc_day_bounds(chrono::DateTime::<Utc>::MAX_UTC);
+    assert!(start <= end);
+}

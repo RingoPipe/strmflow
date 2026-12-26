@@ -545,3 +545,45 @@ fn test_reload_config_and_set_kv_persist_normalized_secrets_stably() {
         cached.emby_webhook.callback_secret
     );
 }
+
+#[test]
+fn test_update_config_if_changed_normalization_does_not_persist_uncommitted_mutate_edits() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("cfg_norm_no_leak.db");
+    let db_handle = Database::open(&db_path).unwrap();
+    let db = db_handle.blocking();
+
+    let mut broken = db.load_config().unwrap();
+    broken.logging.log_level = "info".to_string();
+    broken.server.gd_webhook_secret.clear();
+    let broken_json = serde_json::to_string(&broken).unwrap();
+    db_handle
+        .corrupt_kv_row_without_cache_for_test("config", &broken_json)
+        .unwrap();
+
+    // Mutator edits log_level in memory but signals changed=false; only repaired secrets persist.
+    let (returned, tag) = db
+        .update_config_if_changed(|cfg| {
+            cfg.logging.log_level = "trace".to_string();
+            Ok((false, "skipped-with-norm"))
+        })
+        .unwrap();
+    assert_eq!(tag, "skipped-with-norm");
+    assert_eq!(returned.logging.log_level, "trace");
+    assert!(!returned.server.gd_webhook_secret.trim().is_empty());
+
+    let cached = db.load_config().unwrap();
+    assert_eq!(cached.logging.log_level, "info");
+    assert_eq!(
+        cached.server.gd_webhook_secret,
+        returned.server.gd_webhook_secret
+    );
+
+    let persisted: AppConfig =
+        serde_json::from_str(&db.get_kv("config").unwrap().unwrap()).unwrap();
+    assert_eq!(persisted.logging.log_level, "info");
+    assert_eq!(
+        persisted.server.gd_webhook_secret,
+        returned.server.gd_webhook_secret
+    );
+}
