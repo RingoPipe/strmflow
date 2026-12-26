@@ -1,6 +1,6 @@
 use super::helpers::{
     compute_exact_archive_size, deduplicate_entry_path, is_precompressed_media_ext,
-    parse_single_byte_range, sanitize_archive_base_name, sanitize_entry_rel_path,
+    parse_single_byte_range, round_up_512, sanitize_archive_base_name, sanitize_entry_rel_path,
     sanitize_passthrough_range, should_use_zip64,
 };
 use super::io_pipe::LAST_BLOCKING_ENCODER_THREAD;
@@ -850,5 +850,107 @@ async fn test_truncated_local_archive_entries_fail_fast_without_zero_padding() {
     assert_eq!(
         emitted, actual_payload,
         "TAR range stream must not append zero-padding bytes after EOF"
+    );
+}
+
+#[test]
+fn test_download_helper_path_range_and_archive_size_boundaries() {
+    // Archive base name sanitization, reserved characters, dot/space trim, fallback, and 80-char cap.
+    assert_eq!(sanitize_archive_base_name("   ...  "), "strmflow-download");
+    assert_eq!(
+        sanitize_archive_base_name("  bad:/\\*?\"<>|\x07name. "),
+        "bad__________name"
+    );
+    let long_cjk = "影".repeat(100);
+    assert_eq!(sanitize_archive_base_name(&long_cjk).chars().count(), 80);
+
+    // Entry relative path sanitization handles repeated drive prefixes and >1024 byte UTF-8 truncation.
+    assert_eq!(
+        sanitize_entry_rel_path(r"D:\E:\.\..\dir\file.mkv"),
+        "dir/file.mkv"
+    );
+    let long_dir = "a".repeat(900);
+    let long_cjk_leaf = format!("{}.mkv", "剧".repeat(100));
+    let truncated = sanitize_entry_rel_path(&format!("{}/{}", long_dir, long_cjk_leaf));
+    assert!(truncated.len() <= 240);
+    assert!(std::str::from_utf8(truncated.as_bytes()).is_ok());
+
+    // Entry path deduplication for dotfiles, nested paths, and extensionless files.
+    let mut used = HashSet::new();
+    assert_eq!(deduplicate_entry_path(".env".into(), &mut used), ".env");
+    assert_eq!(deduplicate_entry_path(".env".into(), &mut used), ".env (2)");
+    assert_eq!(
+        deduplicate_entry_path("sub/movie.mkv".into(), &mut used),
+        "sub/movie.mkv"
+    );
+    assert_eq!(
+        deduplicate_entry_path("sub/movie.mkv".into(), &mut used),
+        "sub/movie (2).mkv"
+    );
+    assert_eq!(
+        deduplicate_entry_path("sub/movie.mkv".into(), &mut used),
+        "sub/movie (3).mkv"
+    );
+    assert_eq!(deduplicate_entry_path("README".into(), &mut used), "README");
+    assert_eq!(
+        deduplicate_entry_path("README".into(), &mut used),
+        "README (2)"
+    );
+
+    // Single byte range and passthrough range boundary inputs.
+    assert_eq!(parse_single_byte_range("bytes=0-10", 0), None);
+    assert_eq!(parse_single_byte_range("bytes=-0", 100), None);
+    assert_eq!(parse_single_byte_range("bytes=-999", 100), Some((0, 99)));
+    assert_eq!(parse_single_byte_range("bytes=10-999", 100), Some((10, 99)));
+    assert_eq!(parse_single_byte_range("bytes=50-10", 100), None);
+    assert_eq!(parse_single_byte_range("items=0-10", 100), None);
+
+    assert_eq!(sanitize_passthrough_range("bytes=-0"), None);
+    assert_eq!(sanitize_passthrough_range("bytes=-64"), Some("bytes=-64"));
+    assert_eq!(sanitize_passthrough_range("bytes=10-5"), None);
+    assert_eq!(sanitize_passthrough_range("bytes=1-2-3"), None);
+    assert_eq!(
+        sanitize_passthrough_range(&format!("bytes=0-{}", "9".repeat(50))),
+        None
+    );
+
+    // round_up_512 boundary values including saturation.
+    assert_eq!(round_up_512(0), 0);
+    assert_eq!(round_up_512(1), 512);
+    assert_eq!(round_up_512(512), 512);
+    assert_eq!(round_up_512(513), 1024);
+    assert_eq!(round_up_512(u64::MAX), u64::MAX);
+
+    // Exact archive size calculation for Tar >100-byte GNU LongLink names and overflow safety.
+    let long_name_entry = vec![ArchiveSourceEntry::Cloud {
+        archive_path: format!("{}.mkv", "x".repeat(120)),
+        node_id: "n1".into(),
+        size: 100,
+    }];
+    // 1024 trailer + 512 LongLink header + 512 LongLink payload (125 bytes rounded) + 512 file header + 512 file data
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::Tar, &long_name_entry, false),
+        Some(1024 + 512 + 512 + 512 + 512)
+    );
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::Zip, &long_name_entry, false),
+        None
+    );
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::TarGz, &long_name_entry, false),
+        None
+    );
+    let overflow_entry = vec![ArchiveSourceEntry::Cloud {
+        archive_path: "huge.bin".into(),
+        node_id: "n2".into(),
+        size: u64::MAX,
+    }];
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::ZipStore, &overflow_entry, true),
+        None
+    );
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::Tar, &overflow_entry, false),
+        None
     );
 }

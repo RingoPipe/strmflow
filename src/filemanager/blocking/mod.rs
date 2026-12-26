@@ -4,8 +4,7 @@ mod runner;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-pub(crate) use cancel::{blocking_fs_cancelled_error, check_blocking_fs_cancelled};
+pub(crate) use cancel::check_blocking_fs_cancelled;
 pub use cancel::{is_blocking_fs_timeout_error, is_blocking_fs_unavailable_error};
 pub use policy::{
     BlockingFsTier, BLOCKING_FS_BULK_TIMEOUT, BLOCKING_FS_INTERACTIVE_TIMEOUT,

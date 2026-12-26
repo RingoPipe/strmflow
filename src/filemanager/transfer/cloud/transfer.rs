@@ -7,7 +7,9 @@ use crate::engine::media_migrate::{
 };
 use crate::engine::{ReconcileOutcome, SyncCoordinator};
 use crate::filemanager::notify_rclone_paths;
-use crate::filemanager::transfer::cloud_copy::copy_cloud_items_batch_with_migration;
+use crate::filemanager::transfer::cloud_copy::{
+    copy_cloud_items_batch_with_migration, CloudCopyBatchRequest,
+};
 use crate::filemanager::types::{FmOpResult, FmTransferReq};
 use crate::integrations::RcloneRefreshHint;
 use crate::models::CloudNode;
@@ -268,10 +270,12 @@ pub(in super::super) async fn transfer_cloud_to_cloud_with_migration(
         copy_cloud_items_batch_with_migration(
             coord,
             &ctx,
-            req.src_drive_id.trim(),
-            &req.item_ids,
-            &nodes_map,
-            if is_move { migration } else { None },
+            CloudCopyBatchRequest {
+                src_drive_id: req.src_drive_id.trim(),
+                item_ids: &req.item_ids,
+                nodes_map: &nodes_map,
+                migration: if is_move { migration } else { None },
+            },
             &mut hints,
             &mut out,
         )
