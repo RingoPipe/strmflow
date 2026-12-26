@@ -61,3 +61,70 @@ pub(super) fn record_local_cleanup_stage_step(
         },
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{record_local_cleanup_stage_step, LocalCleanupSummary};
+    use crate::models::SaCleanupReport;
+
+    #[test]
+    fn test_record_local_cleanup_stage_step_variants() {
+        let mut dry_rep = SaCleanupReport {
+            local_sas_matched: 3,
+            pool_will_delete: true,
+            ..Default::default()
+        };
+        record_local_cleanup_stage_step(
+            true,
+            &LocalCleanupSummary {
+                retained_blocked: 0,
+                local_delete_failed: false,
+                pool_skipped_due_to_upstream: false,
+                pool_skipped_due_to_local_error: false,
+                pool_delete_failed: false,
+            },
+            &mut dry_rep,
+        );
+        assert!(dry_rep.steps[0].ok);
+        assert!(dry_rep.steps[0].message.contains("预览"));
+        assert!(dry_rep.steps[0].message.contains("+ 删除该号池"));
+
+        let mut upstream_rep = SaCleanupReport {
+            local_sas_deleted: 1,
+            pool_deleted: false,
+            ..Default::default()
+        };
+        record_local_cleanup_stage_step(
+            false,
+            &LocalCleanupSummary {
+                retained_blocked: 2,
+                local_delete_failed: false,
+                pool_skipped_due_to_upstream: true,
+                pool_skipped_due_to_local_error: false,
+                pool_delete_failed: false,
+            },
+            &mut upstream_rep,
+        );
+        assert!(!upstream_rep.steps[0].ok);
+        assert!(upstream_rep.steps[0]
+            .message
+            .contains("已保留 2 个本地 SA并跳过删除该号池"));
+
+        let mut local_err_rep = SaCleanupReport::default();
+        record_local_cleanup_stage_step(
+            false,
+            &LocalCleanupSummary {
+                retained_blocked: 0,
+                local_delete_failed: true,
+                pool_skipped_due_to_upstream: false,
+                pool_skipped_due_to_local_error: true,
+                pool_delete_failed: false,
+            },
+            &mut local_err_rep,
+        );
+        assert!(!local_err_rep.steps[0].ok);
+        assert!(local_err_rep.steps[0]
+            .message
+            .contains("因删除本地 SA 失败"));
+    }
+}

@@ -29,7 +29,11 @@ impl SaProvisionService {
                 .filter(|d| d.is_team_drive && d.drive_id != "root")
                 .collect()
         } else {
-            let wanted: HashSet<&str> = drive_ids.iter().map(|s| s.trim()).collect();
+            let wanted: HashSet<&str> = drive_ids
+                .iter()
+                .map(String::as_str)
+                .map(str::trim)
+                .collect();
             all_drives
                 .into_iter()
                 .filter(|d| wanted.contains(d.drive_id.as_str()))
