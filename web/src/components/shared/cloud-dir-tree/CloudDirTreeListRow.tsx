@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from 'react';
 import { ChevronRight, Folder } from 'lucide-react';
 import { PathDisplay } from '../../ui/PathDisplay';
 import { btnGhostCls } from '../../ui/styles';
@@ -6,24 +7,39 @@ import { formatDirectoryActionLabels, type CloudDirTreeNode } from './types';
 interface CloudDirTreeListRowProps<TNode extends CloudDirTreeNode> {
   dir: TNode;
   checked: boolean;
+  isActive: boolean;
   enterLabel: string;
   onToggleSelect?: (item: TNode) => void;
   onEnterDir: (item: TNode) => void;
+  onActivate: () => void;
+  onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void;
+  itemRef?: (el: HTMLDivElement | null) => void;
 }
 
 export function CloudDirTreeListRow<TNode extends CloudDirTreeNode>({
   dir,
   checked,
+  isActive,
   enterLabel,
   onToggleSelect,
   onEnterDir,
+  onActivate,
+  onKeyDown,
+  itemRef,
 }: CloudDirTreeListRowProps<TNode>) {
   const { selectAriaLabel, enterAriaLabel } = formatDirectoryActionLabels(dir.name, enterLabel);
 
   return (
     <div
-      role="listitem"
-      className="flex items-center justify-between gap-2 py-2 px-1 hover:bg-surface-subtle/50"
+      ref={itemRef}
+      role="treeitem"
+      tabIndex={isActive ? 0 : -1}
+      aria-label={dir.name}
+      aria-expanded={dir.is_dir ? false : undefined}
+      aria-selected={onToggleSelect ? checked : undefined}
+      onFocus={onActivate}
+      onKeyDown={onKeyDown}
+      className="flex items-center justify-between gap-2 py-2 px-1 rounded-md hover:bg-surface-subtle/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500/40"
     >
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
         {onToggleSelect && (

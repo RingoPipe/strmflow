@@ -437,4 +437,71 @@ describe('useCloudTreeBrowser', () => {
     expect(await pReject).toBe(false);
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it('clears stale items and breadcrumbs when switching drives and supports error state with retry', async () => {
+    const onError = vi.fn();
+    const loader = vi
+      .fn<CloudTreeNodeLoader<SimpleNode>>()
+      .mockResolvedValueOnce({
+        currentPath: '/Movies',
+        items: [{ id: 'f-1', name: 'Movies', is_dir: true }],
+      })
+      .mockRejectedValueOnce(new Error('Drive 2 unavailable'))
+      .mockResolvedValueOnce({
+        currentPath: '/',
+        items: [{ id: 'f-2', name: 'Series', is_dir: true }],
+      });
+
+    const { result } = renderHook(() => useCloudTreeBrowser({ loader, onError }));
+
+    // retry before any browse is a safe no-op
+    await act(async () => {
+      expect(await result.current.retry()).toBe(false);
+    });
+
+    // whitespace-only rootId is rejected
+    await act(async () => {
+      expect(await result.current.browse('   ', 'Blank')).toBe(false);
+    });
+    expect(loader).not.toHaveBeenCalled();
+
+    // Browse drive 1 nested folder directly (seeds root breadcrumb)
+    await act(async () => {
+      expect(await result.current.browse('drv-1', 'Drive 1', 'f-movies', 'Movies')).toBe(true);
+    });
+    expect(result.current.breadcrumbs).toEqual([
+      { id: 'drv-1', name: 'Drive 1' },
+      { id: 'f-movies', name: 'Movies' },
+    ]);
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.error).toBeNull();
+
+    // Switch to drive 2 which fails -> stale drive 1 items/breadcrumbs are cleared and error is exposed
+    await act(async () => {
+      expect(await result.current.browse('drv-2', 'Drive 2')).toBe(false);
+    });
+    expect(result.current.rootId).toBe('drv-2');
+    expect(result.current.items).toEqual([]);
+    expect(result.current.breadcrumbs).toEqual([]);
+    expect(result.current.currentPath).toBe('/');
+    expect(result.current.error).toBe('Drive 2 unavailable');
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // Retry re-runs the failed drive 2 browse and clears error on success
+    await act(async () => {
+      expect(await result.current.retry()).toBe(true);
+    });
+    expect(result.current.error).toBeNull();
+    expect(result.current.items).toEqual([{ id: 'f-2', name: 'Series', is_dir: true }]);
+    expect(result.current.breadcrumbs).toEqual([{ id: 'drv-2', name: 'Drive 2' }]);
+
+    // After reset, retry is a no-op
+    act(() => {
+      result.current.reset();
+    });
+    expect(result.current.error).toBeNull();
+    await act(async () => {
+      expect(await result.current.retry()).toBe(false);
+    });
+  });
 });

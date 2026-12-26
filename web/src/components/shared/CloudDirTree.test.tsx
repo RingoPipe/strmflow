@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -68,8 +68,16 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
       />
     );
 
-    const dirList = screen.getByRole('list', { name: '云端目录列表' });
-    expect(within(dirList).getAllByRole('listitem')).toHaveLength(2);
+    const dirTree = screen.getByRole('tree', { name: '云端目录列表' });
+    expect(dirTree).toHaveAttribute('aria-multiselectable', 'true');
+    const treeItems = within(dirTree).getAllByRole('treeitem');
+    expect(treeItems).toHaveLength(2);
+    expect(treeItems[0]).toHaveAttribute('aria-expanded', 'false');
+    expect(treeItems[0]).toHaveAttribute('aria-selected', 'true');
+    expect(treeItems[0]).toHaveAttribute('tabindex', '0');
+    expect(treeItems[1]).toHaveAttribute('aria-expanded', 'false');
+    expect(treeItems[1]).toHaveAttribute('aria-selected', 'false');
+    expect(treeItems[1]).toHaveAttribute('tabindex', '-1');
 
     const checkboxes = screen.getAllByRole('checkbox');
     expect(checkboxes).toHaveLength(2);
@@ -349,5 +357,140 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
       />
     );
     expect(screen.getByText('表格无数据')).toHaveAttribute('colspan', '2');
+  });
+
+  it('supports keyboard tree navigation (ArrowDown/Up/Home/End/Right/Left/Enter/Space) and clamps roving tabindex', async () => {
+    const user = userEvent.setup();
+    const onNavigateBreadcrumb = vi.fn();
+    const onToggleSelect = vi.fn();
+    const onEnterDir = vi.fn();
+
+    const items: CloudDirTreeNode[] = [
+      { id: 'dir-1', name: 'Alpha', is_dir: true },
+      { id: 'dir-2', name: 'Beta', is_dir: true },
+      { id: 'file-3', name: 'Notes.txt', is_dir: false },
+    ];
+
+    const { rerender } = render(
+      <CloudDirTree
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={items}
+        isItemSelected={(item) => item.id === 'dir-2'}
+        onToggleSelect={onToggleSelect}
+        onEnterDir={onEnterDir}
+      />
+    );
+
+    const treeItems = screen.getAllByRole('treeitem');
+    expect(treeItems[0]).toHaveAttribute('tabindex', '0');
+    expect(treeItems[2]).not.toHaveAttribute('aria-expanded');
+
+    act(() => {
+      treeItems[0].focus();
+    });
+    await user.keyboard('{ArrowDown}');
+    expect(treeItems[1]).toHaveFocus();
+    expect(treeItems[1]).toHaveAttribute('tabindex', '0');
+
+    await user.keyboard(' ');
+    expect(onToggleSelect).toHaveBeenCalledWith(items[1]);
+
+    await user.keyboard('{ArrowRight}');
+    expect(onEnterDir).toHaveBeenCalledWith(items[1]);
+
+    await user.keyboard('{Enter}');
+    expect(onEnterDir).toHaveBeenCalledTimes(2);
+
+    await user.keyboard('{ArrowLeft}');
+    expect(onNavigateBreadcrumb).toHaveBeenCalledWith(BREADCRUMBS[0]);
+
+    await user.keyboard('{End}');
+    expect(treeItems[2]).toHaveFocus();
+    // Entering a non-directory node via ArrowRight/Enter is a no-op
+    await user.keyboard('{ArrowRight}{Enter}');
+    expect(onEnterDir).toHaveBeenCalledTimes(2);
+
+    await user.keyboard('{Home}');
+    expect(treeItems[0]).toHaveFocus();
+
+    await user.keyboard('{ArrowUp}');
+    expect(treeItems[0]).toHaveFocus();
+
+    // Move focus to last item, then shrink items -> roving tabindex clamps to remaining last item
+    await user.keyboard('{End}');
+    expect(treeItems[2]).toHaveFocus();
+    rerender(
+      <CloudDirTree
+        breadcrumbs={[{ id: 'drv-1', name: 'Media Drive' }]}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={[items[0]]}
+        onToggleSelect={onToggleSelect}
+        onEnterDir={onEnterDir}
+      />
+    );
+    const remaining = screen.getByRole('treeitem');
+    expect(remaining).toHaveAttribute('tabindex', '0');
+    act(() => {
+      remaining.focus();
+    });
+    // ArrowLeft at root breadcrumb (length 1) is a safe no-op
+    await user.keyboard('{ArrowLeft}');
+    expect(onNavigateBreadcrumb).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders accessible error and retry states in both list and table variants without axe violations', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+
+    const { container, rerender } = render(
+      <CloudDirTree
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={vi.fn()}
+        items={[]}
+        error="加载云端目录失败"
+        onRetry={onRetry}
+        retryLabel="重新加载"
+        onEnterDir={vi.fn()}
+      />
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('加载云端目录失败');
+    await user.click(screen.getByRole('button', { name: '重新加载' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    const listResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(listResults.violations).toEqual([]);
+
+    rerender(
+      <CloudDirTree<CloudDirTreeNode>
+        variant="table"
+        colSpan={2}
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={vi.fn()}
+        items={[]}
+        error="网盘连接超时"
+        onRetry={onRetry}
+        tableHead={
+          <tr>
+            <th scope="col">名称</th>
+            <th scope="col">ID</th>
+          </tr>
+        }
+        renderRow={(item) => <tr key={item.id} />}
+      />
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('网盘连接超时');
+    await user.click(screen.getByRole('button', { name: '重试' }));
+    expect(onRetry).toHaveBeenCalledTimes(2);
+
+    const tableResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(tableResults.violations).toEqual([]);
   });
 });

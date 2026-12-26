@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { PathRule, RegexMappingRule } from '../../types/common';
+import { integrationsApi } from '../../api/integrations';
 import { installFetchRouter, jsonResponse } from '../../test/fixtures';
 import { HeadersEditor, PathRulesEditor, RegexRulesEditor } from './RuleEditors';
 
@@ -376,5 +377,146 @@ describe('HeadersEditor', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /添加请求头/ }));
     expect(onChange).toHaveBeenLastCalledWith({ 'X-Header-1': '' });
+  });
+
+  it('blocks duplicate key renames without data loss and announces invalid header names/values', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+
+    const { container, rerender } = render(
+      <HeadersEditor
+        headers={{ Authorization: 'Bearer 1', 'X-Custom': 'v1' }}
+        onChange={onChange}
+      />
+    );
+
+    // Attempt to rename X-Custom to exact existing key Authorization
+    const key2 = screen.getByLabelText('Header 名称 2');
+    await user.clear(key2);
+    // Re-render with original props simulating controlled parent; directly fire colliding rename
+    rerender(
+      <HeadersEditor
+        headers={{ Authorization: 'Bearer 1', Authorizatio: 'v1' }}
+        onChange={onChange}
+      />
+    );
+    onChange.mockClear();
+    await user.type(screen.getByLabelText('Header 名称 2'), 'n');
+    expect(onChange).not.toHaveBeenCalled();
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('已存在');
+    expect(screen.getByLabelText('Header 名称 2')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('Header 名称 2')).toHaveAttribute('aria-describedby', alert.id);
+
+    // Case-insensitive duplicate, illegal token characters, and CRLF value
+    rerender(
+      <HeadersEditor
+        headers={{
+          Authorization: 'Bearer 1',
+          authorization: 'Bearer 2',
+          'Bad Header': 'line1\nline2',
+        }}
+        onChange={onChange}
+      />
+    );
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts.some((el) => el.textContent?.includes('存在重复的请求头名称'))).toBe(true);
+    expect(alerts.some((el) => el.textContent?.includes('请求头名称包含非法字符'))).toBe(true);
+    expect(screen.getByLabelText('Header 值 3')).toHaveAttribute('aria-invalid', 'true');
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
+});
+
+describe('RuleEditors boundary validation and tester keyboard/abort hardening', () => {
+  it('announces invalid/duplicate PathRules with aria-invalid and handles nullish rules safely', async () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <PathRulesEditor rules={null as unknown as PathRule[]} onChange={onChange} />
+    );
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+
+    rerender(
+      <PathRulesEditor
+        rules={[
+          { from_prefix: '/gd/movies', to_prefix: '/mnt/movies' },
+          { from_prefix: '/gd/movies', to_prefix: '/mnt/dup' },
+          { from_prefix: '   ', to_prefix: '/mnt/empty' },
+        ]}
+        onChange={onChange}
+      />
+    );
+
+    const dupInput = screen.getByLabelText('源路径前缀 2');
+    const blankInput = screen.getByLabelText('源路径前缀 3');
+    expect(dupInput).toHaveAttribute('aria-invalid', 'true');
+    expect(blankInput).toHaveAttribute('aria-invalid', 'true');
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(2);
+    expect(alerts[0]).toHaveTextContent('存在重复的源路径前缀');
+    expect(alerts[1]).toHaveTextContent('源路径前缀不能为空');
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
+
+  it('announces malformed and duplicate RegexRules, supports Enter preview, validates empty samplePath, and aborts in-flight preview on unmount', async () => {
+    const user = userEvent.setup();
+    let capturedSignal: AbortSignal | undefined;
+    const previewSpy = vi
+      .spyOn(integrationsApi, 'previewRegexRules')
+      .mockImplementation((_payload, opts) => {
+        capturedSignal = opts?.signal;
+        return new Promise(() => {});
+      });
+
+    try {
+      const { container, unmount } = render(
+        <RegexRulesEditor
+          rules={[
+            { regex: '(?i)^/anime/(.*)$', replacement: '/a/$1' },
+            { regex: '^/broken(', replacement: '/b/$1' },
+            { regex: '(?i)^/anime/(.*)$', replacement: '/c/$1' },
+          ]}
+          onChange={vi.fn()}
+        />
+      );
+
+      expect(screen.getByLabelText('正则表达式 1')).not.toHaveAttribute('aria-invalid');
+      const brokenInput = screen.getByLabelText('正则表达式 2');
+      const dupInput = screen.getByLabelText('正则表达式 3');
+      expect(brokenInput).toHaveAttribute('aria-invalid', 'true');
+      expect(dupInput).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByText('正则表达式语法无效')).toHaveAttribute('role', 'alert');
+      expect(screen.getByText('存在重复的正则表达式')).toHaveAttribute('role', 'alert');
+
+      // Empty sample path shows inline alert without calling API
+      const sampleInput = screen.getByLabelText('测试路径');
+      await user.clear(sampleInput);
+      await user.keyboard('{Enter}');
+      expect(previewSpy).not.toHaveBeenCalled();
+      expect(sampleInput).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByText('请输入测试路径')).toBeInTheDocument();
+
+      // Typing a valid path and pressing Enter triggers preview and attaches AbortSignal
+      await user.type(sampleInput, '/anime/ep1.mkv{Enter}');
+      expect(previewSpy).toHaveBeenCalledTimes(1);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      const axeResults = await axe.run(container, {
+        rules: { 'color-contrast': { enabled: false } },
+      });
+      expect(axeResults.violations).toEqual([]);
+
+      unmount();
+      expect(capturedSignal?.aborted).toBe(true);
+    } finally {
+      previewSpy.mockRestore();
+    }
   });
 });
