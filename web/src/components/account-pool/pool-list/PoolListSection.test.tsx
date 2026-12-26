@@ -484,4 +484,88 @@ describe('PoolListSection', () => {
       '受限网盘：剧集盘（读取受限）· 点击重置健康可立即恢复'
     );
   });
+
+  it('covers zero-node bound drive title, read-only concurrent pool summary, empty email fallback, and loading action spinners', async () => {
+    const user = userEvent.setup();
+    const viewerAcc = makeAccount({
+      id: 'sa-viewer',
+      name: 'Viewer SA',
+      email: '',
+      auth_type: 'service_account',
+      read_only_lock: false,
+    });
+    const pool = makePool({
+      id: 'pool-ro',
+      name: '只读并发池',
+      account_ids: ['sa-viewer'],
+    });
+    const zeroNodeDrive = makeDrive({
+      drive_id: 'drv-zero',
+      drive_name: '空盘',
+      pool_id: 'pool-ro',
+      total_nodes: 0,
+    });
+    const roleMap = new Map<string, AccountDriveRole>([
+      [
+        'sa-viewer::drv-zero',
+        {
+          account_id: 'sa-viewer',
+          drive_id: 'drv-zero',
+          role: 'viewer',
+          can_read: true,
+          can_upload: false,
+          can_trash_move: false,
+          error: '',
+          checked_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    ]);
+
+    const ctrl = createMockController({
+      accounts: [viewerAcc],
+      pools: [pool],
+      drives: [zeroNodeDrive],
+      roleMap,
+      probingRolesPoolId: 'pool-ro',
+      testingPoolId: 'pool-ro',
+      loadingCopyPoolId: 'pool-ro',
+    });
+
+    const { rerender } = render(<PoolListSection ctrl={ctrl} />);
+
+    // Zero-node bound drive uses the non-recommended title without node count
+    expect(screen.getByTitle('已绑定 1 个网盘')).toBeInTheDocument();
+    // Read-only concurrent pool summary branch
+    expect(
+      screen.getByText('只读并发池（可并发拉树与拉元数据；如需云端去重请另配「内容管理员」SA）')
+    ).toBeInTheDocument();
+    // Empty email falls back to '-' and missing health defaults to 0 metrics
+    expect(screen.getByText('-')).toBeInTheDocument();
+    expect(screen.getByText('0 错')).toBeInTheDocument();
+    // Loading flags disable probe/test buttons and show loading label in menu
+    expect(screen.getByRole('button', { name: /检测网盘权限/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /批量测活/ })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: '更多号池操作：只读并发池' }));
+    expect(await screen.findByRole('menuitem', { name: '加载 SA 邮箱中...' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+
+    // Selected drive missing from drives falls back to '目标盘' in empty role hint
+    rerender(
+      <PoolListSection
+        ctrl={createMockController({
+          accounts: [viewerAcc],
+          pools: [pool],
+          drives: [zeroNodeDrive],
+          roleMap: new Map(),
+          selectedRoleDriveByPool: { 'pool-ro': 'drv-missing' },
+        })}
+      />
+    );
+    expect(
+      screen.getByText('点击右上角「检测网盘权限」识别各成员在「目标盘」中的真实角色')
+    ).toBeInTheDocument();
+  });
 });

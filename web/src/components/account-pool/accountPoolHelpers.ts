@@ -55,7 +55,18 @@ export function buildAccountMap(accounts: GoogleAccount[]): Map<string, GoogleAc
 export function readCollapsedPoolsStorage(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(COLLAPSED_POOLS_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'boolean') {
+        result[key] = value;
+      }
+    }
+    return result;
   } catch {
     return {};
   }

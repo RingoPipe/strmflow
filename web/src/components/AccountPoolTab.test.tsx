@@ -11,6 +11,7 @@ import {
   makePool,
 } from '../test/fixtures';
 import { AccountPoolTab } from './AccountPoolTab';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 
 function makeHealth(overrides: Partial<AccountHealthSnapshot> = {}): AccountHealthSnapshot {
   return {
@@ -526,6 +527,87 @@ describe('AccountPoolTab', () => {
       expect(getToasts()).toContainEqual(
         expect.objectContaining({ type: 'error', text: '数据库写入锁定' })
       );
+    });
+    await user.click(screen.getByRole('button', { name: '取消' }));
+  });
+
+  it('opens and closes lazy PoolAuthAndCleanupModal and InvalidAccountAuditModal from menu and delete modal', async () => {
+    const user = userEvent.setup();
+    const sa1 = makeAccount({
+      id: 'sa-1',
+      name: 'sf-sa-01',
+      email: 'sf-sa-01@proj.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+    });
+    const oauth1 = makeAccount({
+      id: 'oa-1',
+      name: 'Owner OAuth',
+      email: 'owner@example.com',
+      auth_type: 'oauth',
+    });
+    const pool = makePool({ id: 'pool-1', name: '运维号池', account_ids: ['sa-1'] });
+    const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Movies TD', pool_id: 'pool-1' });
+
+    installFetchRouter({
+      'GET /api/accounts': () => [sa1, oauth1],
+      'GET /api/pools': () => ({ pools: [pool], health: [], drive_roles: [] }),
+      'GET /api/overview': () => ({}),
+      'GET /api/pools/pool-1/invalid-audit': () => ({
+        pool_id: 'pool-1',
+        total_accounts: 1,
+        healthy_count: 1,
+        dead_count: 0,
+        dangling_ids: [],
+        items: [],
+      }),
+      'POST /api/accounts/audit-invalid': () => ({
+        pool_id: 'pool-1',
+        total_accounts: 1,
+        healthy_count: 1,
+        dead_count: 0,
+        dangling_ids: [],
+        items: [],
+      }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <AccountPoolTab accounts={[sa1, oauth1]} pools={[pool]} healthList={[]} drives={[drive]} />
+      </ConfirmProvider>
+    );
+
+    // Open PoolAuthAndCleanupModal via row menu
+    await user.click(screen.getByRole('button', { name: '更多号池操作：运维号池' }));
+    await user.click(await screen.findByRole('menuitem', { name: '授权与清理' }));
+    expect(
+      await screen.findByText('号池授权与清理 · 运维号池', {}, { timeout: 5000 })
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    await waitFor(() => {
+      expect(screen.queryByText('号池授权与清理 · 运维号池')).not.toBeInTheDocument();
+    });
+
+    // Open PoolAuthAndCleanupModal in cleanup tab from PoolDeleteModal
+    await user.click(screen.getByRole('button', { name: '更多号池操作：运维号池' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除号池' }));
+    await user.click(screen.getByRole('button', { name: /打开云端与本地清理/ }));
+    expect(
+      await screen.findByText('号池授权与清理 · 运维号池', {}, { timeout: 5000 })
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    await waitFor(() => {
+      expect(screen.queryByText('号池授权与清理 · 运维号池')).not.toBeInTheDocument();
+    });
+
+    // Open InvalidAccountAuditModal via row menu and close it
+    await user.click(screen.getByRole('button', { name: '更多号池操作：运维号池' }));
+    await user.click(await screen.findByRole('menuitem', { name: '清理无效号' }));
+    expect(
+      await screen.findByText('无效账号巡检与清理 · 号池「运维号池」', {}, { timeout: 5000 })
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    await waitFor(() => {
+      expect(screen.queryByText('无效账号巡检与清理 · 号池「运维号池」')).not.toBeInTheDocument();
     });
   });
 });

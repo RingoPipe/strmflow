@@ -196,4 +196,70 @@ describe('poolListHelpers', () => {
     });
     expect(draft.account_ids).not.toBe(pool.account_ids);
   });
+
+  it('handles unrecognized roles, disabled writable accounts, and empty drive ID in computeRoleBreakdown', () => {
+    const members = [
+      makeAccount({ id: 'm1', enabled: false, read_only_lock: false }),
+      makeAccount({ id: 'm2', enabled: true, read_only_lock: false }),
+    ];
+    const roleMap = new Map<string, AccountDriveRole>([
+      ['m1::d1', makeRole('m1', 'd1', { role: 'content_manager', can_trash_move: true })],
+      ['m2::d1', makeRole('m2', 'd1', { role: 'unexpected_role', can_trash_move: false })],
+    ]);
+
+    expect(computeRoleBreakdown(members, 'd1', roleMap)).toEqual({
+      roleMgr: 0,
+      roleCm: 1,
+      roleContrib: 0,
+      roleViewer: 0,
+      roleNoAccess: 0,
+      roleUnknown: 1,
+      writableUnlocked: 0,
+      cloudWritableLocked: 0,
+    });
+
+    expect(computeRoleBreakdown(members, '', roleMap)).toEqual({
+      roleMgr: 0,
+      roleCm: 0,
+      roleContrib: 0,
+      roleViewer: 0,
+      roleNoAccess: 0,
+      roleUnknown: 2,
+      writableUnlocked: 0,
+      cloudWritableLocked: 0,
+    });
+  });
+
+  it('excludes healthy accounts with denied_drives when checking overall or matching drive availability', () => {
+    const members = [
+      makeAccount({ id: 'a1', enabled: true }),
+      makeAccount({ id: 'a2', enabled: true }),
+    ];
+    const healthMap = new Map<string, AccountHealthSnapshot>([
+      ['a1', makeHealth('a1', { status: 'healthy', denied_drives: ['drv-1'] })],
+      ['a2', makeHealth('a2', { status: 'healthy', denied_drives: undefined })],
+    ]);
+
+    expect(countHealthyMembers(members, healthMap)).toBe(1);
+    expect(countHealthyMembers(members, healthMap, 'drv-1')).toBe(1);
+    expect(countHealthyMembers(members, healthMap, 'drv-2')).toBe(2);
+  });
+
+  it('returns empty drive selection when no drives exist or bound drives have zero nodes', () => {
+    const pool = makePool({ id: 'pool-empty' });
+    expect(resolvePoolDrives(pool, [])).toEqual({
+      boundDrives: [],
+      selectableDrives: [],
+      activeRoleDriveId: '',
+      activeRoleDrive: undefined,
+      maxBoundNodes: 0,
+      poolRec: null,
+    });
+
+    const zeroNodeDrive = makeDrive({ drive_id: 'd0', pool_id: 'pool-empty', total_nodes: 0 });
+    const sel = resolvePoolDrives(pool, [zeroNodeDrive]);
+    expect(sel.boundDrives).toEqual([zeroNodeDrive]);
+    expect(sel.maxBoundNodes).toBe(0);
+    expect(sel.poolRec).toBeNull();
+  });
 });

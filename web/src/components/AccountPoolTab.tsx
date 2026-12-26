@@ -73,11 +73,11 @@ export function AccountPoolTab({
               >
                 {ctrl.allCollapsed ? (
                   <>
-                    <ChevronsUpDown className="h-3.5 w-3.5" /> 全部展开
+                    <ChevronsUpDown className="h-3.5 w-3.5" aria-hidden="true" /> 全部展开
                   </>
                 ) : (
                   <>
-                    <ChevronsDownUp className="h-3.5 w-3.5" /> 全部折叠
+                    <ChevronsDownUp className="h-3.5 w-3.5" aria-hidden="true" /> 全部折叠
                   </>
                 )}
               </button>
@@ -87,10 +87,10 @@ export function AccountPoolTab({
               onClick={() => void refreshAccountsDomain()}
               className={btnSecondaryCls}
             >
-              <RefreshCw className="h-3.5 w-3.5" /> 刷新状态
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 刷新状态
             </button>
             <button type="button" onClick={ctrl.openNewPool} className={btnPrimaryCls}>
-              <Plus className="h-3.5 w-3.5" /> 新建号池
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 新建号池
             </button>
           </div>
         }
