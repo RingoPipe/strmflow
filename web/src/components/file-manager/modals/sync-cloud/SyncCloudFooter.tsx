@@ -34,9 +34,9 @@ export function SyncCloudFooter({
           className={btnSecondaryCls}
         >
           {running ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <Play className="h-3.5 w-3.5" />
+            <Play className="h-3.5 w-3.5" aria-hidden="true" />
           )}
           先预演 (Dry-Run)
         </button>
@@ -47,9 +47,9 @@ export function SyncCloudFooter({
           className={btnPrimaryCls}
         >
           {running ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <FolderSync className="h-3.5 w-3.5" />
+            <FolderSync className="h-3.5 w-3.5" aria-hidden="true" />
           )}
           开始同步
         </button>

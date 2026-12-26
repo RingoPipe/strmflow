@@ -4,13 +4,21 @@ import { inputCls, selectCls } from '../../../ui/styles';
 import { SyncCloudLinkFields } from './SyncCloudLinkFields';
 import type { SyncCloudAdvancedFieldsProps } from './types';
 
+function isStrmMode(value: string): value is StrmMode {
+  return value === 'local' || value === 'cloud';
+}
+
 export function SyncCloudAdvancedFields({ state, setField }: SyncCloudAdvancedFieldsProps) {
   return (
     <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-border-subtle">
       <FormField label="STRM 模式">
         <FieldSelect
           value={state.strmMode}
-          onChange={(e) => setField('strmMode', e.target.value as StrmMode)}
+          onChange={(e) => {
+            if (isStrmMode(e.target.value)) {
+              setField('strmMode', e.target.value);
+            }
+          }}
           className={selectCls}
         >
           <option value="local">本地挂载路径 (local)</option>
@@ -51,7 +59,7 @@ export function SyncCloudAdvancedFields({ state, setField }: SyncCloudAdvancedFi
         />
       </FormField>
       <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-5 pt-1">
-        <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+        <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
           <input
             type="checkbox"
             checked={state.forceOverwriteStrm}
@@ -60,7 +68,7 @@ export function SyncCloudAdvancedFields({ state, setField }: SyncCloudAdvancedFi
           />
           强制覆盖已存在的同名 STRM
         </label>
-        <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+        <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
           <input
             type="checkbox"
             checked={state.skipBdmv}

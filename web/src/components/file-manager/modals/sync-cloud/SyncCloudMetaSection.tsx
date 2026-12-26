@@ -3,6 +3,19 @@ import { FieldInput, FieldSelect, FormField } from '../../../ui/FormControls';
 import { inputCls, selectCls } from '../../../ui/styles';
 import type { SyncCloudFormFields, SyncCloudState } from '../useSyncCloudModal';
 
+function isMetaConflictPolicy(value: string): value is MetaConflictPolicy {
+  return (
+    value === 'keep_local' ||
+    value === 'cloud_overwrite' ||
+    value === 'newer_wins' ||
+    value === 'local_upload'
+  );
+}
+
+function isMetaDownloadSource(value: string): value is MetaDownloadSource {
+  return value === 'drive_api' || value === 'local_mount';
+}
+
 export function SyncCloudMetaSection({
   state,
   setField,
@@ -16,10 +29,10 @@ export function SyncCloudMetaSection({
   return (
     <div className="rounded-lg border border-border-subtle p-3.5 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
+        <div className="text-xs font-semibold text-ink-primary">
           元数据处理策略（NFO / 海报 / 字幕）
         </div>
-        <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-zinc-300 cursor-pointer">
+        <label className="inline-flex items-center gap-2 text-xs font-medium text-ink-secondary cursor-pointer">
           <input
             type="checkbox"
             checked={state.downloadMeta}
@@ -35,7 +48,11 @@ export function SyncCloudMetaSection({
           <FormField label="本地与云端冲突策略">
             <FieldSelect
               value={state.conflictPolicy}
-              onChange={(e) => setField('conflictPolicy', e.target.value as MetaConflictPolicy)}
+              onChange={(e) => {
+                if (isMetaConflictPolicy(e.target.value)) {
+                  setField('conflictPolicy', e.target.value);
+                }
+              }}
               className={selectCls}
             >
               <option value="keep_local">保留本地（仅补全本地缺失项）</option>
@@ -47,7 +64,11 @@ export function SyncCloudMetaSection({
           <FormField label="元数据下载来源">
             <FieldSelect
               value={state.metaSource}
-              onChange={(e) => setField('metaSource', e.target.value as MetaDownloadSource)}
+              onChange={(e) => {
+                if (isMetaDownloadSource(e.target.value)) {
+                  setField('metaSource', e.target.value);
+                }
+              }}
               className={selectCls}
             >
               <option value="drive_api">Google Drive API 直下（支持多 SA 并发）</option>

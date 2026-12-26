@@ -34,9 +34,9 @@ export function LocalOrganizeFooter({
           className={btnSecondaryCls}
         >
           {loading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           )}
           重新预演
         </button>
@@ -47,9 +47,9 @@ export function LocalOrganizeFooter({
           className={`${btnDangerCls} lg:h-9 px-3.5 text-[13px]`}
         >
           {executing ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           )}
           确认清理 ({totalFound})
         </button>

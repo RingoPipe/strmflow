@@ -28,7 +28,7 @@ export function BatchRenameReplacePanel({
         />
       </FormField>
       <div className="sm:col-span-2 flex flex-wrap items-center gap-5 pt-1">
-        <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+        <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
           <input
             type="checkbox"
             checked={ruleState.useRegex}
@@ -37,7 +37,7 @@ export function BatchRenameReplacePanel({
           />
           启用正则表达式
         </label>
-        <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+        <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
           <input
             type="checkbox"
             checked={ruleState.caseSensitive}
@@ -46,7 +46,7 @@ export function BatchRenameReplacePanel({
           />
           区分大小写
         </label>
-        <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+        <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
           <input
             type="checkbox"
             checked={ruleState.includeExt}

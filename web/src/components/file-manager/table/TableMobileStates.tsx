@@ -32,7 +32,7 @@ export function TableMobileStates({ displayState }: TableMobileStatesProps) {
     return (
       <div className="py-10 px-4 text-center space-y-3">
         <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-surface-warning border border-border-warning text-ink-warning">
-          <FolderPlus className="h-5 w-5" />
+          <FolderPlus className="h-5 w-5" aria-hidden="true" />
         </div>
         <div className="text-sm font-semibold text-ink-primary">本地目录尚未创建</div>
         <p className="text-xs text-ink-muted leading-relaxed break-all">{activeMedium.root_path}</p>
@@ -67,7 +67,7 @@ export function TableMobileStates({ displayState }: TableMobileStatesProps) {
               onClick={() => void refreshCurrent(false)}
               className={btnSecondaryCls}
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               重新加载
             </button>
           }

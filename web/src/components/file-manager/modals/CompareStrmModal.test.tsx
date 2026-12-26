@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
@@ -313,5 +314,57 @@ describe('CompareStrmModal', () => {
     expect(orphanBtn.querySelector('[data-path-tail]')?.textContent).toContain('S01E27');
     await user.click(orphanBtn);
     expect(await screen.findByRole('tooltip')).toHaveTextContent(longOrphan);
+  });
+
+  it('guards against concurrent generate clicks, falls back to result local_strm_dir, handles unmount safely, and passes axe-core', async () => {
+    const user = userEvent.setup();
+    let resolveSync!: (resp: FmSyncSelectedResp) => void;
+
+    vi.spyOn(fileManagerApi, 'fmCompareStrm').mockResolvedValue(
+      makeCompareResp({
+        local_strm_dir: '/fallback/strm/Movies',
+        missing_local: [{ node_id: 'n1', rel_path: 'FilmA.mkv', size: 1024 }],
+      })
+    );
+    const syncSpy = vi.spyOn(fileManagerApi, 'fmSync').mockImplementation(
+      () =>
+        new Promise<FmSyncSelectedResp>((resolve) => {
+          resolveSync = resolve;
+        })
+    );
+
+    const { unmount } = render(
+      <ConfirmProvider>
+        <CompareStrmModal
+          driveId="drv-1"
+          folderId="folder-1"
+          cloudPath="/Movies"
+          tasks={[makeTask({ id: 't1', drive_id: 'drv-1', strm_output_dir: '' })]}
+          onClose={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByText('FilmA.mkv')).toBeInTheDocument();
+
+    const axeResults = await axe.run(screen.getByRole('dialog'), {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+
+    const generateBtn = screen.getByRole('button', { name: /补生成缺失 STRM/ });
+    await user.click(generateBtn);
+    expect(generateBtn).toBeDisabled();
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+    expect(syncSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        output_dir: '/fallback/strm/Movies',
+      })
+    );
+
+    // Unmount while sync is still in flight; resolving afterward should not throw
+    unmount();
+    resolveSync(makeSyncResp({ succeeded: 1 }));
+    await Promise.resolve();
   });
 });

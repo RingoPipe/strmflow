@@ -32,7 +32,7 @@ export function TemplateTokenEditor({
           aria-label="固定文本内容"
           value={token.value}
           onChange={(e) => onUpdate(index, { value: e.target.value })}
-          className="w-28 rounded border border-control-border bg-surface-subtle px-2 py-0.5 font-mono text-xs text-slate-800 dark:text-zinc-100"
+          className="w-28 rounded border border-control-border bg-surface-subtle px-2 py-0.5 font-mono text-xs text-ink-primary"
         />
       ) : (
         <>
@@ -44,7 +44,7 @@ export function TemplateTokenEditor({
               value={token.prefix ?? ''}
               onChange={(e) => onUpdate(index, { prefix: e.target.value })}
               placeholder="如 . 或 空格"
-              className="w-20 rounded border border-control-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-slate-800 dark:text-zinc-100"
+              className="w-20 rounded border border-control-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-ink-primary"
             />
           </label>
           <label className="inline-flex items-center gap-1 text-ink-muted">
@@ -55,10 +55,10 @@ export function TemplateTokenEditor({
               value={token.suffix ?? ''}
               onChange={(e) => onUpdate(index, { suffix: e.target.value })}
               placeholder="如 ) 或 ]"
-              className="w-20 rounded border border-control-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-slate-800 dark:text-zinc-100"
+              className="w-20 rounded border border-control-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-ink-primary"
             />
           </label>
-          <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-zinc-200 cursor-pointer">
+          <label className="inline-flex items-center gap-1.5 text-ink-secondary cursor-pointer">
             <input
               type="checkbox"
               checked={Boolean(token.optional)}

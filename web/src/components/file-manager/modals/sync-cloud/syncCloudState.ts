@@ -41,16 +41,13 @@ export interface SyncCloudState extends SyncCloudFormFields {
   result: FmSyncSelectedResp | null;
 }
 
-export type SetSyncFieldAction = {
-  [K in keyof SyncCloudFormFields]: {
-    type: 'SET_FIELD';
-    field: K;
-    value: SyncCloudFormFields[K];
-  };
-}[keyof SyncCloudFormFields];
+export interface SetSyncFieldsAction {
+  type: 'SET_FIELDS';
+  patch: Partial<SyncCloudFormFields>;
+}
 
 export type SyncCloudAction =
-  | SetSyncFieldAction
+  | SetSyncFieldsAction
   | { type: 'TOGGLE_ADVANCED' }
   | { type: 'APPLY_PRESET'; preset: SyncPresetKey; task?: SyncTask }
   | { type: 'SELECT_TASK'; taskId: string; task?: SyncTask }
@@ -125,8 +122,8 @@ export function serializeSyncEditableFields(state: SyncCloudState): string {
 
 export function syncCloudReducer(state: SyncCloudState, action: SyncCloudAction): SyncCloudState {
   switch (action.type) {
-    case 'SET_FIELD':
-      return { ...state, [action.field]: action.value };
+    case 'SET_FIELDS':
+      return { ...state, ...action.patch };
     case 'TOGGLE_ADVANCED':
       return { ...state, showAdvanced: !state.showAdvanced };
     case 'APPLY_PRESET': {

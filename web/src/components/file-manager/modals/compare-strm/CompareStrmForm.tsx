@@ -56,9 +56,9 @@ export function CompareStrmForm({
       </FormField>
       <button type="submit" disabled={loading} className={`${btnPrimaryCls} sm:mt-5`}>
         {loading ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
         ) : (
-          <RefreshCw className="h-3.5 w-3.5" />
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
         )}
         开始对照
       </button>

@@ -60,7 +60,7 @@ export function BatchRenameEpisodePanel({
         />
       </FormField>
       <div className="flex items-end pb-1.5">
-        <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+        <label className="inline-flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
           <input
             type="checkbox"
             checked={ruleState.keepTags}

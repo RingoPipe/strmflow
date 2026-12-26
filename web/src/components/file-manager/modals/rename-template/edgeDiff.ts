@@ -30,20 +30,20 @@ type GraphemeSegmenterConstructor = new (
   options?: { granularity?: 'grapheme' | 'word' | 'sentence' }
 ) => GraphemeSegmenter;
 
-type IntlWithSegmenter = typeof Intl & {
-  Segmenter?: GraphemeSegmenterConstructor;
-};
+function isSegmenterConstructor(value: unknown): value is GraphemeSegmenterConstructor {
+  return typeof value === 'function';
+}
 
 let cachedSegmenterCtor: GraphemeSegmenterConstructor | undefined;
 let cachedSegmenter: GraphemeSegmenter | null = null;
 
 export function segmentGraphemes(text: string): string[] {
-  const SegmenterCtor =
-    typeof Intl !== 'undefined' ? (Intl as IntlWithSegmenter).Segmenter : undefined;
-  if (typeof SegmenterCtor === 'function') {
-    if (cachedSegmenterCtor !== SegmenterCtor || cachedSegmenter === null) {
-      cachedSegmenterCtor = SegmenterCtor;
-      cachedSegmenter = new SegmenterCtor(undefined, { granularity: 'grapheme' });
+  const maybeSegmenter: unknown =
+    typeof Intl !== 'undefined' ? Reflect.get(Intl, 'Segmenter') : undefined;
+  if (isSegmenterConstructor(maybeSegmenter)) {
+    if (cachedSegmenterCtor !== maybeSegmenter || cachedSegmenter === null) {
+      cachedSegmenterCtor = maybeSegmenter;
+      cachedSegmenter = new maybeSegmenter(undefined, { granularity: 'grapheme' });
     }
     const graphemes: string[] = [];
     for (const { segment } of cachedSegmenter.segment(text)) {

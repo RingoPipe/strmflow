@@ -27,5 +27,5 @@ export function getStrmBannerToneClass(strmTargetExists?: boolean | null): strin
   if (strmTargetExists === false) {
     return 'border-border-warning bg-surface-warning/70 text-ink-warning';
   }
-  return 'border-border-default bg-surface-subtle text-slate-600 dark:text-zinc-300';
+  return 'border-border-default bg-surface-subtle text-ink-secondary';
 }

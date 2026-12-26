@@ -364,4 +364,54 @@ describe('useDragDropController', () => {
     expect(onDragPayloadChange).toHaveBeenCalledWith(null);
     expect(result.current.dropHighlight).toBeNull();
   });
+
+  it('no-ops dragOver and drop when dragPayload or activeMedium is missing, and stays silent on same-dir drop', () => {
+    const noPayload = setupDragDrop({ dragPayload: null });
+    const ev1 = createDragEvent();
+    act(() => {
+      noPayload.result.current.handleDragOverTarget(ev1, 'row:a', '/data/strm/A', '/data/strm/A');
+      noPayload.result.current.handleDropOnTarget(ev1, '/data/strm/A', '/data/strm/A');
+    });
+    expect(ev1.preventDefault).not.toHaveBeenCalled();
+    expect(noPayload.executeTransfer).not.toHaveBeenCalled();
+    noPayload.unmount();
+
+    const payload: FmDragPayload = {
+      srcPaneId: 'left',
+      srcMedium: 'local',
+      srcDriveId: '',
+      srcPath: '/data/strm/Movies',
+      srcReadOnly: false,
+      items: [{ id: fileEntry.id, name: 'Dune.mkv', path: fileEntry.path, is_dir: false }],
+    };
+
+    const noMedium = setupDragDrop({ activeMedium: null, dragPayload: payload });
+    const ev2Over = createDragEvent();
+    const ev2Drop = createDragEvent();
+    act(() => {
+      noMedium.result.current.handleDragOverTarget(
+        ev2Over,
+        'row:a',
+        '/data/strm/A',
+        '/data/strm/A'
+      );
+      noMedium.result.current.handleDropOnTarget(ev2Drop, '/data/strm/A', '/data/strm/A');
+    });
+    expect(ev2Over.preventDefault).not.toHaveBeenCalled();
+    expect(ev2Drop.preventDefault).toHaveBeenCalledTimes(1);
+    expect(noMedium.onDragPayloadChange).toHaveBeenCalledWith(null);
+    expect(noMedium.executeTransfer).not.toHaveBeenCalled();
+    noMedium.unmount();
+
+    const sameDir = setupDragDrop({ dragPayload: payload });
+    const toastCountBefore = getToasts().length;
+    const ev3 = createDragEvent();
+    act(() => {
+      sameDir.result.current.handleDropOnTarget(ev3, '/data/strm/Movies', '/data/strm/Movies');
+    });
+    expect(ev3.preventDefault).toHaveBeenCalled();
+    expect(sameDir.executeTransfer).not.toHaveBeenCalled();
+    expect(getToasts().length).toBe(toastCountBefore);
+    sameDir.unmount();
+  });
 });

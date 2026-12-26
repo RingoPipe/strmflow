@@ -69,9 +69,9 @@ export function AddCustomRootModal({
             className={btnPrimaryCls}
           >
             {saving ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <FolderPlus className="h-3.5 w-3.5" />
+              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             添加
           </button>

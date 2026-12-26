@@ -31,8 +31,7 @@ export function BatchRenameFooter({
           </span>
         ) : (
           <span>
-            将修改 <strong className="text-slate-800 dark:text-zinc-100">{changedCount}</strong> /{' '}
-            {totalCount} 项
+            将修改 <strong className="text-ink-primary">{changedCount}</strong> / {totalCount} 项
           </span>
         )}
       </div>
@@ -53,9 +52,9 @@ export function BatchRenameFooter({
           className={btnPrimaryCls}
         >
           {executing ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <Wand2 className="h-3.5 w-3.5" />
+            <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
           )}
           执行重命名 ({changedCount})
         </button>

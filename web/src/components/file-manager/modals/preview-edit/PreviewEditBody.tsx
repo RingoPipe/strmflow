@@ -51,7 +51,7 @@ export function PreviewEditBody({
   if (data?.preview_kind === 'image') {
     return (
       <div className="flex flex-col items-center gap-3">
-        <div className="w-full rounded-lg border border-border-default bg-slate-100/70 dark:bg-surface-canvas/60 p-3 flex items-center justify-center min-h-[260px]">
+        <div className="w-full rounded-lg border border-border-default bg-surface-subtle/70 dark:bg-surface-canvas/60 p-3 flex items-center justify-center min-h-[260px]">
           <img
             src={fileManagerApi.fmRawUrl({ medium, drive_id: driveId, item_id: item.id })}
             alt={data.name}
@@ -59,7 +59,7 @@ export function PreviewEditBody({
           />
         </div>
         <div className="flex items-center gap-3 text-xs text-ink-muted">
-          <ImageIcon className="h-3.5 w-3.5" />
+          <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{formatImageExtLabel(data.ext)}</span>
           <span>大小：{formatBytes(data.size)}</span>
         </div>
@@ -81,8 +81,8 @@ export function PreviewEditBody({
 
   return (
     <div className="rounded-lg border border-border-default bg-surface-subtle/50 p-6 text-center space-y-2">
-      <FileText className="h-8 w-8 mx-auto text-ink-muted" />
-      <div className="text-sm font-medium text-slate-800 dark:text-zinc-200">{data?.name}</div>
+      <FileText className="h-8 w-8 mx-auto text-ink-muted" aria-hidden="true" />
+      <div className="text-sm font-medium text-ink-primary">{data?.name}</div>
       <div className="text-xs text-ink-muted">
         类型：{data?.ext || '未知'} · 大小：{formatBytes(data?.size || 0)}
       </div>

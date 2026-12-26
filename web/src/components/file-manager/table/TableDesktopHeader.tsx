@@ -17,10 +17,14 @@ function SortArrow({
   showIdle?: boolean;
 }) {
   if (active) {
-    return asc ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />;
+    return asc ? (
+      <ArrowUp className="h-3 w-3" aria-hidden="true" />
+    ) : (
+      <ArrowDown className="h-3 w-3" aria-hidden="true" />
+    );
   }
   if (showIdle) {
-    return <ArrowUpDown className="h-3 w-3 opacity-40" />;
+    return <ArrowUpDown className="h-3 w-3 opacity-40" aria-hidden="true" />;
   }
   return null;
 }
@@ -29,6 +33,8 @@ export function TableDesktopHeader() {
   const { compact } = useFilePaneMeta();
   const { displayedEntries, sortKey, sortAsc, toggleSort } = useFilePaneSearch();
   const { selectedIds, toggleSelectAll } = useFilePaneSelectionContext();
+  const ariaSortFor = (key: 'name' | 'size' | 'modified_time') =>
+    sortKey === key ? (sortAsc ? 'ascending' : 'descending') : 'none';
 
   return (
     <thead className="sticky top-0 z-10 bg-surface-subtle/95 border-b border-border-subtle">
@@ -40,7 +46,7 @@ export function TableDesktopHeader() {
             onChange={toggleSelectAll}
           />
         </th>
-        <th scope="col" className="w-auto px-2 py-1 lg:py-1.5">
+        <th scope="col" aria-sort={ariaSortFor('name')} className="w-auto px-2 py-1 lg:py-1.5">
           <button
             type="button"
             onClick={() => toggleSort('name')}
@@ -50,7 +56,11 @@ export function TableDesktopHeader() {
             <SortArrow active={sortKey === 'name'} asc={sortAsc} showIdle />
           </button>
         </th>
-        <th scope="col" className="w-24 px-3 py-1 lg:py-1.5 text-right whitespace-nowrap">
+        <th
+          scope="col"
+          aria-sort={ariaSortFor('size')}
+          className="w-24 px-3 py-1 lg:py-1.5 text-right whitespace-nowrap"
+        >
           <button
             type="button"
             onClick={() => toggleSort('size')}
@@ -61,7 +71,11 @@ export function TableDesktopHeader() {
           </button>
         </th>
         {!compact && (
-          <th scope="col" className="w-40 px-4 py-1 lg:py-1.5 text-center whitespace-nowrap">
+          <th
+            scope="col"
+            aria-sort={ariaSortFor('modified_time')}
+            className="w-40 px-4 py-1 lg:py-1.5 text-center whitespace-nowrap"
+          >
             <button
               type="button"
               onClick={() => toggleSort('modified_time')}
