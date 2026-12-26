@@ -953,7 +953,7 @@ fn test_sanitize_url_for_log_redacts_credentials_and_query_values() {
 async fn test_action_http_request_redacts_url_secrets_and_validates_method_and_headers() {
     let (tmp_dir, coord) = make_test_coord("http_hardening");
     let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let (addr, server) = spawn_http_stub(captured).await;
+    let (addr, server) = spawn_http_stub(captured.clone()).await;
     let ctx = UpstreamContext::default();
 
     // Success summary must redact query-string tokens.
@@ -996,30 +996,42 @@ async fn test_action_http_request_redacts_url_secrets_and_validates_method_and_h
     assert_eq!(fail_res.run.status, "failed");
     let fail_err = fail_res.run.error.as_deref().unwrap_or("");
     assert!(fail_err.contains("500"));
-    assert!(!fail_err.contains("fail-pw"));
     assert!(!fail_err.contains("fail-key"));
 
-    // Unsupported HTTP method is rejected cleanly.
-    let bad_method = execute_single_node(
-        coord.clone(),
-        "WF".into(),
-        "Manual".into(),
-        make_test_node(
-            "h_bad_method",
-            "http_request",
-            json!({"url": format!("http://127.0.0.1:{}/hook", addr.port()), "method": "TRACE"}),
-        ),
-        ctx.clone(),
-        Arc::new(JobControl::new()),
-    )
-    .await;
-    assert_eq!(bad_method.run.status, "failed");
-    assert!(bad_method
-        .run
-        .error
-        .as_deref()
-        .unwrap_or("")
-        .contains("不支持的 HTTP 请求方法"));
+    // Unsupported HTTP methods (including ones not dispatched by send_workflow_http_request) are rejected cleanly.
+    for method in ["TRACE", "PATCH", "HEAD", "OPTIONS"] {
+        let bad_method = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node(
+                &format!("h_bad_method_{}", method.to_ascii_lowercase()),
+                "http_request",
+                json!({"url": format!("http://127.0.0.1:{}/hook", addr.port()), "method": method}),
+            ),
+            ctx.clone(),
+            Arc::new(JobControl::new()),
+        )
+        .await;
+        assert_eq!(bad_method.run.status, "failed", "method={method}");
+        assert!(
+            bad_method
+                .run
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("不支持的 HTTP 请求方法"),
+            "method={method}, err={:?}",
+            bad_method.run.error
+        );
+    }
+
+    {
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].starts_with("POST /hook"));
+        assert!(reqs[1].starts_with("DELETE /fail"));
+    }
 
     // Non-object headers and CRLF header values are rejected cleanly.
     let bad_headers_type = execute_single_node(

@@ -161,7 +161,7 @@ pub(crate) fn sanitize_url_for_log(raw: &str) -> String {
 fn validate_http_method(raw: &str) -> Result<String> {
     let method = raw.trim().to_ascii_uppercase();
     match method.as_str() {
-        "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" => Ok(method),
+        "GET" | "POST" | "PUT" | "DELETE" => Ok(method),
         _ => bail!("不支持的 HTTP 请求方法 '{}'", raw.trim()),
     }
 }
