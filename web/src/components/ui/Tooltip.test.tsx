@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -106,5 +106,28 @@ describe('Tooltip', () => {
 
     await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels pending open timer on Escape under default delayDuration so tooltip does not reopen', () => {
+    vi.useFakeTimers();
+    try {
+      render(<Tooltip text="默认延迟提示" label="延迟" />);
+      const trigger = screen.getByRole('button', { name: '延迟说明' });
+
+      fireEvent.pointerMove(trigger, { pointerType: 'mouse' });
+      fireEvent.pointerDown(trigger, { pointerType: 'mouse' });
+      fireEvent.click(trigger, { detail: 1 });
+      expect(screen.getByRole('tooltip')).toHaveTextContent('默认延迟提示');
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
