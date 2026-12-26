@@ -36,7 +36,8 @@ let currentBrandIcon: BrandIconId = readStoredBrandIcon();
 export function syncDocumentFavicon(id: BrandIconId, isDark?: boolean): void {
   if (typeof document === 'undefined' || !document.head) return;
   const href = buildBrandIconDataUri(id, resolveActiveTheme(isDark));
-  let link = document.getElementById('strmflow-favicon-svg') as HTMLLinkElement | null;
+  const existingById = document.getElementById('strmflow-favicon-svg');
+  let link = existingById?.tagName === 'LINK' ? (existingById as HTMLLinkElement) : null;
   if (!link) {
     link = document.querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]');
     if (link) {
@@ -75,7 +76,9 @@ export function setBrandIcon(raw?: string | null, opts?: { persistLocal?: boolea
   syncDocumentFavicon(next);
   if (next !== currentBrandIcon) {
     currentBrandIcon = next;
-    listeners.forEach((fn) => fn());
+    for (const fn of Array.from(listeners)) {
+      fn();
+    }
   }
   return next;
 }
@@ -87,7 +90,9 @@ export function resetBrandIconStoreForTest(): void {
   } catch {
     // Ignore storage access errors in test cleanup.
   }
-  listeners.forEach((fn) => fn());
+  for (const fn of Array.from(listeners)) {
+    fn();
+  }
 }
 
 function subscribeBrandIcon(listener: Listener): () => void {

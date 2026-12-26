@@ -20,13 +20,13 @@ const jobsListeners = new Set<() => void>();
 const announcementListeners = new Set<() => void>();
 
 function emitJobs() {
-  for (const listener of jobsListeners) {
+  for (const listener of Array.from(jobsListeners)) {
     listener();
   }
 }
 
 function emitAnnouncement() {
-  for (const listener of announcementListeners) {
+  for (const listener of Array.from(announcementListeners)) {
     listener();
   }
 }

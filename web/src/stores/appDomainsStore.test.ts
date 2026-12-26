@@ -340,5 +340,51 @@ describe('appDomainsStore', () => {
       expect(result.current?.server.debounce_seconds).toBe(42);
       unmount();
     });
+
+    it('discards saveAppConfig post-save state updates if resetAppDomainsStore runs while PUT is in flight', async () => {
+      const savedConfig = makeConfig({
+        server: { ...makeConfig().server, debounce_seconds: 99 },
+      });
+
+      let resolvePut!: (resp: Response) => void;
+      const overviewSpy = vi.fn(() => jsonResponse(makeOverview()));
+      fetchMock.mockImplementation((input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'PUT' && url === '/api/config') {
+          return new Promise<Response>((resolve) => {
+            resolvePut = resolve;
+          });
+        }
+        if (method === 'GET' && url === '/api/overview') {
+          return Promise.resolve(overviewSpy());
+        }
+        return Promise.resolve(jsonResponse({}));
+      });
+
+      const { result, unmount } = renderHook(() => useAppConfig());
+      const savePromise = saveAppConfig(savedConfig);
+
+      act(() => {
+        resetAppDomainsStore();
+      });
+
+      await act(async () => {
+        resolvePut(jsonResponse(savedConfig));
+        await savePromise;
+      });
+
+      expect(result.current).toBeNull();
+      expect(overviewSpy).not.toHaveBeenCalled();
+
+      // Pre-aborted bootstrapAll bails before issuing any network requests
+      const preAbortedCtrl = new AbortController();
+      preAbortedCtrl.abort();
+      fetchMock.mockClear();
+      const res = await bootstrapAll(preAbortedCtrl.signal);
+      expect(res).toEqual({ ok: false, error: null, unauthorized: false, aborted: true });
+      expect(fetchMock).not.toHaveBeenCalled();
+      unmount();
+    });
   });
 });

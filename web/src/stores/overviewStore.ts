@@ -7,7 +7,7 @@ let overviewSig = '';
 const listeners = new Set<() => void>();
 
 function emit() {
-  for (const listener of listeners) {
+  for (const listener of Array.from(listeners)) {
     listener();
   }
 }

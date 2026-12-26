@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   applyModalSaveToList,
   handleConfigArraySaveError,
@@ -25,6 +25,14 @@ export function useConfigArrayModal<T>({
 }: UseConfigArrayModalOptions<T>) {
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const {
     editing,
@@ -43,7 +51,7 @@ export function useConfigArrayModal<T>({
 
   const save = useCallback(async (): Promise<boolean> => {
     const current = editingRef.current;
-    if (!current || savingRef.current) return false;
+    if (!mountedRef.current || !current || savingRef.current) return false;
     const isEditing = current.idx >= 0;
 
     const validation = validateConfigArrayItem(current.item, isEditing, validateFields, validate);
@@ -64,16 +72,24 @@ export function useConfigArrayModal<T>({
     setSaving(true);
     try {
       await onSaveList(nextList);
+      if (!mountedRef.current) {
+        return true;
+      }
       resetEditing();
       if (successMessage) {
         onSuccess?.(successMessage);
       }
       return true;
     } catch (e: unknown) {
+      if (!mountedRef.current) {
+        return false;
+      }
       return handleConfigArraySaveError(e, onError);
     } finally {
       savingRef.current = false;
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   }, [
     editingRef,
@@ -90,11 +106,15 @@ export function useConfigArrayModal<T>({
 
   const removeAt = useCallback(
     async (idx: number): Promise<boolean> => {
+      if (!mountedRef.current) return false;
       const nextList = removeListItemAt(items, idx);
       try {
         await onSaveList(nextList);
         return true;
       } catch (e: unknown) {
+        if (!mountedRef.current) {
+          return false;
+        }
         return handleConfigArraySaveError(e, onError);
       }
     },

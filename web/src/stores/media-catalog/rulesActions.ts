@@ -1,3 +1,4 @@
+import { isAbortError, isUnauthorizedError } from '../../api/client';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
 import { notify } from '../toastStore';
 import type { MediaMigrationRule } from '../../types/mediaCatalog';
@@ -21,6 +22,7 @@ export async function loadMediaMigrationRules(forceRefresh = false): Promise<voi
   } catch (err) {
     if (!isCurrentRulesRequest(seq)) return;
     setMediaCatalogState((prev) => ({ ...prev, rulesLoading: false }));
+    if (isAbortError(err) || isUnauthorizedError(err)) return;
     notify('error', err instanceof Error ? err.message : '加载自动归档规则失败');
   }
 }

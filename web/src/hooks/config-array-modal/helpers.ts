@@ -79,7 +79,7 @@ export function validateConfigArrayItem<T>(
 
 export function applyModalSaveToList<T>(items: T[], current: ConfigArrayModalState<T>): T[] {
   const nextList = [...items];
-  if (current.idx >= 0) {
+  if (current.idx >= 0 && current.idx < items.length) {
     nextList[current.idx] = current.item;
   } else {
     nextList.push(current.item);

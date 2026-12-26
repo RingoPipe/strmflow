@@ -90,4 +90,29 @@ describe('useJobPollTrigger', () => {
     });
     expect(onPoll).not.toHaveBeenCalled();
   });
+
+  it('ignores non-finite delays and post-unmount triggerNow/schedulePoll calls', () => {
+    const onPoll = vi.fn();
+    registerJobPollTrigger(onPoll);
+    const { result, unmount } = renderHook(() => useJobPollTrigger());
+
+    act(() => {
+      result.current.schedulePoll(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY);
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(onPoll).not.toHaveBeenCalled();
+
+    unmount();
+
+    act(() => {
+      result.current.triggerNow();
+      result.current.schedulePoll(0, 150);
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(onPoll).not.toHaveBeenCalled();
+  });
 });

@@ -16,6 +16,11 @@ export async function bootstrapAll(signal?: AbortSignal): Promise<BootstrapResul
   const { ctrl, cleanup, isBootstrapCurrent, isBootstrapStale, isDomainCurrent } =
     startBootstrapRequest(signal);
 
+  if (isBootstrapStale()) {
+    cleanup();
+    return { ok: false, error: null, unauthorized: false, aborted: true };
+  }
+
   patchDomainState({ bootstrapping: true, bootstrapError: null });
 
   try {

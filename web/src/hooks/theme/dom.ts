@@ -54,8 +54,10 @@ export function runWithViewTransition(commit: () => void): void {
     typeof doc.startViewTransition === 'function' &&
     !matchesMediaQuery(REDUCED_MOTION_MEDIA_QUERY)
   ) {
+    let committed = false;
     try {
       const transition = doc.startViewTransition(() => {
+        committed = true;
         flushSync(commit);
       });
       if (transition && typeof transition === 'object' && transition.finished) {
@@ -63,7 +65,10 @@ export function runWithViewTransition(commit: () => void): void {
       }
       return;
     } catch {
-      // Fall through to synchronous update when View Transitions API throws
+      if (committed) {
+        return;
+      }
+      // Fall through to synchronous update when View Transitions API throws before invoking commit
     }
   }
   commit();
@@ -73,11 +78,12 @@ export function dispatchThemeSync(nextPref: ThemePreference, resolvedTheme: Them
   if (typeof window === 'undefined') {
     return;
   }
+  const prevSyncPreference = activeSyncPreference;
   activeSyncPreference = nextPref;
   try {
     window.dispatchEvent(new CustomEvent<ThemeId>(THEME_SYNC_EVENT, { detail: resolvedTheme }));
   } finally {
-    activeSyncPreference = null;
+    activeSyncPreference = prevSyncPreference;
   }
 }
 

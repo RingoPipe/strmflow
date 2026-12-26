@@ -46,10 +46,11 @@ export function evictOverflowToasts(
   toasts: readonly ToastMsg[],
   maxToasts: number = MAX_TOASTS
 ): { retained: ToastMsg[]; evictedIds: number[] } {
+  const limit = Number.isFinite(maxToasts) ? Math.max(1, Math.floor(maxToasts)) : MAX_TOASTS;
   const retained = [...toasts];
   const evictedIds: number[] = [];
 
-  while (retained.length >= maxToasts) {
+  while (retained.length > 0 && retained.length >= limit) {
     const nonErrorIndex = retained.findIndex((toast) => toast.type !== 'error');
     const evictIndex = nonErrorIndex !== -1 ? nonErrorIndex : 0;
     const [evicted] = retained.splice(evictIndex, 1);

@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { THEME_SYNC_EVENT } from './dom';
+import { THEME_SYNC_EVENT, runWithViewTransition } from './dom';
 import type { ThemePreference } from './presets';
 import { buildFixedThemePreference, deriveThemeState } from './themeState';
 import { useTheme } from './useThemeHook';
@@ -249,5 +249,40 @@ describe('useThemeSync and useThemeActions edge cases', () => {
     expect(result.current.lightTheme).toBe('mist-light');
     expect(result.current.theme).toBe('soft-graphite');
     expect(localStorage.getItem('strmflow_theme_last_light')).toBe('mist-light');
+  });
+
+  it('does not double-commit when commit throws inside startViewTransition and skips transitions under reduced motion', () => {
+    const doc = document as Omit<Document, 'startViewTransition'> & {
+      startViewTransition?: (cb: () => void) => { finished?: Promise<unknown> };
+    };
+    const originalStartViewTransition = doc.startViewTransition;
+
+    try {
+      const commitThrow = vi.fn(() => {
+        throw new Error('commit failed');
+      });
+      doc.startViewTransition = vi.fn((cb: () => void) => {
+        cb();
+        return { finished: Promise.resolve() };
+      });
+
+      expect(() => runWithViewTransition(commitThrow)).not.toThrow();
+      expect(commitThrow).toHaveBeenCalledTimes(1);
+
+      // Under prefers-reduced-motion: reduce, startViewTransition is bypassed
+      const reducedSpy = vi.fn((cb: () => void) => {
+        cb();
+        return { finished: Promise.resolve() };
+      });
+      doc.startViewTransition = reducedSpy;
+      installMatchMediaMock(true);
+
+      const commitNormal = vi.fn();
+      runWithViewTransition(commitNormal);
+      expect(reducedSpy).not.toHaveBeenCalled();
+      expect(commitNormal).toHaveBeenCalledTimes(1);
+    } finally {
+      doc.startViewTransition = originalStartViewTransition;
+    }
   });
 });

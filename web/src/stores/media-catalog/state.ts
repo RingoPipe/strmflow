@@ -29,7 +29,7 @@ let tasksReqSeq = 0;
 let rulesReqSeq = 0;
 
 function emit(): void {
-  for (const listener of listeners) {
+  for (const listener of Array.from(listeners)) {
     listener();
   }
 }
@@ -73,8 +73,10 @@ export function isCurrentCatalogRequest(seq: number, controller: AbortController
   return seq === catalogReqSeq && !controller.signal.aborted;
 }
 
-export function clearCatalogAbort(): void {
-  catalogAbort = null;
+export function clearCatalogAbort(controller?: AbortController): void {
+  if (!controller || catalogAbort === controller) {
+    catalogAbort = null;
+  }
 }
 
 export function nextTasksRequestSeq(): number {
