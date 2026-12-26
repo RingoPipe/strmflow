@@ -1,9 +1,11 @@
+use super::super::oauth::extract_sanitized_oauth_error_code;
 use super::state::{token_ttl_from_response, CachedToken};
 use crate::gdrive::auth::GdriveAuthClient;
-use crate::gdrive::http::{read_bounded_bytes, BoundedBodyError, MAX_GDRIVE_JSON_RESPONSE_BYTES};
+use crate::gdrive::http::{read_bounded_bytes, BoundedBodyError, MAX_OAUTH_TOKEN_RESPONSE_BYTES};
 use crate::gdrive::{AbortReason, ControlledTokenOutcome, RequestAbortCtx};
 use crate::models::GoogleAccount;
 use anyhow::{anyhow, bail, Result};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -48,10 +50,10 @@ impl GdriveAuthClient<'_> {
         &self,
         acc: &GoogleAccount,
         force_refresh: bool,
-        prev_obtained_at: Option<Instant>,
+        fingerprint: [u8; 32],
+        prev_generation: Option<u64>,
         abort_ctx: Option<RequestAbortCtx<'_>>,
     ) -> Result<ControlledTokenOutcome> {
-        let before_lock = Instant::now();
         let lock = {
             let mut locks = self.inner.token_locks.lock();
             locks
@@ -74,20 +76,29 @@ impl GdriveAuthClient<'_> {
                 return Ok(ControlledTokenOutcome::Aborted(reason));
             }
         }
-        {
+        let rotated = {
             let tokens = self.inner.tokens.read();
-            if let Some(tok) = tokens.get(&acc.id) {
-                let fresh = tok.is_fresh(Instant::now());
-                let refreshed_by_peer = if force_refresh {
-                    tok.obtained_at > before_lock
-                        || prev_obtained_at.is_none_or(|prev| tok.obtained_at > prev)
-                } else {
-                    true
-                };
-                if fresh && refreshed_by_peer {
-                    return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
+            match tokens.get(&acc.id) {
+                Some(tok) if !tok.matches_fingerprint(fingerprint) => true,
+                Some(tok) => {
+                    let fresh = tok.is_fresh(Instant::now());
+                    let refreshed_by_peer = if force_refresh {
+                        prev_generation.is_none_or(|prev| tok.generation > prev)
+                    } else {
+                        true
+                    };
+                    if fresh && refreshed_by_peer {
+                        return Ok(ControlledTokenOutcome::Token(tok.access_token.clone()));
+                    }
+                    false
                 }
+                None => false,
             }
+        };
+        if rotated {
+            self.inner.tokens.write().remove(&acc.id);
+            self.inner.sa_signing_keys.write().remove(&acc.id);
+            self.clear_auth_backoff(&acc.id);
         }
 
         if let Some(reason) = self.check_auth_backoff_locked(&acc.id, abort_ctx).await? {
@@ -111,7 +122,7 @@ impl GdriveAuthClient<'_> {
         } else {
             None
         };
-        let bytes = match read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, abort_ctx).await
+        let bytes = match read_bounded_bytes(resp, MAX_OAUTH_TOKEN_RESPONSE_BYTES, abort_ctx).await
         {
             Ok(b) => b,
             Err(BoundedBodyError::Aborted(reason)) => {
@@ -129,22 +140,40 @@ impl GdriveAuthClient<'_> {
         };
         let body = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
+            if matches!(
+                status,
+                reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::UNAUTHORIZED
+            ) {
+                self.inner.tokens.write().remove(&acc.id);
+            }
             self.record_auth_failure_backoff(&acc.id, status, retry_after);
+            let oauth_error = extract_sanitized_oauth_error_code(&body);
             tracing::warn!(
                 account_id = %acc.id,
                 status = status.as_u16(),
                 retry_after_secs = retry_after.map(|d| d.as_secs()),
-                body_snippet = %crate::outbound::truncate_body_for_log(&body, 256),
+                oauth_error = oauth_error.as_deref().unwrap_or("unknown"),
                 "OAuth2 token refresh returned non-success status"
             );
             bail!("OAuth2 令牌刷新失败 (HTTP {})", status.as_u16());
         }
 
         let (token, ttl) = parse_token_response(&bytes)?;
+        let generation = self
+            .inner
+            .token_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
         self.clear_auth_backoff(&acc.id);
         self.inner.tokens.write().insert(
             acc.id.clone(),
-            CachedToken::new(token.clone(), Instant::now(), ttl),
+            CachedToken::new_with_metadata(
+                token.clone(),
+                Instant::now(),
+                ttl,
+                Some(fingerprint),
+                generation,
+            ),
         );
         Ok(ControlledTokenOutcome::Token(token))
     }

@@ -1160,3 +1160,226 @@ fn test_calibration_ramp_ladder_non_finite_window_and_rl_boundary() {
     );
     assert_eq!(fast_cal.finalize_calibration(2_000, 6.0), (8, true));
 }
+
+#[test]
+fn test_secret_redaction_for_service_account_debug_and_proxy_urls() {
+    let parsed = ParsedServiceAccountJson {
+        client_email: "sa@demo.iam.gserviceaccount.com".into(),
+        private_key: "-----BEGIN PRIVATE KEY-----\nSUPER_SECRET_PEM\n-----END PRIVATE KEY-----"
+            .into(),
+        project_id: "demo-proj".into(),
+        token_uri: "https://oauth2.googleapis.com/token".into(),
+        client_id: "123456".into(),
+    };
+    let dbg = format!("{:?}", parsed);
+    assert!(dbg.contains("[REDACTED]"));
+    assert!(!dbg.contains("SUPER_SECRET_PEM"));
+
+    let empty_key = ParsedServiceAccountJson {
+        client_email: "sa@demo.iam.gserviceaccount.com".into(),
+        private_key: String::new(),
+        project_id: String::new(),
+        token_uri: String::new(),
+        client_id: String::new(),
+    };
+    assert!(!format!("{:?}", empty_key).contains("[REDACTED]"));
+
+    // Proxy validation errors must never echo proxy credentials or query strings.
+    let hub = GoogleDriveHub::new("", 50.0).unwrap();
+    let err = hub
+        .prepare_reconfigure(
+            "http://alice:proxy_secret_pw@127.0.0.1:8080/path?token=leak_me#frag",
+            50.0,
+            true,
+            &[],
+        )
+        .err()
+        .expect("private loopback proxy must be rejected when block_private_outbound=true");
+    let msg = format!("{:#}", err);
+    assert!(!msg.contains("proxy_secret_pw"));
+    assert!(!msg.contains("leak_me"));
+    assert!(msg.contains("***@127.0.0.1:8080"));
+
+    // Malformed proxy URLs containing credentials also redact userinfo.
+    let malformed = crate::gdrive::transport::redact_url_for_display(
+        "http://bob:raw_secret@bad host:99999/p?key=secret_q#frag",
+    );
+    assert!(!malformed.contains("raw_secret"));
+    assert!(!malformed.contains("secret_q"));
+    assert!(malformed.contains("http://***@bad host:99999/p"));
+}
+
+#[tokio::test]
+async fn test_credential_rotation_auto_invalidates_token_and_auth_dead_clears_all_caches() {
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let token_hits_srv = token_hits.clone();
+    let fail_401 = Arc::new(AtomicBool::new(false));
+    let fail_401_srv = fail_401.clone();
+
+    let app = Router::new().route(
+        "/token",
+        post(move || {
+            let hits = token_hits_srv.clone();
+            let fail = fail_401_srv.clone();
+            async move {
+                let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                if fail.load(Ordering::SeqCst) {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": "invalid_grant",
+                            "error_description": "REFRESH_TOKEN_SECRET_ECHO"
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "access_token": format!("tok-{}", n),
+                            "expires_in": 3600
+                        })),
+                    )
+                        .into_response()
+                }
+            }
+        }),
+    );
+
+    let base = spawn_axum_mock_server(app).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 50.0, &base, &base).unwrap();
+    let mut acc = make_acc("rot-oauth", true);
+    acc.refresh_token = "refresh-v1".into();
+
+    let t1 = hub.auth().get_access_token(&acc, false).await.unwrap();
+    assert_eq!(t1, "tok-1");
+    assert_eq!(token_hits.load(Ordering::SeqCst), 1);
+
+    // Same credentials hit the cache without a second network round-trip.
+    let t1_cached = hub.auth().get_access_token(&acc, false).await.unwrap();
+    assert_eq!(t1_cached, "tok-1");
+    assert_eq!(token_hits.load(Ordering::SeqCst), 1);
+
+    // Rotating refresh_token invalidates the cached token automatically even when force_refresh=false.
+    acc.refresh_token = "refresh-v2".into();
+    let t2 = hub.auth().get_access_token(&acc, false).await.unwrap();
+    assert_eq!(t2, "tok-2");
+    assert_eq!(token_hits.load(Ordering::SeqCst), 2);
+
+    // Toggling read_only_lock also invalidates the cached token automatically.
+    acc.read_only_lock = false;
+    let t3 = hub.auth().get_access_token(&acc, false).await.unwrap();
+    assert_eq!(t3, "tok-3");
+    assert_eq!(token_hits.load(Ordering::SeqCst), 3);
+
+    // HTTP 400 on forced refresh evicts any stale cached token and never echoes secret body.
+    fail_401.store(true, Ordering::SeqCst);
+    let err = hub.auth().get_access_token(&acc, true).await.unwrap_err();
+    assert!(!err.to_string().contains("REFRESH_TOKEN_SECRET_ECHO"));
+    assert!(!hub.inner.tokens.read().contains_key(&acc.id));
+
+    // AuthDead pool error clears tokens, SA signing keys, and auth backoffs together.
+    let sa = make_sa_account_with_token_uri("sa-dead-cache", true, String::new());
+    fail_401.store(false, Ordering::SeqCst);
+    hub.set_test_token_uri_override(format!("{}/token", base));
+    hub.auth().get_access_token(&sa, true).await.unwrap();
+    hub.inner.auth_backoffs.write().insert(
+        sa.id.clone(),
+        crate::gdrive::auth::AuthBackoffState {
+            until: hub.inner.now() + Duration::from_secs(60),
+            rate_limited: true,
+        },
+    );
+    assert!(hub.inner.tokens.read().contains_key(&sa.id));
+    assert!(hub.inner.sa_signing_keys.read().contains_key(&sa.id));
+    assert!(hub.inner.auth_backoffs.read().contains_key(&sa.id));
+
+    hub.pool()
+        .record_pool_error(&sa.id, "d1", PoolErrorKind::AuthDead, 5, "HTTP 401");
+    assert!(!hub.inner.tokens.read().contains_key(&sa.id));
+    assert!(!hub.inner.sa_signing_keys.read().contains_key(&sa.id));
+    assert!(!hub.inner.auth_backoffs.read().contains_key(&sa.id));
+}
+
+#[test]
+fn test_backoff_clamping_pool_download_quota_cap_and_calibration_overflow_bounds() {
+    let hub = GoogleDriveHub::new("", f64::INFINITY).unwrap();
+    // Non-finite hub QPS normalizes to 0.5 QPS (2s interval).
+    let mut acc = make_acc("inf-qps", true);
+    acc.qps_limit = None;
+    assert_eq!(
+        hub.inner.effective_rate_interval(&acc),
+        Duration::from_secs(2)
+    );
+
+    // DownloadQuota cooldown is capped at 300s even with u64::MAX cooldown_base_secs.
+    hub.pool().record_pool_error(
+        "acc-dl-cap",
+        "d1",
+        PoolErrorKind::DownloadQuota,
+        u64::MAX,
+        "downloadQuotaExceeded",
+    );
+    let snap = hub
+        .pool()
+        .get_account_health_snapshots(&[make_acc("acc-dl-cap", false)]);
+    assert!(snap[0].cooldown_remaining_secs >= 295 && snap[0].cooldown_remaining_secs <= 300);
+
+    // Round-robin and LeastInflight cursors at usize::MAX never overflow.
+    let cands = vec![make_acc("rr-1", false), make_acc("rr-2", false)];
+    {
+        let mut pool = hub.inner.pool.lock();
+        pool.rr_cursors.insert("k-max-rr".into(), usize::MAX);
+        pool.rr_cursors.insert("k-max-li".into(), usize::MAX);
+    }
+    let excl = HashSet::new();
+    assert!(hub
+        .pool()
+        .select_from_pool(
+            "k-max-rr",
+            PoolScheduleStrategy::RoundRobin,
+            &cands,
+            "d1",
+            &excl,
+            false
+        )
+        .is_some());
+    assert!(hub
+        .pool()
+        .select_from_pool(
+            "k-max-li",
+            PoolScheduleStrategy::LeastInflight,
+            &cands,
+            "d1",
+            &excl,
+            false
+        )
+        .is_some());
+
+    // Calibration stream caps and ramp steps never panic on usize::MAX inputs.
+    assert_eq!(recommended_tree_stream_cap(usize::MAX, usize::MAX), 512);
+    assert_eq!(
+        recommended_meta_download_stream_cap(usize::MAX, usize::MAX),
+        256
+    );
+    assert_eq!(auto_meta_download_streams(usize::MAX, usize::MAX, 0), 96);
+    assert_eq!(recommended_cloud_write_stream_cap(usize::MAX), 12);
+    assert_eq!(auto_cloud_write_streams(usize::MAX, 0), 8);
+    assert_eq!(
+        RampUpCalibrator::next_ramp_step(usize::MAX, usize::MAX),
+        usize::MAX
+    );
+
+    let cal = RampUpCalibrator::new_with_start(4, 16);
+    let (workers, finalized) = cal.finalize_calibration(usize::MAX, 2.0);
+    assert!((1..=16).contains(&workers));
+    assert!(finalized);
+
+    // Error summary bounds oversized reason strings and rejects control characters in activation links.
+    let long_reason = "r".repeat(200);
+    let summary = extract_google_api_error_summary(
+        &json!({ "error": { "status": long_reason } }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(summary.chars().count(), 64);
+}

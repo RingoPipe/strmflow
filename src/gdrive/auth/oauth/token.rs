@@ -1,7 +1,22 @@
 use crate::gdrive::auth::GdriveAuthClient;
-use crate::gdrive::http::{read_bounded_bytes, BoundedBodyError, MAX_GDRIVE_JSON_RESPONSE_BYTES};
+use crate::gdrive::http::{read_bounded_bytes, BoundedBodyError, MAX_OAUTH_TOKEN_RESPONSE_BYTES};
 use crate::models::GoogleAccount;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
+
+pub(in crate::gdrive::auth) fn extract_sanitized_oauth_error_code(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error").and_then(|e| e.as_str()).map(|s| {
+                s.trim()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(64)
+                    .collect::<String>()
+            })
+        })
+        .filter(|s| !s.is_empty())
+}
 
 impl GdriveAuthClient<'_> {
     /// Exchanges OAuth2 authorization `code` for `(access_token, refresh_token, granted_scope)`
@@ -25,12 +40,14 @@ impl GdriveAuthClient<'_> {
             ])
             .send()
             .await
-            .context(
-                "连接 Google OAuth2 令牌交换端点失败（若在国内网络请先在系统设置配置 Google 代理）",
-            )?;
+            .map_err(|e| {
+                anyhow::Error::new(e.without_url()).context(
+                    "连接 Google OAuth2 令牌交换端点失败（若在国内网络请先在系统设置配置 Google 代理）",
+                )
+            })?;
 
         let status = resp.status();
-        let bytes = match read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await {
+        let bytes = match read_bounded_bytes(resp, MAX_OAUTH_TOKEN_RESPONSE_BYTES, None).await {
             Ok(b) => b,
             Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
                 bail!(
@@ -47,19 +64,12 @@ impl GdriveAuthClient<'_> {
         };
         let body = String::from_utf8_lossy(&bytes);
         if !status.is_success() {
+            let oauth_code = extract_sanitized_oauth_error_code(&body);
             tracing::warn!(
                 status = status.as_u16(),
-                body_snippet = %crate::outbound::truncate_body_for_log(&body, 256),
+                oauth_error = oauth_code.as_deref().unwrap_or("unknown"),
                 "OAuth2 authorization code exchange returned non-success status"
             );
-            let oauth_code = serde_json::from_str::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|v| {
-                    v.get("error")
-                        .and_then(|e| e.as_str())
-                        .map(|s| s.trim().to_string())
-                })
-                .filter(|s| !s.is_empty());
             match oauth_code {
                 Some(code) => bail!(
                     "OAuth2 授权码换取令牌失败 (HTTP {}, 错误码 {})",
@@ -73,6 +83,7 @@ impl GdriveAuthClient<'_> {
         let access = val
             .get("access_token")
             .and_then(|v| v.as_str())
+            .map(str::trim)
             .unwrap_or_default()
             .to_string();
         let refresh = val
@@ -85,6 +96,7 @@ impl GdriveAuthClient<'_> {
         let granted_scope = val
             .get("scope")
             .and_then(|v| v.as_str())
+            .map(str::trim)
             .unwrap_or_default()
             .to_string();
         Ok((access, refresh, granted_scope))
@@ -113,6 +125,8 @@ impl GdriveAuthClient<'_> {
             ])
             .send()
             .await
-            .context("连接 Google OAuth2 令牌端点失败")
+            .map_err(|e| {
+                anyhow::Error::new(e.without_url()).context("连接 Google OAuth2 令牌端点失败")
+            })
     }
 }

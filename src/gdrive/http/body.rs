@@ -2,6 +2,7 @@ use crate::gdrive::{AbortReason, RequestAbortCtx};
 use reqwest::Response;
 
 pub(in crate::gdrive) const MAX_GDRIVE_JSON_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+pub(in crate::gdrive) const MAX_OAUTH_TOKEN_RESPONSE_BYTES: usize = 256 * 1024;
 pub(in crate::gdrive) const MAX_GDRIVE_ERROR_BODY_BYTES: usize = 64 * 1024;
 pub(in crate::gdrive) const MAX_GDRIVE_DRAIN_BYTES: usize = 64 * 1024;
 
@@ -46,7 +47,7 @@ pub(in crate::gdrive) async fn read_bounded_bytes(
     }
     let cap = resp
         .content_length()
-        .map(|len| (len as usize).min(max_bytes))
+        .map(|len| usize::try_from(len).unwrap_or(max_bytes).min(max_bytes))
         .unwrap_or(0)
         .min(64 * 1024);
     let mut buf = Vec::with_capacity(cap);
@@ -89,7 +90,7 @@ pub(in crate::gdrive) async fn read_bounded_error_text(
     }
     let cap = resp
         .content_length()
-        .map(|len| (len as usize).min(max_bytes))
+        .map(|len| usize::try_from(len).unwrap_or(max_bytes).min(max_bytes))
         .unwrap_or(0)
         .min(64 * 1024);
     let mut buf = Vec::with_capacity(cap);

@@ -1,5 +1,6 @@
 use super::response::SuccessResponseOutcome;
 use super::spec::{AttemptCtx, RetryJsonBody, RetryRequestSpec, RetryStep};
+use crate::gdrive::transport::redact_url_for_display;
 use crate::gdrive::{ControlledJsonOutcome, ControlledTokenOutcome, HubInner};
 use crate::models::GoogleAccount;
 use anyhow::{bail, Result};
@@ -98,14 +99,15 @@ impl HubInner {
             }
         }
 
+        let safe_url = redact_url_for_display(spec.url);
         if let Some(label) = last_retry_label {
             bail!(
                 "{} 超过最大重试次数 ({})（{}）",
                 spec.exhaust_label,
                 label,
-                spec.url
+                safe_url
             )
         }
-        bail!("{} 超过最大重试次数（{}）", spec.exhaust_label, spec.url)
+        bail!("{} 超过最大重试次数（{}）", spec.exhaust_label, safe_url)
     }
 }

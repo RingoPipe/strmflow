@@ -1,5 +1,6 @@
+use crate::models::GoogleAccount;
 use rsa::pkcs1v15::SigningKey;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,8 +22,30 @@ pub(in crate::gdrive) struct AuthBackoffState {
 #[derive(Clone)]
 pub(in crate::gdrive) struct CachedToken {
     pub(in crate::gdrive) access_token: String,
+    #[cfg(test)]
     pub(in crate::gdrive) obtained_at: Instant,
     pub(in crate::gdrive) expires_at: Instant,
+    pub(in crate::gdrive) credential_fingerprint: Option<[u8; 32]>,
+    pub(in crate::gdrive) generation: u64,
+}
+
+pub(super) fn credential_fingerprint(acc: &GoogleAccount) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    let write_field = |h: &mut Sha256, val: &[u8]| {
+        h.update((val.len() as u64).to_le_bytes());
+        h.update(val);
+    };
+    hasher.update([
+        u8::from(acc.is_service_account()),
+        u8::from(acc.read_only_lock),
+    ]);
+    write_field(&mut hasher, acc.client_id.trim().as_bytes());
+    write_field(&mut hasher, acc.client_secret.trim().as_bytes());
+    write_field(&mut hasher, acc.refresh_token.trim().as_bytes());
+    write_field(&mut hasher, acc.email.trim().as_bytes());
+    write_field(&mut hasher, acc.sa_private_key.trim().as_bytes());
+    write_field(&mut hasher, acc.sa_token_uri.trim().as_bytes());
+    hasher.finalize().into()
 }
 
 impl CachedToken {
@@ -31,19 +54,37 @@ impl CachedToken {
         obtained_at: Instant,
         ttl: Duration,
     ) -> Self {
+        Self::new_with_metadata(access_token, obtained_at, ttl, None, 0)
+    }
+
+    pub(in crate::gdrive) fn new_with_metadata(
+        access_token: String,
+        obtained_at: Instant,
+        ttl: Duration,
+        credential_fingerprint: Option<[u8; 32]>,
+        generation: u64,
+    ) -> Self {
         let expires_at = obtained_at
             .checked_add(ttl)
             .or_else(|| obtained_at.checked_add(Duration::from_secs(DEFAULT_TOKEN_TTL_SECS)))
             .unwrap_or(obtained_at);
         Self {
             access_token,
+            #[cfg(test)]
             obtained_at,
             expires_at,
+            credential_fingerprint,
+            generation,
         }
     }
 
     pub(in crate::gdrive) fn is_fresh(&self, now: Instant) -> bool {
         now < self.expires_at
+    }
+
+    pub(in crate::gdrive) fn matches_fingerprint(&self, fingerprint: [u8; 32]) -> bool {
+        self.credential_fingerprint
+            .is_none_or(|cached| cached == fingerprint)
     }
 }
 

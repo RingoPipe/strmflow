@@ -20,6 +20,49 @@ pub(in crate::gdrive) struct TransportState {
     pub(in crate::gdrive) transfer_client: Client,
 }
 
+pub(in crate::gdrive) fn sanitize_qps_limit(qps_limit: f64) -> f64 {
+    if qps_limit.is_finite() {
+        qps_limit.clamp(0.5, 500.0)
+    } else {
+        0.5
+    }
+}
+
+/// Strips URL userinfo credentials, query parameters, and fragments before logging or
+/// embedding URLs in user-facing error messages.
+pub(in crate::gdrive) fn redact_url_for_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        let has_userinfo = !parsed.username().is_empty() || parsed.password().is_some();
+        if has_userinfo {
+            let _ = parsed.set_username("***");
+            let _ = parsed.set_password(None);
+        }
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.to_string();
+    }
+    // Fallback for malformed URLs: strip query/fragment and mask any scheme://userinfo@host section.
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    if let Some(scheme_idx) = without_query.find("://") {
+        let after_scheme = &without_query[scheme_idx + 3..];
+        let authority_end = after_scheme.find('/').unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at_idx) = authority.rfind('@') {
+            return format!(
+                "{}://***@{}{}",
+                &without_query[..scheme_idx],
+                &authority[at_idx + 1..],
+                &after_scheme[authority_end..]
+            );
+        }
+    }
+    without_query.to_string()
+}
+
 impl GoogleDriveHub {
     pub fn prepare_reconfigure(
         &self,
@@ -31,9 +74,12 @@ impl GoogleDriveHub {
         let new_policy = OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
         let trimmed = proxy_url.trim();
         if !trimmed.is_empty() {
-            new_policy
-                .validate_proxy_url(trimmed)
-                .with_context(|| format!("无效的 Google 代理地址：{}", trimmed))?;
+            new_policy.validate_proxy_url(trimmed).with_context(|| {
+                format!(
+                    "无效的 Google 代理地址：{}",
+                    redact_url_for_display(trimmed)
+                )
+            })?;
         }
 
         let proxy_changed = { self.inner.transport.read().proxy_url != trimmed };
@@ -105,7 +151,7 @@ impl GoogleDriveHub {
         }
         self.inner
             .qps_limit
-            .store(qps_limit.max(0.5).to_bits(), Ordering::Release);
+            .store(sanitize_qps_limit(qps_limit).to_bits(), Ordering::Release);
         self.inner.reset_all_account_slots();
     }
 
@@ -139,11 +185,13 @@ pub(in crate::gdrive) fn build_http_client(
         .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Gzip)");
     let trimmed = proxy_url.trim();
     if !trimmed.is_empty() {
+        let safe_proxy = redact_url_for_display(trimmed);
         validation_policy
             .validate_proxy_url(trimmed)
-            .with_context(|| format!("无效的 Google 代理地址：{}", trimmed))?;
-        let proxy =
-            Proxy::all(trimmed).with_context(|| format!("无效的 Google 代理地址：{}", trimmed))?;
+            .with_context(|| format!("无效的 Google 代理地址：{}", safe_proxy))?;
+        let proxy = Proxy::all(trimmed)
+            .map_err(|e| anyhow::Error::new(e.without_url()))
+            .with_context(|| format!("无效的 Google 代理地址：{}", safe_proxy))?;
         builder = builder.proxy(proxy);
     }
     Ok(builder.build()?)
@@ -165,11 +213,13 @@ pub(in crate::gdrive) fn build_transfer_http_client(
         .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Streaming)");
     let trimmed = proxy_url.trim();
     if !trimmed.is_empty() {
+        let safe_proxy = redact_url_for_display(trimmed);
         validation_policy
             .validate_proxy_url(trimmed)
-            .with_context(|| format!("无效的 Google 代理地址：{}", trimmed))?;
-        let proxy =
-            Proxy::all(trimmed).with_context(|| format!("无效的 Google 代理地址：{}", trimmed))?;
+            .with_context(|| format!("无效的 Google 代理地址：{}", safe_proxy))?;
+        let proxy = Proxy::all(trimmed)
+            .map_err(|e| anyhow::Error::new(e.without_url()))
+            .with_context(|| format!("无效的 Google 代理地址：{}", safe_proxy))?;
         builder = builder.proxy(proxy);
     }
     Ok(builder.build()?)

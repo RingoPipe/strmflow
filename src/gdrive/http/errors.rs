@@ -24,10 +24,11 @@ pub(in crate::gdrive) fn extract_google_api_error_summary(err_text: &str) -> Opt
         return match (reason, message) {
             (Some(r), Some(m)) if !m.contains(r) => {
                 let short_m: String = m.chars().take(120).collect();
-                Some(format!("{} ({})", short_m, r))
+                let short_r: String = r.chars().take(64).collect();
+                Some(format!("{} ({})", short_m, short_r))
             }
             (Some(_), Some(m)) => Some(m.chars().take(140).collect()),
-            (Some(r), None) => Some(r.to_string()),
+            (Some(r), None) => Some(r.chars().take(64).collect()),
             (None, Some(m)) => Some(m.chars().take(140).collect()),
             (None, None) => None,
         };
@@ -71,8 +72,10 @@ pub fn format_google_api_hard_error(url: &str, status: u16, err_text: &str) -> S
             .split_whitespace()
             .map(|w| w.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | '.' | ')' | '(')))
             .find(|w| {
-                w.starts_with("https://console.developers.google.com/")
-                    || w.starts_with("https://console.cloud.google.com/")
+                w.len() <= 256
+                    && !w.chars().any(char::is_control)
+                    && (w.starts_with("https://console.developers.google.com/")
+                        || w.starts_with("https://console.cloud.google.com/"))
             });
         if let Some(link) = activation_url {
             return format!(

@@ -3,6 +3,7 @@ use super::super::{
     MAX_GDRIVE_JSON_RESPONSE_BYTES,
 };
 use super::spec::{AttemptCtx, RetryResponseMode, RetryStep};
+use crate::gdrive::transport::redact_url_for_display;
 use crate::gdrive::{ControlledJsonOutcome, HubInner};
 use anyhow::{bail, Context, Result};
 use reqwest::{Response, StatusCode};
@@ -72,14 +73,15 @@ impl HubInner {
                         "{} {}（{}）",
                         ctx.exhaust_label,
                         BoundedBodyError::format_too_large(max_bytes, actual),
-                        ctx.url
+                        redact_url_for_display(ctx.url)
                     );
                 }
                 Err(BoundedBodyError::Transport(e)) => {
                     if !ctx.retry_transient || !ctx.has_more_attempts() {
                         return Err(anyhow::Error::new(e).context(format!(
                             "{} 读取响应体发生网络错误（{}）",
-                            ctx.exhaust_label, ctx.url
+                            ctx.exhaust_label,
+                            redact_url_for_display(ctx.url)
                         )));
                     }
                     crate::metrics::record_gdrive_retry(ctx.method_label, "network");
@@ -97,7 +99,8 @@ impl HubInner {
                 if !ctx.retry_transient || !ctx.has_more_attempts() {
                     return Err(anyhow::Error::new(e).context(format!(
                         "{} JSON 响应被截断（意外到达末尾）（{}）",
-                        ctx.exhaust_label, ctx.url
+                        ctx.exhaust_label,
+                        redact_url_for_display(ctx.url)
                     )));
                 }
                 crate::metrics::record_gdrive_retry(ctx.method_label, "truncated_json");
@@ -109,7 +112,8 @@ impl HubInner {
             }
             Err(e) => Err(anyhow::Error::new(e).context(format!(
                 "{} 返回无效 JSON 响应（{}）",
-                ctx.exhaust_label, ctx.url
+                ctx.exhaust_label,
+                redact_url_for_display(ctx.url)
             ))),
         }
     }
@@ -130,19 +134,25 @@ impl HubInner {
                         "{} {}（{}）",
                         ctx.exhaust_label,
                         BoundedBodyError::format_too_large(max_bytes, actual),
-                        ctx.url
+                        redact_url_for_display(ctx.url)
                     );
                 }
                 Err(BoundedBodyError::Transport(e)) => {
                     // Never re-send non-idempotent POST requests after 200 headers arrive.
                     return Err(anyhow::Error::new(e).context(format!(
                         "{} 读取响应体发生网络错误（{}）",
-                        ctx.exhaust_label, ctx.url
+                        ctx.exhaust_label,
+                        redact_url_for_display(ctx.url)
                     )));
                 }
             };
-        let val: serde_json::Value = serde_json::from_slice(&bytes)
-            .with_context(|| format!("{} 返回无效 JSON 响应（{}）", ctx.exhaust_label, ctx.url))?;
+        let val: serde_json::Value = serde_json::from_slice(&bytes).with_context(|| {
+            format!(
+                "{} 返回无效 JSON 响应（{}）",
+                ctx.exhaust_label,
+                redact_url_for_display(ctx.url)
+            )
+        })?;
         Ok(ControlledJsonOutcome::Value(val))
     }
 
@@ -171,22 +181,28 @@ impl HubInner {
                         "{} {}（{}）",
                         ctx.exhaust_label,
                         BoundedBodyError::format_too_large(max_bytes, actual),
-                        ctx.url
+                        redact_url_for_display(ctx.url)
                     );
                 }
                 Err(BoundedBodyError::Transport(e)) => {
                     // Do not re-send non-idempotent POST/PATCH writes after response headers arrive.
                     return Err(anyhow::Error::new(e).context(format!(
                         "{} 读取响应体发生网络错误（{}）",
-                        ctx.exhaust_label, ctx.url
+                        ctx.exhaust_label,
+                        redact_url_for_display(ctx.url)
                     )));
                 }
             };
         if bytes.iter().all(|b| b.is_ascii_whitespace()) {
             return Ok(ControlledJsonOutcome::Value(json!({})));
         }
-        let val: serde_json::Value = serde_json::from_slice(&bytes)
-            .with_context(|| format!("{} 返回无效 JSON 响应（{}）", ctx.exhaust_label, ctx.url))?;
+        let val: serde_json::Value = serde_json::from_slice(&bytes).with_context(|| {
+            format!(
+                "{} 返回无效 JSON 响应（{}）",
+                ctx.exhaust_label,
+                redact_url_for_display(ctx.url)
+            )
+        })?;
         Ok(ControlledJsonOutcome::Value(val))
     }
 }

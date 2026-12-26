@@ -117,6 +117,6 @@ impl GoogleDriveHub {
 
     #[doc(hidden)]
     pub fn set_retry_backoff_ms(&self, ms: u64) {
-        *self.inner.retry_backoff_override_ms.write() = Some(ms);
+        *self.inner.retry_backoff_override_ms.write() = Some(ms.min(60_000));
     }
 }

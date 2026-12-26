@@ -23,7 +23,7 @@ impl AccountCallGuard {
         let mut pool = self.pool.lock();
         let st = pool.health.entry(self.account_id.clone()).or_default();
         st.inflight = st.inflight.saturating_sub(1);
-        st.total_requests += 1;
+        st.total_requests = st.total_requests.saturating_add(1);
         st.consecutive_failures = 0;
         let now = clock_now(&self.clock_offset_ns);
         if st.cooldown_until.is_some_and(|u| u <= now) {
@@ -48,8 +48,8 @@ impl AccountCallGuard {
         let mut pool = self.pool.lock();
         let st = pool.health.entry(self.account_id.clone()).or_default();
         st.inflight = st.inflight.saturating_sub(1);
-        st.total_requests += 1;
-        st.total_errors += 1;
+        st.total_requests = st.total_requests.saturating_add(1);
+        st.total_errors = st.total_errors.saturating_add(1);
         if count_failure_streak {
             st.consecutive_failures = st.consecutive_failures.saturating_add(1);
         }
@@ -73,7 +73,7 @@ impl GdrivePoolClient<'_> {
         {
             let mut pool = self.inner.pool.lock();
             let st = pool.health.entry(account_id.to_string()).or_default();
-            st.inflight += 1;
+            st.inflight = st.inflight.saturating_add(1);
         }
         AccountCallGuard {
             pool: self.inner.pool.clone(),

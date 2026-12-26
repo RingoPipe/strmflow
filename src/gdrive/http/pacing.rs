@@ -112,7 +112,9 @@ impl HubInner {
             (now, min_interval)
         };
 
-        *next_slot = finished_at + next_interval;
+        *next_slot = finished_at
+            .checked_add(next_interval)
+            .unwrap_or(finished_at);
         drop(next_slot);
         crate::metrics::record_gdrive_rate_slot_wait(wait_started.elapsed());
         Ok(())

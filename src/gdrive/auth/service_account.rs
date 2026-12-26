@@ -14,7 +14,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ParsedServiceAccountJson {
     #[serde(default)]
     pub client_email: String,
@@ -26,6 +26,25 @@ pub struct ParsedServiceAccountJson {
     pub token_uri: String,
     #[serde(default)]
     pub client_id: String,
+}
+
+impl std::fmt::Debug for ParsedServiceAccountJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParsedServiceAccountJson")
+            .field("client_email", &self.client_email)
+            .field(
+                "private_key",
+                &if self.private_key.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("project_id", &self.project_id)
+            .field("token_uri", &self.token_uri)
+            .field("client_id", &self.client_id)
+            .finish()
+    }
 }
 
 pub(super) fn sign_service_account_jwt_with_key(
@@ -41,7 +60,7 @@ pub(super) fn sign_service_account_jwt_with_key(
         "scope": scope,
         "aud": aud,
         "iat": now_unix,
-        "exp": now_unix + 3600,
+        "exp": now_unix.saturating_add(3600),
     });
     let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
     let signing_input = format!("{}.{}", header, payload);
@@ -192,6 +211,9 @@ impl GdriveAuthClient<'_> {
             ])
             .send()
             .await
-            .context("连接 Google Service Account 令牌端点失败")
+            .map_err(|e| {
+                anyhow::Error::new(e.without_url())
+                    .context("连接 Google Service Account 令牌端点失败")
+            })
     }
 }
