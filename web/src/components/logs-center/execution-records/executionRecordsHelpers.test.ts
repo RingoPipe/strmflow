@@ -43,7 +43,10 @@ describe('executionRecordsHelpers', () => {
   it('pads recent activity buckets and flags entries with errors', () => {
     const history: [string, SyncExecutionStats][] = [
       ['2026-01-02T12:00:00Z', makeStats({ strm_created: 2, strm_updated: 1, errors: ['boom'] })],
-      ['2026-01-02T11:00:00Z', makeStats({ strm_deleted: 3 })],
+      [
+        '2026-01-02T11:00:00Z',
+        makeStats({ strm_deleted: 3, errors: undefined as unknown as string[] }),
+      ],
     ];
 
     const buckets = buildActivityBuckets(history, 4);

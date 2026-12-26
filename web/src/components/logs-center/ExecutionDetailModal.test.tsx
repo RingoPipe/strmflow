@@ -198,4 +198,39 @@ describe('ExecutionDetailModal', () => {
     expect(within(dialog).getByText('2 / 8')).toBeInTheDocument();
     expect(within(dialog).getByText('[洗版刷新] Movies/B.strm')).toHaveClass('break-all');
   });
+
+  it('falls back to oversized_meta_items length and handles undefined optional arrays/counters', async () => {
+    const partialStats = makeStats({
+      strm_created: 0,
+      strm_updated: 0,
+      strm_deleted: 0,
+      meta_downloaded: 0,
+      meta_uploaded: 0,
+      meta_deleted_or_gc: 0,
+      meta_oversize_skipped: undefined,
+      oversized_meta_items: [
+        {
+          rel_path: 'Shows/large.ass',
+          file_size: 120 * 1024 * 1024,
+          limit_mb: 50,
+        },
+      ],
+      sample_actions: undefined as unknown as string[],
+      wash_upgrades_refreshed: undefined as unknown as number,
+      duplicate_conflicts_skipped: undefined,
+      errors: [],
+    });
+
+    render(
+      <ExecutionDetailModal
+        detail={{ ts: '2026-12-16T03:00:00Z', st: partialStats }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    expect(within(dialog).getByText('已跳过 1 个超大元数据')).toBeInTheDocument();
+    expect(within(dialog).getByText('该批次无文件变更样本')).toBeInTheDocument();
+    expect(within(dialog).getByText('0')).toBeInTheDocument();
+  });
 });

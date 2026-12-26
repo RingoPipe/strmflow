@@ -86,4 +86,41 @@ describe('copyToClipboard', () => {
     expect(ok).toBe(false);
     expect(document.querySelector('textarea')).toBeNull();
   });
+
+  it('returns false and cleans up textarea when execCommand throws or is unavailable', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    document.execCommand = vi.fn().mockImplementation(() => {
+      throw new Error('execCommand blocked');
+    });
+
+    const thrownResult = await copyToClipboard('throw-case');
+    expect(thrownResult).toBe(false);
+    expect(document.querySelector('textarea')).toBeNull();
+
+    document.execCommand = undefined as unknown as typeof document.execCommand;
+    const missingResult = await copyToClipboard('missing-exec');
+    expect(missingResult).toBe(false);
+    expect(document.querySelector('textarea')).toBeNull();
+  });
+
+  it('returns false safely when document.body is unavailable in fallback path', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    const bodySpy = vi
+      .spyOn(document, 'body', 'get')
+      .mockReturnValue(null as unknown as HTMLElement);
+    try {
+      const ok = await copyToClipboard('no-body');
+      expect(ok).toBe(false);
+    } finally {
+      bodySpy.mockRestore();
+    }
+  });
 });
