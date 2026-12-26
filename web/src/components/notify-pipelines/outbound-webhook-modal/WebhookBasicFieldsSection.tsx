@@ -61,6 +61,7 @@ export function WebhookBasicFieldsSection({
           {isEditing && (
             <button
               type="button"
+              aria-pressed={Boolean(item.clear_secret)}
               onClick={() =>
                 onUpdateItem({
                   secret: '',
@@ -77,11 +78,12 @@ export function WebhookBasicFieldsSection({
       <FormRow label="超时 (秒)">
         <FieldInput
           type="number"
+          min={1}
           value={item.timeout_seconds}
           onChange={(e) =>
             onUpdateItem({ timeout_seconds: parseWebhookTimeoutSeconds(e.target.value) })
           }
-          className={`${inputCls} font-mono text-xs w-32`}
+          className={`${inputCls} font-mono text-xs tabular-nums w-32`}
         />
       </FormRow>
       <FormRow label="行为选项" group>

@@ -40,10 +40,16 @@ describe('advancedRoutingHelpers', () => {
   it('parses optional topic thread IDs and clamps Emby aggregate window seconds', () => {
     expect(parseOptionalThreadId('')).toBeNull();
     expect(parseOptionalThreadId('   ')).toBeNull();
+    expect(parseOptionalThreadId('abc')).toBeNull();
+    expect(parseOptionalThreadId('12.5')).toBeNull();
+    expect(parseOptionalThreadId('Infinity')).toBeNull();
     expect(parseOptionalThreadId('42')).toBe(42);
 
     expect(clampEmbyAggregateWindowSecs('')).toBe(0);
+    expect(clampEmbyAggregateWindowSecs('abc')).toBe(0);
+    expect(clampEmbyAggregateWindowSecs('Infinity')).toBe(0);
     expect(clampEmbyAggregateWindowSecs('-5')).toBe(0);
+    expect(clampEmbyAggregateWindowSecs('12.9')).toBe(12);
     expect(clampEmbyAggregateWindowSecs('12')).toBe(12);
     expect(clampEmbyAggregateWindowSecs('99')).toBe(30);
   });
@@ -124,12 +130,15 @@ describe('TelegramAdvancedRoutingSection', () => {
     });
 
     const clearBtn = screen.getByRole('button', { name: '清空密钥' });
+    expect(clearBtn).toHaveAttribute('aria-pressed', 'false');
     await user.click(clearBtn);
     expect(onPatch).toHaveBeenLastCalledWith({
       tmdb_api_key: '',
       clear_tmdb_api_key: true,
     });
-    expect(screen.getByRole('button', { name: '保存时清空' })).toBeInTheDocument();
+    const activeClearBtn = screen.getByRole('button', { name: '保存时清空' });
+    expect(activeClearBtn).toBeInTheDocument();
+    expect(activeClearBtn).toHaveAttribute('aria-pressed', 'true');
 
     await user.click(screen.getByRole('switch', { name: '底部内联跳转按钮' }));
     expect(onPatch).toHaveBeenLastCalledWith({ enable_inline_buttons: false });

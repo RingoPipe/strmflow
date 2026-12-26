@@ -23,7 +23,7 @@ export function TelegramSavedTemplatesList({
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between text-[11px] text-ink-muted">
-        <span>我的自定义模板（{templates.length}）</span>
+        <span className="tabular-nums">我的自定义模板（{templates.length}）</span>
         {templates.length === 0 && (
           <button
             type="button"
@@ -49,6 +49,7 @@ export function TelegramSavedTemplatesList({
               >
                 <button
                   type="button"
+                  aria-pressed={isActive}
                   onClick={() => onApplySavedTemplate(tpl)}
                   className="flex items-center gap-2 min-w-0 flex-1 text-left"
                 >

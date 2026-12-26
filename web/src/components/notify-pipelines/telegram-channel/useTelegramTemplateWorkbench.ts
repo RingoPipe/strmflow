@@ -36,12 +36,14 @@ export function useTelegramTemplateWorkbench(state: TelegramTemplateWorkbenchSta
   useEffect(() => {
     if (scenariosMap) return;
     let cancelled = false;
-    void import('../telegram-templates/mockScenarios').then((mod) => {
-      cachedScenariosMap = mod.TELEGRAM_EVENT_SCENARIOS;
-      if (!cancelled) {
-        setScenariosMap(mod.TELEGRAM_EVENT_SCENARIOS);
-      }
-    });
+    void import('../telegram-templates/mockScenarios')
+      .then((mod) => {
+        cachedScenariosMap = mod.TELEGRAM_EVENT_SCENARIOS;
+        if (!cancelled) {
+          setScenariosMap(mod.TELEGRAM_EVENT_SCENARIOS);
+        }
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };

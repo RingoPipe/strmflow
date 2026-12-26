@@ -119,4 +119,77 @@ describe('useNotifyPipelinesState', () => {
       expect.objectContaining({ type: 'error', text: expect.stringContaining('网络异常') })
     );
   });
+
+  it('guards saveAll, testChannel, and toggleWebhookEnabled against double-submit and post-unmount updates', async () => {
+    const config = makeConfig();
+    config.telegram = { ...config.telegram, enabled: true, chat_id: '-100123' };
+    config.outbound_webhooks = [
+      {
+        id: 'wh-1',
+        name: 'Hook 1',
+        enabled: true,
+        url: 'https://example.com/hook',
+        timeout_seconds: 30,
+        secret: '',
+        format: 'native_json',
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        headers: {},
+        custom_body_template: '',
+        path_mappings: [],
+        regex_mappings: [],
+      },
+    ];
+
+    let resolveTest!: (val: { message: string }) => void;
+    const testSpy = vi.spyOn(integrationsApi, 'testMessageNotify').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveTest = resolve;
+        })
+    );
+
+    let resolveSave!: () => void;
+    vi.spyOn(authApi, 'getOverview').mockResolvedValue(makeOverview());
+    const saveSpy = vi.spyOn(authApi, 'saveConfig').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = () => resolve(config);
+        })
+    );
+
+    const { result, unmount } = renderHook(() => useNotifyPipelinesState(config), { wrapper });
+
+    // Trigger testChannel twice concurrently; only one request should fire
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.testChannel('telegram');
+      p2 = result.current.testChannel('telegram');
+    });
+    expect(testSpy).toHaveBeenCalledTimes(1);
+
+    // Trigger toggleWebhookEnabled twice concurrently; only one save should fire
+    let t1!: Promise<void>;
+    let t2!: Promise<void>;
+    act(() => {
+      t1 = result.current.toggleWebhookEnabled(0, false);
+      t2 = result.current.toggleWebhookEnabled(0, true);
+    });
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+
+    // Unmount before pending promises resolve; stale toasts must be suppressed
+    const toastsBefore = getToasts().length;
+    unmount();
+
+    await act(async () => {
+      resolveTest({ message: '延迟返回的测试结果' });
+      resolveSave();
+      await Promise.all([p1, p2, t1, t2]);
+    });
+
+    expect(getToasts().slice(toastsBefore)).not.toContainEqual(
+      expect.objectContaining({ text: '延迟返回的测试结果' })
+    );
+  });
 });

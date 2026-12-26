@@ -136,7 +136,7 @@ export function TelegramWorkbenchSourcePanel({
             <button
               type="button"
               onClick={onOpenStudioForCurrent}
-              className="inline-flex min-h-[24px] items-center text-ink-info hover:underline"
+              className="inline-flex min-h-[24px] items-center text-ink-info hover:underline tabular-nums"
             >
               全部 {eventVariables.length} 项 →
             </button>

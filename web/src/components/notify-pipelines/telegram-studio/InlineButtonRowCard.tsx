@@ -30,7 +30,7 @@ export function InlineButtonRowCard({
   return (
     <div className="rounded-xl border border-border-subtle bg-surface-card p-3 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold text-ink-muted">
+        <span className="text-[11px] font-semibold text-ink-muted tabular-nums">
           第 {rowIdx + 1} 行（{row.length} / {MAX_INLINE_BUTTONS_PER_ROW}）
         </span>
         <div className="flex items-center gap-2">

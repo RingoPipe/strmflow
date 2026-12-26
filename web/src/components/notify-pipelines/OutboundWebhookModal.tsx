@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { OutboundWebhookConfig } from '../../types/config';
 import { Modal } from '../ui/Modal';
 import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
@@ -16,7 +17,9 @@ export function OutboundWebhookModal({
   onSave,
   onClose,
 }: OutboundWebhookModalProps) {
+  const [testing, setTesting] = useState(false);
   const isEditing = editing.idx >= 0;
+  const isBusy = saving || testing;
   const updateItem = (patch: Partial<OutboundWebhookConfig>) =>
     onChange({ ...editing, item: { ...editing.item, ...patch } });
 
@@ -26,19 +29,25 @@ export function OutboundWebhookModal({
       title={isEditing ? '编辑下游 Webhook' : '添加下游 Webhook'}
       widthCls="max-w-2xl"
       dirty={dirty}
-      busy={saving}
+      busy={isBusy}
       onClose={onClose}
       footer={({ requestClose }) => (
         <>
           <button
             type="button"
-            disabled={saving}
+            disabled={isBusy}
             onClick={requestClose}
             className={btnSecondaryCls}
           >
             取消
           </button>
-          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+          <button
+            type="button"
+            disabled={isBusy}
+            aria-busy={saving}
+            onClick={onSave}
+            className={btnPrimaryCls}
+          >
             {saving ? '保存中...' : '保存'}
           </button>
         </>
@@ -51,7 +60,7 @@ export function OutboundWebhookModal({
         onUpdateItem={updateItem}
       />
       <WebhookPayloadAndRulesSection item={editing.item} onUpdateItem={updateItem} />
-      <WebhookSimulateTestSection item={editing.item} />
+      <WebhookSimulateTestSection item={editing.item} onTestingChange={setTesting} />
     </Modal>
   );
 }

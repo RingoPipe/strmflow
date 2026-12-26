@@ -20,6 +20,7 @@ interface NotifyChannelTabsContentProps {
   channelDraft: NotifyChannelDraft;
   channelErrors: FieldErrors<NotifyChannelErrorField>;
   outboundWebhooks: OutboundWebhookConfig[];
+  webhookBusy?: boolean;
   onChangeTelegram: (telegram: TelegramConfig) => void;
   onChangeWeChat: (wechat: WeChatConfig) => void;
   onChangeCustomNotify: (custom_notify: CustomNotifyConfig) => void;
@@ -34,6 +35,7 @@ export function NotifyChannelTabsContent({
   channelDraft,
   channelErrors,
   outboundWebhooks,
+  webhookBusy = false,
   onChangeTelegram,
   onChangeWeChat,
   onChangeCustomNotify,
@@ -91,6 +93,7 @@ export function NotifyChannelTabsContent({
       {tab === 'webhook' && (
         <OutboundWebhooksTab
           webhooks={outboundWebhooks}
+          busy={webhookBusy}
           onToggleEnabled={onToggleWebhookEnabled}
           onEdit={onEditWebhook}
           onDelete={onDeleteWebhook}

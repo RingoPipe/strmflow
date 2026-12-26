@@ -57,6 +57,7 @@ export function useTelegramTemplateStudio(params: UseTelegramTemplateStudioParam
   });
 
   const actions = useTelegramStudioActions({
+    open,
     event,
     eventLabel: eventMeta.label,
     telegramConfig,

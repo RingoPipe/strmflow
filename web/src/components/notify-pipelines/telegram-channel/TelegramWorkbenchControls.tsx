@@ -58,7 +58,11 @@ export function TelegramWorkbenchControls({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle/70 bg-surface-subtle/35 px-3 py-2">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+        <div
+          role="group"
+          aria-label="基础预设"
+          className="flex flex-wrap items-center gap-1.5 min-w-0"
+        >
           <span className="text-[11px] font-medium text-ink-muted mr-1 whitespace-nowrap">
             基础预设
           </span>

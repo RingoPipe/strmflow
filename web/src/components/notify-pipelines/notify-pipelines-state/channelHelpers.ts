@@ -14,12 +14,17 @@ export function mergeChannelDraftIntoConfig(
   };
 }
 
-export function scheduleFocusFirstInvalidControl(): void {
+export function scheduleFocusFirstInvalidControl(): () => void {
   if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-    window.requestAnimationFrame(() => focusFirstInvalidControl());
-  } else {
-    focusFirstInvalidControl();
+    const rafId = window.requestAnimationFrame(() => focusFirstInvalidControl());
+    return () => {
+      if (typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
   }
+  focusFirstInvalidControl();
+  return () => {};
 }
 
 export function validateOutboundWebhookFields(item: OutboundWebhookConfig) {

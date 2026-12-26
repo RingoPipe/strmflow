@@ -38,7 +38,8 @@ export function appendTemplateVar(currentTemplate: string | undefined, token: st
 }
 
 export function parseWebhookTimeoutSeconds(raw: string, fallback = 60): number {
-  return Number(raw) || fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 export function toggleWebhookEnabledAt(
