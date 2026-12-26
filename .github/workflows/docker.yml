@@ -123,9 +123,9 @@ jobs:
             local auth_header="${2:-}"
             local status
             if [ -n "$auth_header" ]; then
-              status="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' -H "$auth_header" "http://127.0.0.1:8686${endpoint}")"
+              status="$(curl -sS --connect-timeout 5 --max-time 15 -o "$BODY_FILE" -w '%{http_code}' -H "$auth_header" "http://127.0.0.1:8686${endpoint}")"
             else
-              status="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' "http://127.0.0.1:8686${endpoint}")"
+              status="$(curl -sS --connect-timeout 5 --max-time 15 -o "$BODY_FILE" -w '%{http_code}' "http://127.0.0.1:8686${endpoint}")"
             fi
             if [ "$status" != "200" ]; then
               echo "GET ${endpoint} returned HTTP ${status} (expected 200)." >&2
@@ -410,9 +410,9 @@ jobs:
             local auth_header="${2:-}"
             local status
             if [ -n "$auth_header" ]; then
-              status="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' -H "$auth_header" "http://127.0.0.1:8686${endpoint}")"
+              status="$(curl -sS --connect-timeout 5 --max-time 15 -o "$BODY_FILE" -w '%{http_code}' -H "$auth_header" "http://127.0.0.1:8686${endpoint}")"
             else
-              status="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' "http://127.0.0.1:8686${endpoint}")"
+              status="$(curl -sS --connect-timeout 5 --max-time 15 -o "$BODY_FILE" -w '%{http_code}' "http://127.0.0.1:8686${endpoint}")"
             fi
             if [ "$status" != "200" ]; then
               echo "GET ${endpoint} returned HTTP ${status} (expected 200)." >&2
@@ -483,6 +483,7 @@ jobs:
             echo "Unexpected pushed image digest format: ${IMAGE_DIGEST}" >&2
             exit 1
           fi
+          rm -rf /tmp/digests
           mkdir -p /tmp/digests
           touch "/tmp/digests/${IMAGE_DIGEST#sha256:}"
 

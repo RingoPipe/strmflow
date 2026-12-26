@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -10,7 +10,7 @@ require_cmd() {
 }
 
 echo "==> [1/4] Checking, Testing & Building StrmFlow SaaS Web UI..."
-cd -- "$ROOT_DIR/web"
+CDPATH= cd -- "$ROOT_DIR/web"
 if command -v corepack >/dev/null 2>&1; then
   corepack enable >/dev/null 2>&1 || true
   corepack prepare pnpm@10.12.1 --activate >/dev/null 2>&1 || true
@@ -28,7 +28,7 @@ pnpm run typecheck:e2e
 pnpm run test:coverage
 
 echo "==> [2/4] Running Documentation & Script Self-Tests..."
-cd -- "$ROOT_DIR"
+CDPATH= cd -- "$ROOT_DIR"
 sh scripts/check-docs-drift.sh --self-test
 sh scripts/check-docs-drift.sh
 sh scripts/check-conventional-commit.sh --self-test

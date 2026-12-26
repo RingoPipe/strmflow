@@ -88,7 +88,8 @@ scan_root() {
   fi
 
   file_list="$(mktemp)"
-  trap 'rm -f "$file_list"' EXIT HUP INT TERM
+  trap 'rm -f "$file_list"' EXIT
+  trap 'rm -f "$file_list"; exit 130' HUP INT TERM
 
   : >"$file_list"
   for sub in src tests; do
@@ -155,7 +156,8 @@ assert_snippet_fails() {
 
 run_self_test() {
   tmp_file="$(mktemp)"
-  trap 'rm -f "$tmp_file"' EXIT HUP INT TERM
+  trap 'rm -f "$tmp_file"' EXIT
+  trap 'rm -f "$tmp_file"; exit 130' HUP INT TERM
   failures=0
 
   # Valid snippets that MUST pass:

@@ -232,7 +232,8 @@ check_line() {
 validate_diff_stream() {
   label="${1:-diff}"
   tmp_file="$(mktemp)"
-  trap 'rm -f "$tmp_file"' EXIT HUP INT TERM
+  trap 'rm -f "$tmp_file"' EXIT
+  trap 'rm -f "$tmp_file"; exit 130' HUP INT TERM
 
   extract_added_lines >"$tmp_file"
 
@@ -305,11 +306,14 @@ validate_tree() {
     return 1
   fi
 
+  raw_list_file="$(mktemp)"
   list_file="$(mktemp)"
   err_file="$(mktemp)"
-  trap 'rm -f "$list_file" "$err_file"' EXIT HUP INT TERM
+  trap 'rm -f "$raw_list_file" "$list_file" "$err_file"' EXIT
+  trap 'rm -f "$raw_list_file" "$list_file" "$err_file"; exit 130' HUP INT TERM
 
-  git ls-files -- src web/src tests | while IFS= read -r file_path; do
+  git ls-files -- src web/src tests >"$raw_list_file"
+  while IFS= read -r file_path; do
     if [ -z "$file_path" ] || [ ! -f "$file_path" ]; then
       continue
     fi
@@ -322,7 +326,7 @@ validate_tree() {
         printf '%s\n' "$file_path"
       fi
     fi
-  done >"$list_file"
+  done <"$raw_list_file" >"$list_file"
 
   # Single-pass POSIX awk scanner: pre-filters candidate comment lines before
   # checking rules, using octal escapes and repeated groups for portability
@@ -431,12 +435,12 @@ EOF
     printf '\n[FAIL] Comment style check found %d violating line(s) (max allowed: %d) across %d file(s) (%d line(s) inspected) in %s.\n\n' \
       "$failures" "$max_violations" "$files_checked" "$lines_checked" "$scope_label" >&2
     print_guidance
-    rm -f "$list_file" "$err_file"
+    rm -f "$raw_list_file" "$list_file" "$err_file"
     trap - EXIT HUP INT TERM
     return 1
   fi
 
-  rm -f "$list_file" "$err_file"
+  rm -f "$raw_list_file" "$list_file" "$err_file"
   trap - EXIT HUP INT TERM
 
   if [ "$max_violations" -gt 0 ]; then
@@ -532,7 +536,8 @@ EOF
 
   # Verify --prod, --all, and --max-violations on a temporary git fixture:
   tmp_repo="$(mktemp -d)"
-  trap 'rm -rf "$tmp_repo"' EXIT HUP INT TERM
+  trap 'rm -rf "$tmp_repo"' EXIT
+  trap 'rm -rf "$tmp_repo"; exit 130' HUP INT TERM
   mkdir -p "$tmp_repo/src/mod/tests" "$tmp_repo/src/unit_tests" "$tmp_repo/web/src" "$tmp_repo/tests"
 
   cat >"$tmp_repo/src/clean.rs" <<'EOF'

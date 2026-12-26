@@ -77,7 +77,8 @@ jobs:
           if not os.path.isfile("CHANGELOG.md"):
               errors.append("CHANGELOG.md is missing")
           else:
-              changelog = open("CHANGELOG.md", encoding="utf-8").read()
+              with open("CHANGELOG.md", encoding="utf-8") as f:
+                  changelog = f.read()
               pat = re.compile(
                   rf"^##\s+\[v{re.escape(tag_version)}\](?:\s|$)[^\n]*\n(.*?)(?=^##\s+|\Z)",
                   re.M | re.S,
@@ -212,7 +213,7 @@ jobs:
         shell: bash
         env:
           STRMFLOW_BUILD_COMMIT: ${{ github.sha }}
-          STRMFLOW_BUILD_CHANNEL: stable
+          STRMFLOW_BUILD_CHANNEL: ${{ (github.ref == 'refs/heads/dev' || contains(github.ref_name, '-')) && 'dev' || 'stable' }}
           TARGET: ${{ matrix.target }}
         run: cargo build --release --locked --target "$TARGET"
 
@@ -300,11 +301,12 @@ jobs:
           version = os.environ["VERSION"]
           repo = os.environ["REPO"]
           repo_lower = repo.lower()
-          bare = version.lstrip("v")
+          bare = version.removeprefix("v")
 
           section = ""
           if os.path.isfile("CHANGELOG.md"):
-              text = open("CHANGELOG.md", encoding="utf-8").read()
+              with open("CHANGELOG.md", encoding="utf-8") as f:
+                  text = f.read()
               pat = re.compile(
                   rf"^##\s+\[v{re.escape(bare)}\](?:\s|$)[^\n]*\n(.*?)(?=^##\s+|\Z)",
                   re.M | re.S,
@@ -391,7 +393,7 @@ jobs:
       - name: Build release binary
         env:
           STRMFLOW_BUILD_COMMIT: ${{ github.sha }}
-          STRMFLOW_BUILD_CHANNEL: stable
+          STRMFLOW_BUILD_CHANNEL: ${{ (github.ref == 'refs/heads/dev' || contains(github.ref_name, '-')) && 'dev' || 'stable' }}
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
       - name: Smoke test release binary (Windows)
@@ -515,7 +517,7 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           STRMFLOW_BUILD_COMMIT: ${{ github.sha }}
-          STRMFLOW_BUILD_CHANNEL: stable
+          STRMFLOW_BUILD_CHANNEL: ${{ (github.ref == 'refs/heads/dev' || contains(github.ref_name, '-')) && 'dev' || 'stable' }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then

@@ -859,7 +859,8 @@ assert_drift_fails() {
 
 run_self_test() {
   tmp_root="$(mktemp -d)"
-  trap 'rm -rf "$tmp_root"' EXIT HUP INT TERM
+  trap 'rm -rf "$tmp_root"' EXIT
+  trap 'rm -rf "$tmp_root"; exit 130' HUP INT TERM
   st_failures=0
 
   create_valid_fixture "$tmp_root/valid"
