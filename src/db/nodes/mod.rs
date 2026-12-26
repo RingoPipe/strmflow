@@ -8,6 +8,18 @@ pub use crud::{CloudTransferDbBatch, IncrementalCommitSideEffects, IncrementalDe
 pub use self_uploads::DEFAULT_SELF_UPLOAD_TTL_SECS;
 
 use crate::models::CloudNode;
+use std::fmt::Write as _;
+
+pub(in crate::db::nodes) fn build_in_placeholders(start_index: usize, count: usize) -> String {
+    let mut out = String::with_capacity(count.saturating_mul(6));
+    for offset in 0..count {
+        if offset > 0 {
+            out.push_str(", ");
+        }
+        let _ = write!(&mut out, "?{}", start_index + offset);
+    }
+    out
+}
 
 pub(in crate::db) const UPSERT_GD_NODE_SQL: &str = "INSERT INTO gd_nodes
  (id, drive_id, parent_id, name, mime_type, is_dir, size, md5_checksum,

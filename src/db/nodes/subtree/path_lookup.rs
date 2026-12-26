@@ -42,11 +42,8 @@ impl BlockingReadDb {
         for seg in &segments[idx..] {
             let next: Option<String> = if windows_fallback {
                 let exact: Option<String> = conn
-                    .query_row(
-                        FIND_FOLDER_CHILD_EXACT_SQL,
-                        params![drive_id, cur_id, seg],
-                        |r| r.get(0),
-                    )
+                    .prepare_cached(FIND_FOLDER_CHILD_EXACT_SQL)?
+                    .query_row(params![drive_id, cur_id, seg], |r| r.get(0))
                     .optional()?;
                 if exact.is_some() {
                     exact
@@ -61,7 +58,8 @@ impl BlockingReadDb {
                 } else {
                     FIND_FOLDER_CHILD_EXACT_SQL
                 };
-                conn.query_row(sql, params![drive_id, cur_id, seg], |r| r.get(0))
+                conn.prepare_cached(sql)?
+                    .query_row(params![drive_id, cur_id, seg], |r| r.get(0))
                     .optional()?
             };
             match next {
@@ -114,8 +112,8 @@ impl BlockingReadDb {
             return Ok(out);
         };
 
-        let mut exact_stmt = conn.prepare(FIND_FOLDER_CHILD_EXACT_SQL)?;
-        let mut fallback_stmt: Option<rusqlite::Statement<'_>> = None;
+        let mut exact_stmt = conn.prepare_cached(FIND_FOLDER_CHILD_EXACT_SQL)?;
+        let mut fallback_stmt: Option<rusqlite::CachedStatement<'_>> = None;
         let mut child_cache: HashMap<(String, String), Option<String>> = HashMap::new();
 
         for cloud_path in non_empty_paths {
@@ -149,8 +147,9 @@ impl BlockingReadDb {
                     } else if seg.contains('\u{FF0F}') {
                         let stmt = match fallback_stmt.as_mut() {
                             Some(s) => s,
-                            None => fallback_stmt
-                                .insert(conn.prepare(FIND_FOLDER_CHILD_WITH_SLASH_FALLBACK_SQL)?),
+                            None => fallback_stmt.insert(
+                                conn.prepare_cached(FIND_FOLDER_CHILD_WITH_SLASH_FALLBACK_SQL)?,
+                            ),
                         };
                         stmt.query_row(params![drive_id, cur_id, seg], |r| r.get(0))
                             .optional()?

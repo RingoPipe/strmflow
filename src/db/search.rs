@@ -15,6 +15,31 @@ impl BlockingReadDb {
         format!("\"{}\"", kw.replace('"', "\"\""))
     }
 
+    fn escape_like_pattern(kw: &str) -> String {
+        let mut out = String::with_capacity(kw.len() + 2);
+        out.push('%');
+        for ch in kw.chars() {
+            match ch {
+                '\\' | '%' | '_' => {
+                    out.push('\\');
+                    out.push(ch);
+                }
+                _ => out.push(ch),
+            }
+        }
+        out.push('%');
+        out
+    }
+
+    fn ends_with_ignore_ascii_case(name: &str, exts: &[&str]) -> bool {
+        let bytes = name.as_bytes();
+        exts.iter().any(|ext| {
+            let ext_bytes = ext.as_bytes();
+            bytes.len() >= ext_bytes.len()
+                && bytes[bytes.len() - ext_bytes.len()..].eq_ignore_ascii_case(ext_bytes)
+        })
+    }
+
     /// Fast indexed search across `gd_nodes` inside a drive.
     /// `kind_filter`: "all" | "dir" | "video" | "subtitle" | "meta" | "image"
     pub fn search_drive_nodes(
@@ -28,12 +53,7 @@ impl BlockingReadDb {
         if kw.is_empty() {
             return Ok(Vec::new());
         }
-        let pattern = format!(
-            "%{}%",
-            kw.replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
+        let pattern = Self::escape_like_pattern(kw);
         let cap_usize = limit.clamp(1, 500);
         let cap = cap_usize as i64;
         let dir_only = kind_filter == "dir";
@@ -109,15 +129,14 @@ impl BlockingReadDb {
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
 
-        let mut matched: Vec<CloudNode> = Vec::new();
+        let mut matched: Vec<CloudNode> = Vec::with_capacity(nodes.len().min(cap_usize));
         for n in nodes {
-            let lower = n.name.to_lowercase();
             let keep = match kind_filter {
                 "dir" => n.is_dir,
-                "video" => !n.is_dir && VIDEO_EXTS.iter().any(|e| lower.ends_with(e)),
-                "subtitle" => !n.is_dir && SUB_EXTS.iter().any(|e| lower.ends_with(e)),
-                "image" => !n.is_dir && IMG_EXTS.iter().any(|e| lower.ends_with(e)),
-                "meta" => !n.is_dir && META_EXTS.iter().any(|e| lower.ends_with(e)),
+                "video" => !n.is_dir && Self::ends_with_ignore_ascii_case(&n.name, VIDEO_EXTS),
+                "subtitle" => !n.is_dir && Self::ends_with_ignore_ascii_case(&n.name, SUB_EXTS),
+                "image" => !n.is_dir && Self::ends_with_ignore_ascii_case(&n.name, IMG_EXTS),
+                "meta" => !n.is_dir && Self::ends_with_ignore_ascii_case(&n.name, META_EXTS),
                 _ => true,
             };
             if !keep {
@@ -127,6 +146,10 @@ impl BlockingReadDb {
             if matched.len() >= cap_usize {
                 break;
             }
+        }
+
+        if matched.is_empty() {
+            return Ok(Vec::new());
         }
 
         let paths = Self::resolve_nodes_paths_on_conn(&conn, &matched)?;
@@ -348,5 +371,64 @@ mod tests {
         assert_eq!(counts["video"], 1);
         assert_eq!(counts["subtitle"], 1);
         assert_eq!(counts["dir"], 1);
+    }
+
+    #[test]
+    fn search_drive_nodes_escapes_like_and_fts5_metacharacters_and_short_keywords() {
+        assert_eq!(
+            BlockingReadDb::escape_like_pattern(r"100%_a\b"),
+            r"%100\%\_a\\b%"
+        );
+
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("search_escape.db")).expect("open db");
+        let drive = sample_drive("drv_esc", "EscDrive");
+        db.blocking().upsert_drive(&drive).expect("upsert drive");
+        db.blocking()
+            .replace_drive_tree(
+                &drive,
+                &[
+                    sample_node("f_pct", "drv_esc", "drv_esc", "100%_raw.mkv", false),
+                    sample_node("f_plain", "drv_esc", "drv_esc", "1000Xraw.mkv", false),
+                    sample_node("f_slash", "drv_esc", "drv_esc", r"dir\name.mkv", false),
+                    sample_node("f_fts", "drv_esc", "drv_esc", "Quote\"AND*(OR).mkv", false),
+                    sample_node("f_short", "drv_esc", "drv_esc", "AB.mkv", false),
+                ],
+            )
+            .expect("replace drive tree");
+
+        let read = db.blocking();
+        // Wildcard metacharacters must match literally without leaking into f_plain.
+        let pct_res = read
+            .search_drive_nodes("drv_esc", "100%_", "all", 10)
+            .expect("like wildcard search");
+        assert_eq!(pct_res.len(), 1);
+        assert_eq!(pct_res[0].0.id, "f_pct");
+
+        let slash_res = read
+            .search_drive_nodes("drv_esc", r"dir\n", "all", 10)
+            .expect("backslash search");
+        assert_eq!(slash_res.len(), 1);
+        assert_eq!(slash_res[0].0.id, "f_slash");
+
+        // FTS5 operator/quote tokens must not trigger syntax errors.
+        let fts_res = read
+            .search_drive_nodes("drv_esc", "Quote\"AND*(OR)", "video", 10)
+            .expect("fts5 special chars search");
+        assert_eq!(fts_res.len(), 1);
+        assert_eq!(fts_res[0].0.id, "f_fts");
+
+        // Short (<3 chars) keywords bypass FTS5 trigram and still match via LIKE.
+        let short_res = read
+            .search_drive_nodes("drv_esc", "AB", "video", 10)
+            .expect("short keyword search");
+        assert_eq!(short_res.len(), 1);
+        assert_eq!(short_res[0].0.id, "f_short");
+
+        // Non-matching filter triggers the empty-match fast path cleanly.
+        let empty_res = read
+            .search_drive_nodes("drv_esc", "100%_", "subtitle", 10)
+            .expect("empty filtered search");
+        assert!(empty_res.is_empty());
     }
 }

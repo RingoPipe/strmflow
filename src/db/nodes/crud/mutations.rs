@@ -17,23 +17,21 @@ impl BlockingWriteDb {
             .upsert_node_calls
             .fetch_add(1, Ordering::Relaxed);
         let conn = self.lock_writer();
-        conn.execute(
-            UPSERT_GD_NODE_SQL,
-            params![
-                n.id,
-                n.drive_id,
-                n.parent_id,
-                n.name,
-                n.mime_type,
-                i32::from(n.is_dir),
-                n.size,
-                n.md5_checksum,
-                n.modified_time,
-                n.shortcut_target_id,
-                n.shortcut_target_mime,
-                i32::from(n.trashed),
-            ],
-        )?;
+        let mut stmt = conn.prepare_cached(UPSERT_GD_NODE_SQL)?;
+        stmt.execute(params![
+            n.id,
+            n.drive_id,
+            n.parent_id,
+            n.name,
+            n.mime_type,
+            i32::from(n.is_dir),
+            n.size,
+            n.md5_checksum,
+            n.modified_time,
+            n.shortcut_target_id,
+            n.shortcut_target_mime,
+            i32::from(n.trashed),
+        ])?;
         Ok(())
     }
 
@@ -98,25 +96,22 @@ impl BlockingWriteDb {
 
     pub fn delete_single_node(&self, file_id: &str) -> Result<()> {
         let conn = self.lock_writer();
-        conn.execute("DELETE FROM gd_nodes WHERE id = ?1", params![file_id])?;
+        let mut stmt = conn.prepare_cached("DELETE FROM gd_nodes WHERE id = ?1")?;
+        stmt.execute(params![file_id])?;
         Ok(())
     }
 
     pub fn update_node_parent(&self, file_id: &str, new_parent_id: &str) -> Result<()> {
         let conn = self.lock_writer();
-        conn.execute(
-            "UPDATE gd_nodes SET parent_id = ?2 WHERE id = ?1",
-            params![file_id, new_parent_id],
-        )?;
+        let mut stmt = conn.prepare_cached("UPDATE gd_nodes SET parent_id = ?2 WHERE id = ?1")?;
+        stmt.execute(params![file_id, new_parent_id])?;
         Ok(())
     }
 
     pub fn update_node_name(&self, file_id: &str, new_name: &str) -> Result<()> {
         let conn = self.lock_writer();
-        conn.execute(
-            "UPDATE gd_nodes SET name = ?2 WHERE id = ?1",
-            params![file_id, new_name],
-        )?;
+        let mut stmt = conn.prepare_cached("UPDATE gd_nodes SET name = ?2 WHERE id = ?1")?;
+        stmt.execute(params![file_id, new_name])?;
         Ok(())
     }
 
@@ -166,30 +161,29 @@ impl BlockingWriteDb {
 
     pub fn refresh_drive_node_count(&self, drive_id: &str) -> Result<()> {
         let conn = self.lock_writer();
-        let alive_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
-            params![drive_id],
-            |r| r.get(0),
+        let mut stmt = conn.prepare_cached(
+            "UPDATE gd_drives
+             SET total_nodes = (
+                 SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0
+             )
+             WHERE drive_id = ?1",
         )?;
-        conn.execute(
-            "UPDATE gd_drives SET total_nodes = ?2 WHERE drive_id = ?1",
-            params![drive_id, alive_count],
-        )?;
+        stmt.execute(params![drive_id])?;
         Ok(())
     }
 
     pub fn refresh_drive_stats_and_token(&self, drive_id: &str, new_token: &str) -> Result<()> {
         let conn = self.lock_writer();
-        let alive_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
-            params![drive_id],
-            |r| r.get(0),
-        )?;
-        conn.execute(
-            "UPDATE gd_drives SET start_page_token = ?2, total_nodes = ?3, last_inc_sync_at = ?4
+        let mut stmt = conn.prepare_cached(
+            "UPDATE gd_drives
+             SET start_page_token = ?2,
+                 total_nodes = (
+                     SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0
+                 ),
+                 last_inc_sync_at = ?3
              WHERE drive_id = ?1",
-            params![drive_id, new_token, alive_count, Utc::now().to_rfc3339()],
         )?;
+        stmt.execute(params![drive_id, new_token, Utc::now().to_rfc3339()])?;
         Ok(())
     }
 }

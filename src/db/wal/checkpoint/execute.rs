@@ -4,8 +4,8 @@ use super::super::guards::{
     ActiveWalCheckpointGuard, CancelWalCheckpointOnDrop, RestoreBusyTimeoutGuard,
 };
 use super::policy::{
-    busy_retry_step, compute_busy_budget, should_report_checkpoint_timeout,
-    WAL_CHECKPOINT_INTERRUPT_GRACE,
+    busy_retry_step, clamp_checkpoint_timeout, compute_busy_budget,
+    should_report_checkpoint_timeout, WAL_CHECKPOINT_INTERRUPT_GRACE,
 };
 use anyhow::Result;
 use rusqlite::Connection;
@@ -46,29 +46,36 @@ pub(super) fn run_cancellable_wal_checkpoint(
     // SQLite's default busy_timeout handler does not check sqlite3_interrupt
     // while waiting on WAL read-mark locks, so install a bounded, cancellable
     // handler that exits before the async timeout and restores busy_timeout on drop.
-    let busy_deadline = Instant::now() + busy_budget;
+    let busy_deadline = Instant::now().checked_add(busy_budget);
     let busy_timed_out = Arc::new(AtomicBool::new(false));
     let busy_timed_out_cb = Arc::clone(&busy_timed_out);
     let cancelled_busy = Arc::clone(cancelled);
-    let _ = conn.busy_handler(Some(move |tries: i32| {
+    conn.busy_handler(Some(move |tries: i32| {
         if cancelled_busy.load(Ordering::Acquire) {
             return false;
         }
-        let left = busy_deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            busy_timed_out_cb.store(true, Ordering::Release);
-            return false;
-        }
-        std::thread::sleep(busy_retry_step(tries).min(left));
+        let step = busy_retry_step(tries);
+        let sleep_dur = match busy_deadline {
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    busy_timed_out_cb.store(true, Ordering::Release);
+                    return false;
+                }
+                step.min(left)
+            }
+            None => step,
+        };
+        std::thread::sleep(sleep_dur);
         if cancelled_busy.load(Ordering::Acquire) {
             return false;
         }
-        if Instant::now() >= busy_deadline {
+        if busy_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             busy_timed_out_cb.store(true, Ordering::Release);
             return false;
         }
         true
-    }));
+    }))?;
     let _restore_busy_timeout = RestoreBusyTimeoutGuard(&conn);
     let (busy, log_frames, checkpointed_frames) = run_pragma_wal_checkpoint_truncate(&conn)?;
     if should_report_checkpoint_timeout(
@@ -87,18 +94,21 @@ impl Database {
     }
 
     pub async fn checkpoint_wal_with_timeout(&self, timeout: Duration) -> Result<(i64, i64, i64)> {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let effective_timeout = clamp_checkpoint_timeout(timeout);
+        let deadline = tokio::time::Instant::now() + effective_timeout;
         let wait_start = Instant::now();
-        let permit =
-            match tokio::time::timeout(timeout, Arc::clone(&self.inner.writer_sem).acquire_owned())
-                .await
-            {
-                Ok(Ok(permit)) => permit,
-                Ok(Err(_)) => anyhow::bail!("SQLite writer semaphore closed"),
-                Err(_) => {
-                    anyhow::bail!("SQLite WAL checkpoint timed out after {timeout:?}");
-                }
-            };
+        let permit = match tokio::time::timeout(
+            effective_timeout,
+            Arc::clone(&self.inner.writer_sem).acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => anyhow::bail!("SQLite writer semaphore closed"),
+            Err(_) => {
+                anyhow::bail!("SQLite WAL checkpoint timed out after {timeout:?}");
+            }
+        };
         crate::metrics::record_sqlite_writer_wait(wait_start.elapsed());
         #[cfg(test)]
         self.inner

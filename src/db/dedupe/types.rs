@@ -28,7 +28,9 @@ impl<'a> ReadSnapshotGuard<'a> {
 impl Drop for ReadSnapshotGuard<'_> {
     fn drop(&mut self) {
         if !self.finished {
-            let _ = self.conn.execute_batch("ROLLBACK");
+            if let Err(err) = self.conn.execute_batch("ROLLBACK") {
+                tracing::warn!("Failed to roll back dedupe read snapshot transaction: {err}");
+            }
         }
     }
 }

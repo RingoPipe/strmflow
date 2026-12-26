@@ -1,6 +1,12 @@
 use std::time::Duration;
 
 pub(super) const WAL_CHECKPOINT_INTERRUPT_GRACE: Duration = Duration::from_millis(500);
+pub(super) const MAX_WAL_CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
+
+/// Clamp extreme caller timeouts so monotonic Instant addition and tokio::time::timeout never panic.
+pub(super) fn clamp_checkpoint_timeout(timeout: Duration) -> Duration {
+    timeout.min(MAX_WAL_CHECKPOINT_TIMEOUT)
+}
 
 /// Keep SQLite's busy-retry budget strictly shorter than the async timeout so
 /// contended checkpoints unwind and release writer_sem before timeout expiry.

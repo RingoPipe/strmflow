@@ -1,4 +1,4 @@
-use super::super::super::map_cloud_node_row;
+use super::super::super::{build_in_placeholders, map_cloud_node_row};
 use super::segment::{node_name_matches_segment, segment_needs_sanitize_fallback};
 use super::sql::FIND_FOLDER_CHILDREN_BY_PARENT_SQL;
 use crate::db::SQLITE_IN_CHUNK_SIZE;
@@ -32,14 +32,14 @@ pub(in super::super) fn query_matching_children_for_parents(
     seg: &str,
     dirs_only: bool,
 ) -> Result<Vec<CloudNode>> {
+    if parent_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut matched = Vec::new();
     let dir_clause = if dirs_only { " AND is_dir = 1" } else { "" };
     if segment_needs_sanitize_fallback(seg) {
         for chunk in parent_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
-            let placeholders = (2..=chunk.len() + 1)
-                .map(|i| format!("?{}", i))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let placeholders = build_in_placeholders(2, chunk.len());
             let sql = format!(
                 "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                         md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -63,10 +63,7 @@ pub(in super::super) fn query_matching_children_for_parents(
         }
     } else {
         for chunk in parent_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
-            let placeholders = (3..=chunk.len() + 2)
-                .map(|i| format!("?{}", i))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let placeholders = build_in_placeholders(3, chunk.len());
             let sql = format!(
                 "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                         md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -97,12 +94,12 @@ pub(in super::super) fn query_direct_children_for_parents(
     drive_id: &str,
     parent_ids: &[String],
 ) -> Result<Vec<CloudNode>> {
+    if parent_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
     for chunk in parent_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
-        let placeholders = (2..=chunk.len() + 1)
-            .map(|i| format!("?{}", i))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let placeholders = build_in_placeholders(2, chunk.len());
         let sql = format!(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
