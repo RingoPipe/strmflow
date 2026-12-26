@@ -24,6 +24,11 @@ pub struct MetricsRuntimeOverrides {
 
 /// Installs the global Prometheus metrics recorder once per process and returns a cloneable
 /// `PrometheusHandle` for rendering `/metrics` scrapes.
+///
+/// # Errors
+///
+/// Returns an error if configuring Prometheus histogram buckets or installing the global
+/// recorder fails on first initialization.
 pub fn install_prometheus_recorder() -> Result<PrometheusHandle> {
     if let Some(handle) = PROMETHEUS_HANDLE.get() {
         return Ok(handle.clone());
@@ -36,12 +41,54 @@ pub fn install_prometheus_recorder() -> Result<PrometheusHandle> {
 
     let handle = PrometheusBuilder::new()
         .set_buckets_for_metric(Matcher::Suffix("_seconds".to_string()), SECONDS_BUCKETS)
-        .map_err(|e| anyhow!("Failed to configure Prometheus histogram buckets: {}", e))?
+        .map_err(|e| anyhow!("Failed to configure Prometheus histogram buckets: {e}"))?
         .install_recorder()
-        .map_err(|e| anyhow!("Failed to install Prometheus metrics recorder: {}", e))?;
+        .map_err(|e| anyhow!("Failed to install Prometheus metrics recorder: {e}"))?;
 
     register_metric_descriptions();
 
     let _ = PROMETHEUS_HANDLE.set(handle.clone());
     Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seconds_buckets_are_positive_finite_and_strictly_ascending() {
+        assert!(!SECONDS_BUCKETS.is_empty());
+        assert_eq!(SECONDS_BUCKETS.first().copied(), Some(0.0005));
+        assert_eq!(SECONDS_BUCKETS.last().copied(), Some(60.0));
+        for bucket in SECONDS_BUCKETS {
+            assert!(bucket.is_finite() && *bucket > 0.0);
+        }
+        for pair in SECONDS_BUCKETS.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "histogram buckets must be strictly ascending: {} < {}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn metrics_runtime_overrides_default_and_clone() {
+        let default_overrides = MetricsRuntimeOverrides::default();
+        assert_eq!(default_overrides.enabled, None);
+        assert_eq!(default_overrides.token, None);
+        assert_eq!(default_overrides.loopback_only, None);
+
+        let custom = MetricsRuntimeOverrides {
+            enabled: Some(true),
+            token: Some("scrape-secret".to_string()),
+            loopback_only: Some(false),
+        };
+        let cloned = custom.clone();
+        assert_eq!(cloned.enabled, Some(true));
+        assert_eq!(cloned.token.as_deref(), Some("scrape-secret"));
+        assert_eq!(cloned.loopback_only, Some(false));
+        assert!(format!("{cloned:?}").contains("scrape-secret"));
+    }
 }
