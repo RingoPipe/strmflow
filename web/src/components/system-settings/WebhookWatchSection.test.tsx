@@ -101,4 +101,17 @@ describe('WebhookWatchSection', () => {
     await user.click(screen.getByRole('button', { name: '恢复自动' }));
     expect(latest.server.oauth_redirect_uri).toBe('');
   });
+
+  it('defaults undefined rclone_wait_seconds to 5', () => {
+    const draft = makeConfig({
+      server: {
+        ...makeConfig().server,
+        rclone_wait_seconds: undefined as unknown as number,
+      },
+    });
+
+    render(<WebhookWatchSection draft={draft} onChange={vi.fn()} />);
+
+    expect(screen.getByLabelText('Rclone 刷新后等待 (秒)')).toHaveValue(5);
+  });
 });

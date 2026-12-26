@@ -15,8 +15,8 @@ export function clampCheckIntervalHours(rawValue: string): number {
 }
 
 export function parseHealthzBootId(data: unknown): string | null {
-  if (!data || typeof data !== 'object') return null;
-  const bootId = (data as { boot_id?: unknown }).boot_id;
+  if (!data || typeof data !== 'object' || !('boot_id' in data)) return null;
+  const bootId = data.boot_id;
   if (typeof bootId === 'string' && bootId.trim()) {
     return bootId.trim();
   }

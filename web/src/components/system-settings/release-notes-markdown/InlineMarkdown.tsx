@@ -12,7 +12,7 @@ export function InlineMarkdown({ text }: { text: string }) {
             return (
               <code
                 key={`c-${idx}`}
-                className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-[11px] text-slate-800 dark:text-zinc-200"
+                className="rounded bg-surface-subtle px-1 py-0.5 font-mono text-[11px] text-ink-primary"
               >
                 {token.value}
               </code>

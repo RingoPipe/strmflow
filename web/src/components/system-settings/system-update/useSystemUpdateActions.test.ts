@@ -169,4 +169,24 @@ describe('useSystemUpdateActions', () => {
       expect.objectContaining({ type: 'error', text: '复制失败，请手动选中复制' })
     );
   });
+
+  it('does nothing when handleCopyCommand is invoked without manual_command', async () => {
+    const copySpy = vi.spyOn(clipboardUtils, 'copyToClipboard');
+
+    const { result } = renderHook(() =>
+      useSystemUpdateActions({
+        channel: 'stable',
+        status: makeSnapshot({ manual_command: null }),
+        setStatus: vi.fn(),
+        loadStatus: vi.fn().mockResolvedValue(undefined),
+        startRestartPolling: vi.fn(),
+      })
+    );
+
+    await act(async () => {
+      await result.current.handleCopyCommand();
+    });
+
+    expect(copySpy).not.toHaveBeenCalled();
+  });
 });

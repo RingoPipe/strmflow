@@ -18,7 +18,7 @@ export function SystemUpdateManualCommand({
           宿主机一键升级命令（或在 compose.yaml 挂载 /var/run/docker.sock 开启面板直更）：
         </span>
         <button type="button" onClick={onCopyCommand} className={btnSecondaryCls}>
-          <Copy className="h-3 w-3" /> 复制命令
+          <Copy aria-hidden="true" className="h-3 w-3" /> 复制命令
         </button>
       </div>
       <ScrollableRegion

@@ -38,7 +38,10 @@ export function SystemUpdateHeader({
           <MetaTag>运行通道: {status?.current_channel ?? 'stable'}</MetaTag>
         </div>
         <div className="flex items-center gap-1.5 text-xs text-ink-muted">
-          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <ShieldCheck
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+          />
           <span>{formatCapabilityLabel(loading, status)}</span>
         </div>
         {status?.container_image && (
@@ -58,7 +61,10 @@ export function SystemUpdateHeader({
           onClick={onCheck}
           className={btnSecondaryCls}
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
+          <RefreshCw
+            aria-hidden="true"
+            className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
+          />
           {checking ? '检查中...' : '立即检查更新'}
         </button>
         {status?.can_self_update && (hasUpdate || Boolean(status.compose_drift_warning)) && (
@@ -68,7 +74,7 @@ export function SystemUpdateHeader({
             onClick={() => onApply(false)}
             className={btnPrimaryCls}
           >
-            <ArrowUpCircle className="h-3.5 w-3.5" />
+            <ArrowUpCircle aria-hidden="true" className="h-3.5 w-3.5" />
             {formatApplyButtonLabel({
               restarting,
               applying,

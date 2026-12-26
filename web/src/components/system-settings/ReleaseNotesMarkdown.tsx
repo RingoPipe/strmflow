@@ -12,7 +12,7 @@ export function ReleaseNotesMarkdown({ markdown }: { markdown: string }) {
   return (
     <ScrollableRegion
       label="版本更新说明"
-      className="max-h-52 overflow-y-auto rounded bg-slate-50 dark:bg-surface-canvas/60 p-3 space-y-2 break-words"
+      className="max-h-52 overflow-y-auto rounded bg-surface-subtle dark:bg-surface-canvas/60 p-3 space-y-2 break-words"
     >
       {blocks.map((block, idx) => (
         <MarkdownBlock key={`${block.type}-${idx}`} block={block} />

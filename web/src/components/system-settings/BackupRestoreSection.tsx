@@ -33,8 +33,11 @@ export function BackupRestoreSection({ draft, onRestoreConfig }: BackupRestoreSe
     const r = new FileReader();
     r.onload = async () => {
       try {
-        const parsed = JSON.parse(String(r.result)) as AppConfig;
-        await onRestoreConfig(parsed);
+        const parsed: unknown = JSON.parse(String(r.result));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('配置文件必须是有效的 JSON 对象');
+        }
+        await onRestoreConfig(parsed as AppConfig);
         notify('success', '配置已恢复');
       } catch (err: unknown) {
         notify('error', getErrorMessage(err));
@@ -61,7 +64,7 @@ export function BackupRestoreSection({ draft, onRestoreConfig }: BackupRestoreSe
         group
       >
         <button type="button" onClick={handleExport} className={btnSecondaryCls}>
-          <Download className="h-3.5 w-3.5" /> 导出 JSON 配置文件
+          <Download className="h-3.5 w-3.5" aria-hidden="true" /> 导出 JSON 配置文件
         </button>
       </FormRow>
       <FormRow
@@ -70,7 +73,7 @@ export function BackupRestoreSection({ draft, onRestoreConfig }: BackupRestoreSe
         group
       >
         <button type="button" onClick={() => fileRef.current?.click()} className={btnSecondaryCls}>
-          <Upload className="h-3.5 w-3.5" /> 选择 JSON 文件恢复
+          <Upload className="h-3.5 w-3.5" aria-hidden="true" /> 选择 JSON 文件恢复
         </button>
       </FormRow>
     </div>
