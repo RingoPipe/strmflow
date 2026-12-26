@@ -1,0 +1,96 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  getSseLogArrivalCount,
+  useSseLogArrivalCount,
+  useSseLogs,
+  useSseStatus,
+  type DisplayLogEvent,
+} from '../../../stores/sseLogStore';
+import { filterLiveLogs } from '../logsCenterHelpers';
+import { useLiveLogsVirtualScroll } from '../useLiveLogsVirtualScroll';
+
+export function useLiveLogsState() {
+  const logs = useSseLogs();
+  const arrivalCount = useSseLogArrivalCount();
+  const sseStatus = useSseStatus();
+  const [level, setLevel] = useState('ALL');
+  const [keyword, setKeyword] = useState('');
+  const [newestFirst, setNewestFirst] = useState(true);
+  const [autoScrollLock, setAutoScrollLock] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [pausedAtCount, setPausedAtCount] = useState(arrivalCount);
+  const [frozen, setFrozen] = useState<DisplayLogEvent[]>(logs);
+
+  useEffect(() => {
+    if (!paused) setFrozen(logs);
+  }, [logs, paused]);
+
+  const pausedDelta = paused ? Math.max(0, arrivalCount - pausedAtCount) : 0;
+
+  const filteredLogs = useMemo(
+    () => filterLiveLogs(frozen, level, keyword, newestFirst),
+    [frozen, level, keyword, newestFirst]
+  );
+
+  const handleUnlockAutoScroll = useCallback(() => {
+    setAutoScrollLock(false);
+  }, []);
+
+  const { scrollContainerRef, rowVirtualizer, scrollToBottom, handleScroll } =
+    useLiveLogsVirtualScroll({
+      filteredLogs,
+      newestFirst,
+      autoScrollLock,
+      paused,
+      onUnlockAutoScroll: handleUnlockAutoScroll,
+    });
+
+  const handleToggleSortOrder = () => {
+    const next = !newestFirst;
+    setNewestFirst(next);
+    setAutoScrollLock(!next);
+  };
+
+  const handleToggleAutoScrollLock = () => {
+    const next = !autoScrollLock;
+    setAutoScrollLock(next);
+    if (next) {
+      scrollToBottom();
+    }
+  };
+
+  const handleTogglePause = () => {
+    if (!paused) {
+      setPausedAtCount(arrivalCount);
+      setPaused(true);
+      return;
+    }
+    setFrozen(logs);
+    setPaused(false);
+  };
+
+  const resetBufferState = () => {
+    setFrozen([]);
+    setPausedAtCount(getSseLogArrivalCount());
+  };
+
+  return {
+    sseStatus,
+    level,
+    keyword,
+    newestFirst,
+    autoScrollLock,
+    paused,
+    pausedDelta,
+    filteredLogs,
+    scrollContainerRef,
+    rowVirtualizer,
+    handleScroll,
+    setLevel,
+    setKeyword,
+    handleToggleSortOrder,
+    handleToggleAutoScrollLock,
+    handleTogglePause,
+    resetBufferState,
+  };
+}
