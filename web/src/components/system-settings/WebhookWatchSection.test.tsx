@@ -114,4 +114,28 @@ describe('WebhookWatchSection', () => {
 
     expect(screen.getByLabelText('Rclone 刷新后等待 (秒)')).toHaveValue(5);
   });
+
+  it('warns on non-HTTPS public_url and invalid OAuth redirect URI', async () => {
+    const draft = makeConfig({
+      server: {
+        ...makeConfig().server,
+        public_url: 'http://insecure.example.com',
+        oauth_redirect_uri: 'javascript:alert(1)',
+      },
+    });
+
+    const { container } = render(<WebhookWatchSection draft={draft} onChange={vi.fn()} />);
+
+    expect(
+      screen.getByText(/Google Push Watch 仅支持有效的 https:\/\/ 公网域名/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/OAuth 回调地址必须是有效的 http:\/\/ 或 https:\/\/ URL/)
+    ).toBeInTheDocument();
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
 });

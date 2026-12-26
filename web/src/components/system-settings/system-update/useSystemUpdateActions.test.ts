@@ -189,4 +189,46 @@ describe('useSystemUpdateActions', () => {
 
     expect(copySpy).not.toHaveBeenCalled();
   });
+
+  it('ignores stale checkUpdate results after channel switch and blocks overlapping checks', async () => {
+    let resolveCheck!: (snap: UpdateStatusSnapshot) => void;
+    const checkSpy = vi.spyOn(authApi, 'checkUpdate').mockImplementation(
+      () =>
+        new Promise<UpdateStatusSnapshot>((resolve) => {
+          resolveCheck = resolve;
+        })
+    );
+    const setStatus = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ channel }: { channel: 'stable' | 'dev' }) =>
+        useSystemUpdateActions({
+          channel,
+          status: makeSnapshot(),
+          setStatus,
+          loadStatus: vi.fn().mockResolvedValue(undefined),
+          startRestartPolling: vi.fn(),
+        }),
+      { initialProps: { channel: 'stable' as 'stable' | 'dev' } }
+    );
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.handleCheck();
+      p2 = result.current.handleCheck();
+    });
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+
+    // Switch channel before the stable check settles
+    rerender({ channel: 'dev' });
+
+    await act(async () => {
+      resolveCheck(makeSnapshot({ current_version: '0.1.0-stale' }));
+      await Promise.all([p1, p2]);
+    });
+
+    expect(setStatus).not.toHaveBeenCalled();
+    expect(result.current.checking).toBe(false);
+  });
 });

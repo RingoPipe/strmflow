@@ -25,6 +25,7 @@ function SystemSettingsPanelContent({ config }: { config: AppConfig }) {
     allowlistText,
     isDirty,
     saving,
+    statusAnnouncement,
     sectionDirty,
     defs,
     setDefs,
@@ -36,6 +37,9 @@ function SystemSettingsPanelContent({ config }: { config: AppConfig }) {
 
   return (
     <div className="space-y-4">
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {statusAnnouncement}
+      </div>
       <PageHeader
         title="系统设置"
         description="界面外观、登录鉴权、网络代理、默认同步策略与系统版本更新"
@@ -54,6 +58,7 @@ function SystemSettingsPanelContent({ config }: { config: AppConfig }) {
               <button
                 type="button"
                 disabled={saving || !isDirty}
+                aria-busy={saving || undefined}
                 onClick={handleSave}
                 className={btnPrimaryCls}
               >

@@ -58,6 +58,7 @@ export function SystemUpdateHeader({
         <button
           type="button"
           disabled={checking || applying || restarting}
+          aria-busy={checking || undefined}
           onClick={onCheck}
           className={btnSecondaryCls}
         >
@@ -71,6 +72,7 @@ export function SystemUpdateHeader({
           <button
             type="button"
             disabled={applying || restarting || checking}
+            aria-busy={applying || restarting || undefined}
             onClick={() => onApply(false)}
             className={btnPrimaryCls}
           >

@@ -193,4 +193,21 @@ describe('useRestartPolling', () => {
       });
     }
   });
+
+  it('ignores startRestartPolling calls after unmount without scheduling timers', async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const { result, unmount } = renderHook(() => useRestartPolling());
+    const start = result.current.startRestartPolling;
+
+    unmount();
+    act(() => {
+      start('boot-1');
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(6000);
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });

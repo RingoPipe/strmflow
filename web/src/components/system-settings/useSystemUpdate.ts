@@ -25,10 +25,6 @@ export function useSystemUpdate(channel: UpdateConfig['channel']) {
     [runLoadStatus]
   );
 
-  useEffect(() => {
-    void loadStatus(channel);
-  }, [loadStatus, channel]);
-
   const {
     checking,
     applying,
@@ -44,6 +40,11 @@ export function useSystemUpdate(channel: UpdateConfig['channel']) {
     loadStatus,
     startRestartPolling,
   });
+
+  useEffect(() => {
+    setConfirmDrift(false);
+    void loadStatus(channel);
+  }, [loadStatus, channel, setConfirmDrift]);
 
   return {
     status,

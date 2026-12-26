@@ -1,3 +1,4 @@
+import { useRef, type KeyboardEvent } from 'react';
 import { SETTINGS_SECTIONS, type SettingsSection } from './systemSettingsTypes';
 
 export interface SystemSettingsNavProps {
@@ -11,16 +12,41 @@ export function SystemSettingsNav({
   sectionDirty,
   onSelectSection,
 }: SystemSettingsNavProps) {
+  const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const handleKeyDown = (index: number, e: KeyboardEvent<HTMLButtonElement>) => {
+    const count = SETTINGS_SECTIONS.length;
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      nextIndex = (index + 1) % count;
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + count) % count;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = count - 1;
+    }
+    if (nextIndex === null) return;
+    e.preventDefault();
+    const target = buttonRefs.current[nextIndex];
+    target?.focus();
+    target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  };
+
   return (
     <nav
       aria-label="系统设置分组"
       className="rounded-lg border border-border-subtle bg-surface-sidebar p-1.5 flex lg:flex-col gap-1 lg:gap-0.5 overflow-x-auto lg:overflow-x-visible sf-no-scrollbar max-w-full"
     >
-      {SETTINGS_SECTIONS.map((s) => (
+      {SETTINGS_SECTIONS.map((s, idx) => (
         <button
           key={s.key}
+          ref={(el) => {
+            buttonRefs.current[idx] = el;
+          }}
           type="button"
           aria-current={activeSection === s.key ? 'page' : undefined}
+          onKeyDown={(e) => handleKeyDown(idx, e)}
           onClick={(e) => {
             onSelectSection(s.key);
             e.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });

@@ -1,6 +1,8 @@
 import type { AppConfig } from '../../types/config';
+import { AlertBanner } from '../ui/AlertBanner';
 import { FieldInput, FieldTextarea, FormRow, Switch } from '../ui/FormControls';
 import { inputCls } from '../ui/styles';
+import { findOverlyBroadAllowlistEntries, isValidProxyUrl } from './systemSettingsHelpers';
 
 interface NetworkProxySectionProps {
   draft: AppConfig;
@@ -15,6 +17,11 @@ export function NetworkProxySection({
   onAllowlistTextChange,
   onChange,
 }: NetworkProxySectionProps) {
+  const hasInvalidProxy = !isValidProxyUrl(draft.google.proxy_url);
+  const broadAllowlistEntries = draft.server.block_private_outbound
+    ? findOverlyBroadAllowlistEntries(draft.server.outbound_allowlist)
+    : [];
+
   return (
     <div className="max-w-2xl space-y-1">
       <FormRow
@@ -22,17 +29,24 @@ export function NetworkProxySection({
         tip="仅用于 Google 与 Telegram 代理"
         extra="支持 http:// 与 socks5h://，密码不回显；未修改地址时自动保留，清空则移除代理。"
       >
-        <FieldInput
-          value={draft.google.proxy_url}
-          onChange={(e) =>
-            onChange({
-              ...draft,
-              google: { ...draft.google, proxy_url: e.target.value },
-            })
-          }
-          placeholder="http://127.0.0.1:7890"
-          className={`${inputCls} font-mono text-xs`}
-        />
+        <div className="space-y-2">
+          <FieldInput
+            value={draft.google.proxy_url}
+            onChange={(e) =>
+              onChange({
+                ...draft,
+                google: { ...draft.google, proxy_url: e.target.value },
+              })
+            }
+            placeholder="http://127.0.0.1:7890"
+            className={`${inputCls} font-mono text-xs`}
+          />
+          {hasInvalidProxy && (
+            <AlertBanner variant="warning" compact>
+              代理地址格式无效，请使用 http://、https://、socks5:// 或 socks5h:// 开头并包含主机名。
+            </AlertBanner>
+          )}
+        </div>
       </FormRow>
       <FormRow label="Google API 速率 (QPS)">
         <FieldInput
@@ -58,7 +72,10 @@ export function NetworkProxySection({
           onChange={(e) =>
             onChange({
               ...draft,
-              google: { ...draft.google, list_delay_ms: Number(e.target.value) || 0 },
+              google: {
+                ...draft.google,
+                list_delay_ms: Math.max(0, Number(e.target.value) || 0),
+              },
             })
           }
           className={`${inputCls} font-mono text-xs w-40`}
@@ -100,13 +117,21 @@ export function NetworkProxySection({
           tip="严格模式下放行的内网地址"
           extra="支持 IP、CIDR 或主机名，每行一条或逗号分隔，也支持环境变量 STRMFLOW_OUTBOUND_ALLOWLIST。"
         >
-          <FieldTextarea
-            rows={3}
-            value={allowlistText}
-            onChange={(e) => onAllowlistTextChange(e.target.value)}
-            placeholder={'127.0.0.1\n172.16.0.0/12\n192.168.1.0/24\nemby'}
-            className={`${inputCls} font-mono text-xs`}
-          />
+          <div className="space-y-2">
+            <FieldTextarea
+              rows={3}
+              value={allowlistText}
+              onChange={(e) => onAllowlistTextChange(e.target.value)}
+              placeholder={'127.0.0.1\n172.16.0.0/12\n192.168.1.0/24\nemby'}
+              className={`${inputCls} font-mono text-xs`}
+            />
+            {broadAllowlistEntries.length > 0 && (
+              <AlertBanner variant="warning" compact>
+                检测到宽泛白名单条目（{broadAllowlistEntries.join('、')}），可能会绕过严格 SSRF
+                防护，请缩小为具体 IP、CIDR 或主机名。
+              </AlertBanner>
+            )}
+          </div>
         </FormRow>
       )}
     </div>
