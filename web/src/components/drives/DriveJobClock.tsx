@@ -14,7 +14,8 @@ export function DriveJobClock({
   className?: string;
 }) {
   const isPaused = job.state === 'paused';
-  const elapsedSec = useJobElapsed(job, fetchedAt);
+  const rawElapsedSec = useJobElapsed(job, fetchedAt);
+  const elapsedSec = Number.isFinite(rawElapsedSec) ? Math.max(0, rawElapsedSec) : 0;
   const speed =
     showSpeed && !isPaused && job.processed > 0 && elapsedSec >= 2
       ? Math.round(job.processed / elapsedSec)
@@ -22,11 +23,13 @@ export function DriveJobClock({
   return (
     <>
       {speed > 0 && (
-        <span>
+        <span className="tabular-nums">
           {speed.toLocaleString()} {job.kind === 'drive_dedupe' ? '项/秒' : '节点/秒'}
         </span>
       )}
-      <span className={className}>{formatElapsed(elapsedSec)}</span>
+      <time className={className ? `${className} tabular-nums` : 'tabular-nums'}>
+        {formatElapsed(elapsedSec)}
+      </time>
     </>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ActiveJob } from '../../types/common';
 import { authApi } from '../../api/auth';
 import { triggerJobPoll } from '../../stores/appDomainsStore';
@@ -6,11 +6,24 @@ import { notify } from '../../stores/toastStore';
 import { useConfirm } from '../ui/confirmContext';
 import { getErrorMessage } from '../../utils/error';
 
+const PENDING_JOB_TTL_MS = 15_000;
+
 export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {
   const confirmDialog = useConfirm();
   const [pendingJobs, setPendingJobs] = useState<
     Record<string, { label: string; startedAt: number }>
   >({});
+  const inFlightControlRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const inFlight = inFlightControlRef.current;
+    return () => {
+      isMountedRef.current = false;
+      inFlight.clear();
+    };
+  }, []);
 
   const driveActiveJobs = useMemo(
     () =>
@@ -37,10 +50,11 @@ export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {
     setPendingJobs((prev) => {
       const keys = Object.keys(prev);
       if (keys.length === 0) return prev;
+      const now = Date.now();
       let changed = false;
       const next = { ...prev };
       for (const did of keys) {
-        if (driveJobById.has(did) || Date.now() - prev[did].startedAt > 15000) {
+        if (driveJobById.has(did) || now - prev[did].startedAt >= PENDING_JOB_TTL_MS) {
           delete next[did];
           changed = true;
         }
@@ -49,34 +63,78 @@ export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {
     });
   }, [driveJobById]);
 
-  const controlDriveJob = async (job: ActiveJob, action: 'pause' | 'resume' | 'cancel') => {
-    if (action === 'cancel') {
-      if (
-        !(await confirmDialog({
-          title: '停止网盘任务',
-          message: `确认停止「${job.target_name}」的${job.action_label}？\n停止后原有目录树与游标保持不变。`,
-          confirmLabel: '确认停止',
-        }))
-      ) {
-        return;
+  useEffect(() => {
+    const entries = Object.entries(pendingJobs);
+    if (entries.length === 0) return;
+
+    const now = Date.now();
+    let minDelay = Number.POSITIVE_INFINITY;
+    for (const [, info] of entries) {
+      const remaining = PENDING_JOB_TTL_MS - (now - info.startedAt);
+      if (remaining < minDelay) {
+        minDelay = remaining;
       }
     }
-    try {
-      if (action === 'pause') {
-        await authApi.pauseJob(job.id);
-        notify('info', `已暂停「${job.target_name}」`);
-      } else if (action === 'resume') {
-        await authApi.resumeJob(job.id);
-        notify('info', `已继续「${job.target_name}」`);
-      } else {
-        await authApi.cancelJob(job.id);
-        notify('info', `正在安全停止「${job.target_name}」...`);
+
+    const timer = setTimeout(
+      () => {
+        setPendingJobs((prev) => {
+          const keys = Object.keys(prev);
+          if (keys.length === 0) return prev;
+          const cutoff = Date.now();
+          let changed = false;
+          const next = { ...prev };
+          for (const did of keys) {
+            if (cutoff - prev[did].startedAt >= PENDING_JOB_TTL_MS) {
+              delete next[did];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      Math.max(0, minDelay)
+    );
+
+    return () => clearTimeout(timer);
+  }, [pendingJobs]);
+
+  const controlDriveJob = useCallback(
+    async (job: ActiveJob, action: 'pause' | 'resume' | 'cancel') => {
+      if (inFlightControlRef.current.has(job.id)) return;
+      inFlightControlRef.current.add(job.id);
+      try {
+        if (action === 'cancel') {
+          const confirmed = await confirmDialog({
+            title: '停止网盘任务',
+            message: `确认停止「${job.target_name}」的${job.action_label}？\n停止后原有目录树与游标保持不变。`,
+            confirmLabel: '确认停止',
+          });
+          if (!confirmed || !isMountedRef.current) {
+            return;
+          }
+        }
+        if (action === 'pause') {
+          await authApi.pauseJob(job.id);
+          notify('info', `已暂停「${job.target_name}」`);
+        } else if (action === 'resume') {
+          await authApi.resumeJob(job.id);
+          notify('info', `已继续「${job.target_name}」`);
+        } else {
+          await authApi.cancelJob(job.id);
+          notify('info', `正在安全停止「${job.target_name}」...`);
+        }
+        triggerJobPoll();
+      } catch (e: unknown) {
+        if (isMountedRef.current) {
+          notify('error', getErrorMessage(e));
+        }
+      } finally {
+        inFlightControlRef.current.delete(job.id);
       }
-      triggerJobPoll();
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    }
-  };
+    },
+    [confirmDialog]
+  );
 
   return {
     pendingJobs,

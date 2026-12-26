@@ -39,6 +39,7 @@ export function DuplicateGroupRow({ group }: { group: DuplicateSiblingGroup }) {
               <span className="text-ink-muted">{formatEpoch(nd.modified_time)}</span>
               <span className="font-mono text-ink-muted">{nd.id.slice(0, 8)}…</span>
               <ExternalLink className="h-2.5 w-2.5 text-ink-muted" aria-hidden="true" />
+              <span className="sr-only">（在新窗口打开）</span>
             </a>
           ))}
         </div>

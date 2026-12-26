@@ -240,4 +240,51 @@ describe('useDriveRowActions', () => {
     });
     expect(ctrl.notify).toHaveBeenCalledWith('error', '移除网盘失败');
   });
+
+  it('prevents duplicate concurrent row actions and guards setPendingJobs after unmount', async () => {
+    const drive = makeDrive({ drive_id: 'drv-race', drive_name: 'Race Drive' });
+    let resolveInc!: (value: Response) => void;
+    let resolveWatch!: (value: Response) => void;
+
+    const calls = installFetchRouter({
+      'POST /api/drives/drv-race/incremental': () =>
+        new Promise<Response>((resolve) => {
+          resolveInc = resolve;
+        }),
+      'POST /api/drives/drv-race/watch': () =>
+        new Promise<Response>((resolve) => {
+          resolveWatch = resolve;
+        }),
+    });
+
+    const { ctrl } = makeCtrl();
+    const { result, unmount } = renderHook(() => useDriveRowActions(ctrl), { wrapper });
+
+    let inc1!: Promise<void>;
+    let inc2!: Promise<void>;
+    let watch1!: Promise<void>;
+    let watch2!: Promise<void>;
+    act(() => {
+      inc1 = result.current.onIncrementalSync(drive);
+      inc2 = result.current.onIncrementalSync(drive);
+      watch1 = result.current.onToggleWatch(drive, false);
+      watch2 = result.current.onToggleWatch(drive, false);
+    });
+
+    expect(calls.filter((c) => c.url.includes('/incremental'))).toHaveLength(1);
+    expect(calls.filter((c) => c.url.includes('/watch'))).toHaveLength(1);
+
+    // Unmount before incremental finishes -> finally should not call setPendingJobs again
+    const pendingCallsBeforeUnmount = (ctrl.setPendingJobs as ReturnType<typeof vi.fn>).mock.calls
+      .length;
+    unmount();
+
+    resolveInc(jsonResponse([]));
+    resolveWatch(jsonResponse(drive));
+    await act(async () => {
+      await Promise.all([inc1, inc2, watch1, watch2]);
+    });
+
+    expect(ctrl.setPendingJobs).toHaveBeenCalledTimes(pendingCallsBeforeUnmount);
+  });
 });

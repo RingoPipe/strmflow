@@ -124,8 +124,10 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                   {item.is_dir ? (
                     <button
                       type="button"
+                      disabled={!currentDrive}
+                      title={`打开文件夹 ${item.name}`}
                       onClick={() => currentDrive && browseDrive(currentDrive, item.id, item.name)}
-                      className="inline-flex items-center gap-2 text-left cursor-pointer hover:text-ink-success font-medium rounded transition-colors"
+                      className="inline-flex items-center gap-2 text-left cursor-pointer hover:text-ink-success font-medium rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <Folder className="h-4 w-4 text-amber-500 shrink-0" aria-hidden="true" />
                       <span>{item.name}</span>
@@ -149,6 +151,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                   {item.is_dir && (
                     <button
                       type="button"
+                      title={`为文件夹 ${item.name} 创建任务`}
                       onClick={() =>
                         onCreateTaskFromFolders(browserDriveId, [
                           {

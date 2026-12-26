@@ -452,4 +452,57 @@ describe('OpenList drive UI support', () => {
     );
     expect(clearedAccErr.account_id).toBeUndefined();
   });
+
+  it('deduplicates rapid testSource clicks, discards stale response on config change, and uses role=alert on error', async () => {
+    let resolveTest!: (value: {
+      ok: boolean;
+      provider_type: 'open_list';
+      version: string;
+      root_path: string;
+      sample_entries: number;
+      message: string;
+    }) => void;
+    const testSpy = vi.spyOn(drivesApi, 'testSource').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveTest = resolve;
+        })
+    );
+
+    const onChange = vi.fn();
+    render(
+      <OpenListConfigFields
+        config={{ ...createDefaultOpenListConfig(), host: 'http://127.0.0.1:5244' }}
+        onChange={onChange}
+      />
+    );
+
+    const testBtn = screen.getByRole('button', { name: /测试 OpenList 连接/ });
+    fireEvent.click(testBtn);
+    fireEvent.click(testBtn);
+
+    expect(testSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /正在测试/ })).toHaveAttribute('aria-busy', 'true');
+
+    // Editing host invalidates in-flight test result
+    fireEvent.change(screen.getByLabelText(/OpenList 服务地址/, { selector: 'input' }), {
+      target: { value: 'https://alist.new.lan' },
+    });
+    resolveTest({
+      ok: true,
+      provider_type: 'open_list',
+      version: 'v3.41.0',
+      root_path: '/',
+      sample_entries: 5,
+      message: '旧结果应被忽略',
+    });
+    await Promise.resolve();
+    expect(screen.queryByText(/旧结果应被忽略/)).not.toBeInTheDocument();
+
+    // Error response renders with role=alert
+    testSpy.mockRejectedValueOnce(new Error('连接被拒绝'));
+    fireEvent.click(screen.getByRole('button', { name: /测试 OpenList 连接/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('连接被拒绝');
+    testSpy.mockRestore();
+  });
 });

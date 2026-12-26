@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { ActiveJob } from '../../types/common';
 import type { DriveRecord } from '../../types/drives';
@@ -30,6 +30,7 @@ export function DriveActiveJobsBanner({
 }) {
   const hasJobs = driveActiveJobs.length > 0 || Object.keys(pendingJobs).length > 0;
   const { mounted, state, onAnimationEnd } = useAnimatedPresence(hasJobs);
+  const bannerRef = useRef<HTMLDivElement | null>(null);
   const lastSnapshotRef = useRef<DriveJobsBannerSnapshot>({
     drives,
     driveActiveJobs,
@@ -47,11 +48,21 @@ export function DriveActiveJobsBanner({
     };
   }
 
+  const isClosing = state === 'closed';
+
+  useEffect(() => {
+    if (!isClosing) return;
+    const container = bannerRef.current;
+    const active = document.activeElement;
+    if (container && active instanceof HTMLElement && container.contains(active)) {
+      active.blur();
+    }
+  }, [isClosing]);
+
   if (!mounted) {
     return null;
   }
 
-  const isClosing = state === 'closed';
   const snapshot: DriveJobsBannerSnapshot = hasJobs
     ? { drives, driveActiveJobs, driveJobById, pendingJobs, jobsFetchedAt }
     : lastSnapshotRef.current;
@@ -65,6 +76,7 @@ export function DriveActiveJobsBanner({
 
   return (
     <div
+      ref={bannerRef}
       role="region"
       aria-label="网盘同步进行中"
       aria-hidden={isClosing || undefined}

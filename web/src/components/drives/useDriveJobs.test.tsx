@@ -189,4 +189,65 @@ describe('useDriveJobs', () => {
     );
     expect(triggerJobPoll).not.toHaveBeenCalled();
   });
+
+  it('auto-expires stuck pendingJobs after 15s via timer without activeJobs changes and cleans up on unmount', () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const now = Date.now();
+
+    const { result, unmount } = renderHook(() => useDriveJobs({ activeJobs: [] }), { wrapper });
+
+    act(() => {
+      result.current.setPendingJobs({
+        'drv-stuck': { label: '全量拉取目录树', startedAt: now },
+      });
+    });
+    expect(result.current.pendingJobs['drv-stuck']).toBeDefined();
+
+    act(() => {
+      vi.advanceTimersByTime(14_999);
+    });
+    expect(result.current.pendingJobs['drv-stuck']).toBeDefined();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(result.current.pendingJobs['drv-stuck']).toBeUndefined();
+
+    act(() => {
+      result.current.setPendingJobs({
+        'drv-unmount': { label: '增量同步', startedAt: Date.now() },
+      });
+    });
+    clearTimeoutSpy.mockClear();
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+  });
+
+  it('prevents duplicate concurrent controlDriveJob calls for the same job', async () => {
+    let resolvePause!: (value: { ok: boolean }) => void;
+    const pauseSpy = vi.spyOn(authApi, 'pauseJob').mockImplementation(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolvePause = resolve;
+        })
+    );
+    const job = makeJob({ id: 'job-dup' });
+    const { result } = renderHook(() => useDriveJobs({ activeJobs: [job] }), { wrapper });
+
+    let firstCall!: Promise<void>;
+    let secondCall!: Promise<void>;
+    act(() => {
+      firstCall = result.current.controlDriveJob(job, 'pause');
+      secondCall = result.current.controlDriveJob(job, 'pause');
+    });
+
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+
+    resolvePause({ ok: true });
+    await act(async () => {
+      await Promise.all([firstCall, secondCall]);
+    });
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+  });
 });

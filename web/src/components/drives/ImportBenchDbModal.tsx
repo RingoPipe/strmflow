@@ -1,9 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { drivesApi } from '../../api/drives';
 import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { FieldInput, FieldSelect, FormRow } from '../ui/FormControls';
 import { Modal } from '../ui/Modal';
-import { btnPrimaryCls, inputCls, selectCls } from '../ui/styles';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
 import { createDefaultImportForm, type DriveTreeController } from './useDriveTree';
 import { getErrorMessage } from '../../utils/error';
 
@@ -31,6 +31,14 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const importingRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const defaultAccountId = accounts[0]?.id || '';
   const isDirty =
@@ -62,14 +70,20 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
     setImporting(true);
     try {
       const res = await drivesApi.importBenchDb(importForm.sqlite_path, importForm.account_id);
-      closeAndReset();
+      if (isMountedRef.current) {
+        closeAndReset();
+      }
       notify('success', `导入 ${res.drives_imported} 个盘，${res.nodes_imported} 节点`);
       await onRefreshAll();
     } catch (err: unknown) {
-      setSubmitError(getErrorMessage(err));
+      if (isMountedRef.current) {
+        setSubmitError(getErrorMessage(err));
+      }
     } finally {
       importingRef.current = false;
-      setImporting(false);
+      if (isMountedRef.current) {
+        setImporting(false);
+      }
     }
   };
 
@@ -82,16 +96,26 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
       busy={importing}
       error={submitError}
       onClose={() => !importing && closeAndReset()}
-      footer={
-        <button
-          type="button"
-          disabled={importing}
-          onClick={() => void handleImport()}
-          className={btnPrimaryCls}
-        >
-          {importing ? '导入中...' : '开始导入'}
-        </button>
-      }
+      footer={({ requestClose }) => (
+        <>
+          <button
+            type="button"
+            disabled={importing}
+            onClick={requestClose}
+            className={btnSecondaryCls}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={importing}
+            onClick={() => void handleImport()}
+            className={btnPrimaryCls}
+          >
+            {importing ? '导入中...' : '开始导入'}
+          </button>
+        </>
+      )}
     >
       <form ref={formRef} noValidate onSubmit={(e) => void handleImport(e)}>
         <FormRow label="SQLite 路径" required error={fieldErrors.sqlite_path}>

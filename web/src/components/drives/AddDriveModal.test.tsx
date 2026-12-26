@@ -295,4 +295,23 @@ describe('AddDriveModal', () => {
     expect(notify).toHaveBeenCalledWith('success', '已添加网盘');
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
   });
+
+  it('clears stale validation errors when switching provider_type', async () => {
+    const user = userEvent.setup();
+    render(<AddDriveHarness accounts={[]} />);
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    await user.click(within(dialog).getByRole('button', { name: '确定' }));
+    expect(within(dialog).getByText('请选择授权账号')).toBeInTheDocument();
+    expect(within(dialog).getByText('请填写 Drive ID')).toBeInTheDocument();
+
+    const providerSelect = within(dialog).getByRole('combobox', { name: /网盘来源/ });
+    await user.selectOptions(providerSelect, 'open_list');
+
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('textbox', { name: /OpenList 服务地址/ })).not.toHaveAttribute(
+      'aria-invalid',
+      'true'
+    );
+  });
 });

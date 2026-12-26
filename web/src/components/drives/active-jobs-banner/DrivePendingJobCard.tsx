@@ -8,7 +8,11 @@ interface DrivePendingJobCardProps {
 
 export function DrivePendingJobCard({ driveName, label }: DrivePendingJobCardProps) {
   return (
-    <div className="rounded-md border border-border-default bg-surface-card p-2.5 space-y-1.5">
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-md border border-border-default bg-surface-card p-2.5 space-y-1.5"
+    >
       <div className="flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1.5">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" aria-hidden="true" />

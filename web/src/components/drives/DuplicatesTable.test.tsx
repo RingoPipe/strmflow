@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
 import type { DuplicateSiblingGroup } from '../../types/drives';
 import { DuplicatesTable } from './DuplicatesTable';
@@ -154,5 +155,27 @@ describe('DuplicatesTable', () => {
     rerender(<DuplicatesTable groups={groups.slice(0, 60)} totalLoaded={120} loading={false} />);
     expect(screen.getByText('1 / 1')).toBeInTheDocument();
     expect(screen.getByText('1–60')).toBeInTheDocument();
+  });
+
+  it('exposes accessible pagination navigation landmark, live region, and passes axe audit', async () => {
+    const groups = Array.from({ length: 60 }, (_, idx) =>
+      makeGroup({
+        parent_id: `p-a11y-${idx}`,
+        name: `Movie-${idx + 1}.mkv`,
+      })
+    );
+
+    const { container } = render(
+      <DuplicatesTable groups={groups} totalLoaded={60} loading={false} />
+    );
+
+    const nav = screen.getByRole('navigation', { name: '同目录重名项分页' });
+    expect(nav).toBeInTheDocument();
+    expect(nav.querySelector('[aria-live="polite"]')).not.toBeNull();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

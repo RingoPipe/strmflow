@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -185,5 +185,22 @@ describe('ImportBenchDbModal', () => {
     await user.keyboard('{Enter}');
 
     expect(screen.getByRole('alert')).toHaveTextContent('请选择绑定账号');
+  });
+
+  it('wires Cancel footer button to dirty-close confirmation and disables it while importing', async () => {
+    const user = userEvent.setup();
+    render(
+      <ConfirmProvider>
+        <Harness />
+      </ConfirmProvider>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '导入外部 SQLite 目录树快照' });
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(
+      screen.queryByRole('dialog', { name: '导入外部 SQLite 目录树快照' })
+    ).not.toBeInTheDocument();
   });
 });

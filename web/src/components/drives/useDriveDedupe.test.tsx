@@ -453,4 +453,99 @@ describe('useDriveDedupe', () => {
     expect(runSpy).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
   });
+
+  it('prevents duplicate concurrent dry-run actions and ignores stale dry-run results after drive switch or unmount', async () => {
+    let resolveDryRun!: (value: DriveDedupeReport) => void;
+    const runSpy = vi.spyOn(drivesApi, 'runDriveDedupe').mockImplementation(
+      () =>
+        new Promise<DriveDedupeReport>((resolve) => {
+          resolveDryRun = resolve;
+        })
+    );
+    vi.spyOn(drivesApi, 'inspectDuplicates').mockResolvedValue(makeSummary());
+
+    const { result, unmount } = renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs: [],
+          onSwitchToDuplicatesTab: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    act(() => {
+      void result.current.runDedupeAction(true);
+      void result.current.runDedupeAction(true);
+    });
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.runningDedupe).toBe(true);
+
+    // Switch drive while dry-run is in flight -> invalidates stale run
+    await act(async () => {
+      await result.current.loadDuplicates('drv-2');
+    });
+    expect(result.current.runningDedupe).toBe(false);
+
+    await act(async () => {
+      resolveDryRun(makeReport({ drive_id: 'drv-1', remaining_duplicate_groups: 9 }));
+    });
+    expect(result.current.dedupeReport).toBeNull();
+    expect(getToasts()).toHaveLength(0);
+
+    // Unmount while dry-run is in flight -> ignores post-unmount resolution
+    act(() => {
+      void result.current.runDedupeAction(true);
+    });
+    unmount();
+    await act(async () => {
+      resolveDryRun(makeReport({ drive_id: 'drv-2', remaining_duplicate_groups: 3 }));
+    });
+    expect(getToasts()).toHaveLength(0);
+  });
+
+  it('ignores non-abort errors from superseded inspectDuplicates requests', async () => {
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: (summary: DriveDuplicatesSummary) => void;
+    vi.spyOn(drivesApi, 'inspectDuplicates').mockImplementation((did) => {
+      if (did === 'drv-1') {
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+
+    const { result } = renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs: [],
+          onSwitchToDuplicatesTab: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    act(() => {
+      void result.current.loadDuplicates('drv-1');
+    });
+    act(() => {
+      void result.current.loadDuplicates('drv-2');
+    });
+
+    await act(async () => {
+      rejectFirst(new Error('旧请求超时'));
+    });
+    expect(getToasts()).toHaveLength(0);
+    expect(result.current.loadingDup).toBe(true);
+
+    const fresh = makeSummary({ total_duplicate_groups: 2 });
+    await act(async () => {
+      resolveSecond(fresh);
+    });
+    expect(result.current.dupSummary).toEqual(fresh);
+    expect(result.current.loadingDup).toBe(false);
+  });
 });

@@ -30,7 +30,11 @@ export function DriveDedupeModalFooter({
 }: DriveDedupeModalFooterProps) {
   return (
     <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-2 text-[11px] text-ink-muted">
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex items-center gap-2 text-[11px] text-ink-muted"
+      >
         {activeDedupeJob ? (
           <span className="inline-flex items-center gap-1.5 text-ink-info font-medium">
             <Loader2 className="h-3 w-3 animate-spin shrink-0" aria-hidden="true" />
