@@ -11,6 +11,57 @@ import type { SyncTask } from '../../../types/tasks';
 
 export const MIN_QUIET_DAYS = 0;
 export const MAX_QUIET_DAYS = 90;
+export const MAX_CRON_EXPR_BYTES = 128;
+export const MAX_SUBPATH_BYTES = 1024;
+
+const CRON_FIELD_RE = /^[0-9*,/-]+$/;
+const UTF8_ENCODER = new TextEncoder();
+
+function utf8ByteLength(value: string): number {
+  return UTF8_ENCODER.encode(value).length;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function validateCronExpr(raw?: string): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  if (utf8ByteLength(trimmed) > MAX_CRON_EXPR_BYTES) {
+    return 'Cron 表达式长度不能超过 128 字节';
+  }
+  const fields = trimmed.split(/\s+/);
+  if (fields.length !== 5) {
+    return 'Cron 表达式需为 5 段（分 时 日 月 周，例如 0 4 * * *）';
+  }
+  if (fields.some((field) => !CRON_FIELD_RE.test(field))) {
+    return 'Cron 表达式仅支持数字及 * , / - 符号';
+  }
+  return null;
+}
+
+export function validateSubpath(raw?: string): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  if (utf8ByteLength(trimmed) > MAX_SUBPATH_BYTES) {
+    return '目标子目录长度不能超过 1024 字节';
+  }
+  if (hasControlChar(trimmed)) {
+    return '目标子目录不能包含控制字符';
+  }
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\')) {
+    return '目标子目录不能以路径分隔符开头';
+  }
+  if (trimmed.split(/[/\\]+/).some((seg) => seg === '.' || seg === '..')) {
+    return '目标子目录不能包含 . 或 .. 路径段';
+  }
+  return null;
+}
 
 export function parseGranularity(value: string): MediaMigrationGranularity {
   if (value === 'series' || value === 'season' || value === 'version') {
@@ -67,7 +118,8 @@ export interface RuleDraftValidation {
 }
 
 export function validateRuleDraft(
-  draft: Pick<MediaMigrationRule, 'name' | 'src_task_id' | 'dst_task_id'>
+  draft: Pick<MediaMigrationRule, 'name' | 'src_task_id' | 'dst_task_id'> &
+    Partial<Pick<MediaMigrationRule, 'cron_expr' | 'dst_subpath'>>
 ): RuleDraftValidation {
   const sameTaskError = Boolean(
     draft.src_task_id && draft.dst_task_id && draft.src_task_id === draft.dst_task_id
@@ -80,6 +132,14 @@ export function validateRuleDraft(
   }
   if (sameTaskError) {
     return { valid: false, sameTaskError: true, error: '源同步任务与目标同步任务不能相同' };
+  }
+  const cronError = validateCronExpr(draft.cron_expr);
+  if (cronError) {
+    return { valid: false, sameTaskError: false, error: cronError };
+  }
+  const subpathError = validateSubpath(draft.dst_subpath);
+  if (subpathError) {
+    return { valid: false, sameTaskError: false, error: subpathError };
   }
   return { valid: true, sameTaskError: false, error: null };
 }
@@ -110,10 +170,14 @@ export function emptyDraft(tasks: SyncTask[]): MediaMigrationRule {
 }
 
 export function parsePreferredGroups(groupsText: string): string[] {
-  return groupsText
-    .split(/[,，;\n]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return Array.from(
+    new Set(
+      groupsText
+        .split(/[,，;\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
 }
 
 export function formatGranularityLabel(granularity: MediaMigrationGranularity): string {

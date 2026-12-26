@@ -86,4 +86,16 @@ describe('RulePreviewModal', () => {
     expect(alert).toHaveTextContent('源目录读取超时');
     expect(alert).toHaveTextContent('TMDB 限流');
   });
+
+  it('handles malformed non-array candidates and errors gracefully without crashing', () => {
+    const malformedReport = {
+      ...BASE_REPORT,
+      candidates: null as unknown as RuleEvalReport['candidates'],
+      errors: undefined as unknown as RuleEvalReport['errors'],
+    };
+
+    render(<RulePreviewModal report={malformedReport} onClose={vi.fn()} />);
+    expect(screen.getByText('当前暂无满足完结与多版本齐集条件的条目')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });

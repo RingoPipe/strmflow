@@ -22,7 +22,9 @@ export function EpisodeProgressMatrix({
   const [dismissedClusters, setDismissedClusters] = useState<string[]>([]);
   const [clusterTargetChoice, setClusterTargetChoice] = useState<Record<string, string>>({});
   const [clusterCustomTarget, setClusterCustomTarget] = useState<Record<string, string>>({});
+  const [clusterErrors, setClusterErrors] = useState<Record<string, string>>({});
   const [mergingClusterId, setMergingClusterId] = useState<string | null>(null);
+  const mergingRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -47,15 +49,30 @@ export function EpisodeProgressMatrix({
   }
 
   const handleMergeClick = async (cluster: MergeableVersionCluster) => {
-    if (!onMergeCluster || mergingClusterId !== null) return;
+    if (!onMergeCluster || mergingRef.current) return;
     const choice = clusterTargetChoice[cluster.cluster_id] ?? cluster.suggested_release_group;
     const resolved =
       choice === '__custom__' ? (clusterCustomTarget[cluster.cluster_id] ?? '').trim() : choice;
     if (!resolved) return;
+
+    mergingRef.current = true;
     setMergingClusterId(cluster.cluster_id);
+    setClusterErrors((prev) => {
+      const next = { ...prev };
+      delete next[cluster.cluster_id];
+      return next;
+    });
     try {
       await onMergeCluster(cluster, resolved);
+    } catch (err) {
+      if (mountedRef.current) {
+        setClusterErrors((prev) => ({
+          ...prev,
+          [cluster.cluster_id]: err instanceof Error ? err.message : '版本命名合并失败',
+        }));
+      }
     } finally {
+      mergingRef.current = false;
       if (mountedRef.current) {
         setMergingClusterId(null);
       }
@@ -84,6 +101,7 @@ export function EpisodeProgressMatrix({
             customValue={customVal}
             isMerging={mergingClusterId === cluster.cluster_id}
             canMerge={Boolean(onMergeCluster)}
+            errorMessage={clusterErrors[cluster.cluster_id] ?? null}
             onDismiss={() => setDismissedClusters((prev) => [...prev, cluster.cluster_id])}
             onChoiceChange={(value) =>
               setClusterTargetChoice((prev) => ({

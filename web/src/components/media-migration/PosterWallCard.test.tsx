@@ -216,4 +216,46 @@ describe('PosterWallCard', () => {
     expect(progressBar).toHaveAttribute('aria-valuemin', '0');
     expect(progressBar).toHaveAttribute('aria-valuemax', '100');
   });
+
+  it('falls back safely for empty titles and malformed NaN or negative episode counts', () => {
+    const { rerender } = render(
+      <PosterWallCard
+        card={{
+          ...BASE_CARD,
+          title: '   ',
+          folder_name: 'Fallback_Folder',
+          present_episodes: Number.NaN,
+          expected_episodes: -5,
+        }}
+        selected={false}
+        onToggleSelect={vi.fn()}
+        onOpenDetail={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Fallback_Folder')).toBeInTheDocument();
+    expect(screen.getByText('0/? 集')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: 'Fallback_Folder 入库进度' })).toHaveAttribute(
+      'aria-valuenow',
+      '0'
+    );
+
+    rerender(
+      <PosterWallCard
+        card={{
+          ...BASE_CARD,
+          title: '',
+          folder_name: '',
+          present_episodes: -3,
+          expected_episodes: 12,
+        }}
+        selected={false}
+        onToggleSelect={vi.fn()}
+        onOpenDetail={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('未命名媒体')).toBeInTheDocument();
+    expect(screen.getByText('0/12 集')).toBeInTheDocument();
+  });
 });

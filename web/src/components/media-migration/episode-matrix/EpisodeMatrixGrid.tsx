@@ -2,7 +2,11 @@ import { useCallback, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowRightLeft, CheckCircle2, Layers } from 'lucide-react';
 import type { SeasonCatalogDetail } from '../../../types/mediaCatalog';
 import { cn } from '../cn';
-import { buildCellTooltip, type MatrixLayoutMetrics } from './episodeMatrixUtils';
+import {
+  buildCellTooltip,
+  formatCellStateLabel,
+  type MatrixLayoutMetrics,
+} from './episodeMatrixUtils';
 
 export interface EpisodeMatrixGridProps {
   season: SeasonCatalogDetail;
@@ -21,15 +25,18 @@ export function EpisodeMatrixGrid({
   showQuickMigrate,
   onSelectVersionForMigrate,
 }: EpisodeMatrixGridProps) {
-  const { epNumbers, cellMinPx, denseGrid, stickyAction, rowGridCols } = layout;
+  const { epCount, truncatedCount, epNumbers, cellMinPx, denseGrid, stickyAction, rowGridCols } =
+    layout;
   const isLocalOnly = groupingMode === 'local';
   const [activeCoord, setActiveCoord] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
+  const [focusedDetail, setFocusedDetail] = useState<string | null>(null);
   const cellRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
-  const rowCount = season.versions.length;
-  const safeRow = rowCount > 0 ? Math.min(activeCoord.row, rowCount - 1) : 0;
-  const activeRowCellCount = season.versions[safeRow]?.cells.length ?? 0;
-  const safeCol = activeRowCellCount > 0 ? Math.min(activeCoord.col, activeRowCellCount - 1) : 0;
+  const versions = season.versions;
+  const rowCount = versions.length;
+  const safeRow = Math.min(activeCoord.row, Math.max(0, rowCount - 1));
+  const activeRowCellCount = Math.min(versions[safeRow]?.cells.length ?? 0, epCount);
+  const safeCol = Math.min(activeCoord.col, Math.max(0, activeRowCellCount - 1));
 
   const focusCell = useCallback((rowIdx: number, colIdx: number) => {
     setActiveCoord({ row: rowIdx, col: colIdx });
@@ -38,8 +45,8 @@ export function EpisodeMatrixGrid({
 
   const handleCellKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>, rowIdx: number, colIdx: number) => {
-      const currentRowCells = season.versions[rowIdx]?.cells.length ?? 0;
-      if (currentRowCells === 0) return;
+      const getRowCellCount = (r: number) => Math.min(versions[r]?.cells.length ?? 0, epCount);
+      const currentRowCells = getRowCellCount(rowIdx);
 
       let nextRow = rowIdx;
       let nextCol = colIdx;
@@ -53,23 +60,35 @@ export function EpisodeMatrixGrid({
           break;
         case 'ArrowDown':
           nextRow = Math.min(rowCount - 1, rowIdx + 1);
-          nextCol = Math.min(
-            Math.max((season.versions[nextRow]?.cells.length ?? 1) - 1, 0),
-            colIdx
-          );
+          nextCol = Math.min(Math.max(getRowCellCount(nextRow) - 1, 0), colIdx);
           break;
         case 'ArrowUp':
           nextRow = Math.max(0, rowIdx - 1);
-          nextCol = Math.min(
-            Math.max((season.versions[nextRow]?.cells.length ?? 1) - 1, 0),
-            colIdx
-          );
+          nextCol = Math.min(Math.max(getRowCellCount(nextRow) - 1, 0), colIdx);
           break;
         case 'Home':
-          nextCol = 0;
+          if (e.ctrlKey) {
+            nextRow = 0;
+            nextCol = 0;
+          } else {
+            nextCol = 0;
+          }
           break;
         case 'End':
-          nextCol = currentRowCells - 1;
+          if (e.ctrlKey) {
+            nextRow = Math.max(0, rowCount - 1);
+            nextCol = Math.max(getRowCellCount(nextRow) - 1, 0);
+          } else {
+            nextCol = currentRowCells - 1;
+          }
+          break;
+        case 'PageUp':
+          nextRow = 0;
+          nextCol = Math.min(Math.max(getRowCellCount(0) - 1, 0), colIdx);
+          break;
+        case 'PageDown':
+          nextRow = Math.max(0, rowCount - 1);
+          nextCol = Math.min(Math.max(getRowCellCount(nextRow) - 1, 0), colIdx);
           break;
         default:
           return;
@@ -80,7 +99,7 @@ export function EpisodeMatrixGrid({
         focusCell(nextRow, nextCol);
       }
     },
-    [focusCell, rowCount, season.versions]
+    [epCount, focusCell, rowCount, versions]
   );
 
   return (
@@ -91,8 +110,8 @@ export function EpisodeMatrixGrid({
           <span>多版本发布进度</span>
           <span className="tabular-nums text-ink-muted">
             {isLocalOnly
-              ? `${season.versions.length} 个版本 · 本地已入库 ${season.expected_episodes} 集（未接入官方基准）`
-              : `${season.versions.length} 个版本 · ${season.aired_episodes}/${season.expected_episodes} 集已播`}
+              ? `${versions.length} 个版本 · 本地已入库 ${season.expected_episodes} 集（未接入官方基准）`
+              : `${versions.length} 个版本 · ${season.aired_episodes}/${season.expected_episodes} 集已播`}
           </span>
         </div>
         <div className="flex items-center gap-3 text-[11px] text-ink-muted">
@@ -102,7 +121,7 @@ export function EpisodeMatrixGrid({
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span
-              className="h-2 w-4 rounded-full bg-indicator-neutral/30 dark:bg-indicator-neutral/35"
+              className="h-2 w-4 rounded-full border border-indicator-neutral/60 bg-indicator-neutral/25 dark:bg-indicator-neutral/35"
               aria-hidden="true"
             />
             已播缺集
@@ -116,6 +135,16 @@ export function EpisodeMatrixGrid({
           </span>
         </div>
       </div>
+
+      {truncatedCount > 0 && (
+        <div
+          role="note"
+          className="border-b border-border-subtle bg-surface-warning/50 px-3.5 py-1.5 text-[11px] text-ink-warning"
+        >
+          当前季集数过多，矩阵仅展示前 {epCount} 集（已省略后续 {truncatedCount}{' '}
+          集以保证流畅渲染）。
+        </div>
+      )}
 
       <div className="overflow-x-auto">
         <div
@@ -162,8 +191,9 @@ export function EpisodeMatrixGrid({
             )}
           </div>
 
-          {season.versions.map((row, rowIdx) => {
+          {versions.map((row, rowIdx) => {
             const isSelected = selectedVersionKey === row.version_key;
+            const visibleCells = row.cells.slice(0, epCount);
             return (
               <div
                 key={row.version_key}
@@ -187,6 +217,7 @@ export function EpisodeMatrixGrid({
                     </span>
                     {!isLocalOnly && row.complete && (
                       <CheckCircle2
+                        role="img"
                         className="w-3.5 h-3.5 shrink-0 text-ink-success"
                         aria-label="已齐集"
                       />
@@ -212,8 +243,9 @@ export function EpisodeMatrixGrid({
                     gridTemplateColumns: `repeat(${Math.max(epNumbers.length, 1)}, minmax(${cellMinPx}px, 1fr))`,
                   }}
                 >
-                  {row.cells.map((cell, colIdx) => {
+                  {visibleCells.map((cell, colIdx) => {
                     const isActiveCell = rowIdx === safeRow && colIdx === safeCol;
+                    const tooltip = buildCellTooltip(cell);
                     return (
                       <div
                         key={cell.episode}
@@ -227,15 +259,21 @@ export function EpisodeMatrixGrid({
                         }}
                         role="gridcell"
                         tabIndex={isActiveCell ? 0 : -1}
-                        title={buildCellTooltip(cell)}
+                        title={tooltip}
                         aria-label={`第 ${cell.episode} 集: ${cell.state}`}
-                        onFocus={() => setActiveCoord({ row: rowIdx, col: colIdx })}
+                        onFocus={() => {
+                          setActiveCoord({ row: rowIdx, col: colIdx });
+                          setFocusedDetail(
+                            `${row.release_group} · 第 ${cell.episode} 集（${formatCellStateLabel(cell.state)}）${cell.ep_title ? ` · ${cell.ep_title}` : ''}${cell.file_name ? ` · ${cell.file_name}` : ''}`
+                          );
+                        }}
+                        onBlur={() => setFocusedDetail(null)}
                         onKeyDown={(e) => handleCellKeyDown(e, rowIdx, colIdx)}
                         className={cn(
                           'h-2.5 rounded-full transition-opacity duration-150 hover:opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary focus-visible:ring-offset-1',
                           cell.state === 'present' && 'bg-indicator-good',
                           cell.state === 'aired_missing' &&
-                            'bg-indicator-neutral/30 dark:bg-indicator-neutral/35',
+                            'border border-indicator-neutral/60 bg-indicator-neutral/25 dark:bg-indicator-neutral/35',
                           cell.state === 'unaired' &&
                             'border border-dashed border-control-border bg-transparent'
                         )}
@@ -272,7 +310,7 @@ export function EpisodeMatrixGrid({
                       aria-pressed={isSelected}
                       onClick={() => onSelectVersionForMigrate?.(row.version_key)}
                       className={cn(
-                        'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors',
+                        'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
                         isSelected
                           ? 'sf-btn-primary border-transparent'
                           : 'border-border-default bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
@@ -287,6 +325,17 @@ export function EpisodeMatrixGrid({
             );
           })}
         </div>
+      </div>
+
+      <div
+        aria-live="polite"
+        aria-atomic="true"
+        className={cn(
+          'border-t border-border-subtle bg-surface-subtle/40 px-3.5 py-1.5 text-[11px] text-ink-secondary truncate',
+          !focusedDetail && 'sr-only'
+        )}
+      >
+        {focusedDetail ?? ''}
       </div>
     </div>
   );

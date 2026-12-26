@@ -21,19 +21,27 @@ export function PosterWallCard({
   onOpenDetail,
 }: PosterWallCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
-  const posterSrc = card.poster_url
+  const displayTitle = (card.title ?? '').trim() || card.folder_name || '未命名媒体';
+  const rawPosterUrl = typeof card.poster_url === 'string' ? card.poster_url.trim() : '';
+  const posterSrc = rawPosterUrl
     ? posterBust
-      ? `${card.poster_url}${card.poster_url.includes('?') ? '&' : '?'}_v=${posterBust}`
-      : card.poster_url
+      ? `${rawPosterUrl}${rawPosterUrl.includes('?') ? '&' : '?'}_v=${posterBust}`
+      : rawPosterUrl
     : '';
 
   useEffect(() => {
     setImgFailed(false);
   }, [posterSrc]);
 
+  const safeExpected =
+    Number.isFinite(card.expected_episodes) && card.expected_episodes > 0
+      ? card.expected_episodes
+      : 0;
+  const safePresent =
+    Number.isFinite(card.present_episodes) && card.present_episodes > 0 ? card.present_episodes : 0;
   const progressPct =
-    card.expected_episodes > 0
-      ? Math.min(100, Math.round((card.present_episodes / card.expected_episodes) * 100))
+    safeExpected > 0
+      ? Math.max(0, Math.min(100, Math.round((safePresent / safeExpected) * 100)))
       : card.media_kind === 'movie'
         ? 100
         : 0;
@@ -62,7 +70,7 @@ export function PosterWallCard({
         <div
           role="button"
           tabIndex={0}
-          aria-label={`查看 ${card.title} 详情`}
+          aria-label={`查看 ${displayTitle} 详情`}
           onClick={() => onOpenDetail(card)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -75,7 +83,7 @@ export function PosterWallCard({
           {posterSrc && !imgFailed ? (
             <img
               src={posterSrc}
-              alt={card.title}
+              alt={displayTitle}
               loading="lazy"
               decoding="async"
               onError={() => setImgFailed(true)}
@@ -85,7 +93,7 @@ export function PosterWallCard({
             <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-surface-subtle p-3 text-center text-ink-muted">
               <Clapperboard className="w-6 h-6 opacity-60" aria-hidden="true" />
               <span className="line-clamp-3 text-[11px] font-medium leading-snug text-ink-secondary">
-                {card.title}
+                {displayTitle}
               </span>
             </div>
           )}
@@ -104,13 +112,13 @@ export function PosterWallCard({
 
           <div className="absolute inset-x-2 bottom-1.5 text-white">
             <div className="line-clamp-2 text-xs font-semibold leading-tight drop-shadow-sm">
-              {card.title}
+              {displayTitle}
             </div>
             <div className="mt-0.5 flex items-center justify-between gap-1.5 text-[10px] text-white/85 tabular-nums">
               <span>{card.year ?? '未知年份'}</span>
               {card.media_kind !== 'movie' && (
                 <span>
-                  {card.present_episodes}/{card.expected_episodes || '?'} 集
+                  {safePresent}/{safeExpected || '?'} 集
                 </span>
               )}
             </div>
@@ -120,16 +128,16 @@ export function PosterWallCard({
         <button
           type="button"
           aria-pressed={selected}
-          aria-label={selected ? `取消选择 ${card.title}` : `选择 ${card.title}`}
+          aria-label={selected ? `取消选择 ${displayTitle}` : `选择 ${displayTitle}`}
           onClick={() => onToggleSelect(card.folder_id)}
           className={cn(
-            'absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full border transition-colors',
+            'absolute right-1.5 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-1 focus-visible:ring-offset-black/40',
             selected
               ? 'border-border-success bg-indicator-good text-white shadow-sm'
               : 'border-white/55 bg-surface-scrim/45 dark:bg-surface-scrim/65 text-transparent hover:bg-surface-scrim/70 hover:border-white'
           )}
         >
-          <Check className="w-3 h-3" aria-hidden="true" />
+          <Check className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
       </div>
 
@@ -139,7 +147,7 @@ export function PosterWallCard({
           aria-valuenow={progressPct}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-label={`${card.title} 入库进度`}
+          aria-label={`${displayTitle} 入库进度`}
           className="h-1 w-full overflow-hidden rounded-full bg-surface-subtle"
         >
           <div
@@ -161,7 +169,7 @@ export function PosterWallCard({
           <button
             type="button"
             onClick={() => onOpenDetail(card)}
-            className="shrink-0 font-medium text-ink-secondary hover:text-ink-primary transition-colors"
+            className="shrink-0 rounded px-0.5 font-medium text-ink-secondary hover:text-ink-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
           >
             详情与迁移
           </button>

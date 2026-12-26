@@ -256,4 +256,40 @@ describe('RuleEditorModal', () => {
     expect(screen.getByRole('button', { name: '取消' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '保存规则' })).toHaveAttribute('aria-busy', 'true');
   });
+
+  it('surfaces inline alerts for invalid cron_expr and dst_subpath and renders fallback when tasks list is empty', () => {
+    const invalidCronDraft: MediaMigrationRule = {
+      ...emptyDraft(TASKS),
+      name: '定时规则',
+      cron_expr: '0 4 *',
+      dst_subpath: '../escape',
+    };
+
+    render(
+      <RuleEditorModal
+        open={true}
+        draft={invalidCronDraft}
+        groupsText=""
+        saving={false}
+        tasks={[]}
+        onDraftChange={vi.fn()}
+        onGroupsTextChange={vi.fn()}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    expect(screen.getByPlaceholderText('0 4 * * *')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByPlaceholderText('留空则直接放入目标任务根目录')).toHaveAttribute(
+      'aria-invalid',
+      'true'
+    );
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts.some((el) => el.textContent?.includes('Cron 表达式需为 5 段'))).toBe(true);
+    expect(alerts.some((el) => el.textContent?.includes('目标子目录不能包含 . 或 .. 路径段'))).toBe(
+      true
+    );
+    expect(screen.getAllByText('暂无可用同步任务')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: '保存规则' })).toBeDisabled();
+  });
 });

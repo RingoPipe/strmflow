@@ -20,7 +20,9 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
     groupsText,
     setGroupsText,
     saving,
-    runningId,
+    runningModes,
+    togglingIds,
+    deletingIds,
     previewReport,
     openCreate,
     openEdit,
@@ -45,7 +47,7 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
         <button
           type="button"
           onClick={openCreate}
-          className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold"
+          className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
         >
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
           新建自动归档规则
@@ -71,19 +73,25 @@ export function MigrationRulesTab({ tasks }: MigrationRulesTabProps) {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-          {rules.map((rule) => (
-            <MigrationRuleCard
-              key={rule.id}
-              rule={rule}
-              taskNameById={taskNameById}
-              busy={runningId === rule.id}
-              onToggleEnabled={(r) => void handleToggleEnabled(r)}
-              onDryRun={(r) => void handleRun(r, true)}
-              onRunNow={(r) => void handleRun(r, false)}
-              onEdit={openEdit}
-              onDelete={(r) => void handleDelete(r)}
-            />
-          ))}
+          {rules.map((rule) => {
+            const ruleRunningMode = runningModes[rule.id] ?? null;
+            return (
+              <MigrationRuleCard
+                key={rule.id}
+                rule={rule}
+                taskNameById={taskNameById}
+                busy={ruleRunningMode !== null}
+                runningMode={ruleRunningMode}
+                toggling={Boolean(togglingIds[rule.id])}
+                deleting={Boolean(deletingIds[rule.id])}
+                onToggleEnabled={(r) => void handleToggleEnabled(r)}
+                onDryRun={(r) => void handleRun(r, true)}
+                onRunNow={(r) => void handleRun(r, false)}
+                onEdit={openEdit}
+                onDelete={(r) => void handleDelete(r)}
+              />
+            );
+          })}
         </div>
       )}
 

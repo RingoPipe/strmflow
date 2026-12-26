@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type {
   MediaMigrationGranularity,
   MergeableVersionCluster,
@@ -25,11 +26,13 @@ export interface MigrationSettingsPanelProps {
   onPostMergeChoiceChange: (choice: string) => void;
   postMergeCustomGroup: string;
   onPostMergeCustomGroupChange: (group: string) => void;
+  customPostMergeError?: string | null;
   targetTasks: SyncTask[];
   dstTaskId: string;
   onDstTaskIdChange: (taskId: string) => void;
   dstSubpath: string;
   onDstSubpathChange: (subpath: string) => void;
+  dstSubpathError?: string | null;
   conflictPolicy: string;
   onConflictPolicyChange: (policy: string) => void;
   sharedMetaMode: SharedMetaSyncMode;
@@ -57,11 +60,13 @@ export function MigrationSettingsPanel({
   onPostMergeChoiceChange,
   postMergeCustomGroup,
   onPostMergeCustomGroupChange,
+  customPostMergeError = null,
   targetTasks,
   dstTaskId,
   onDstTaskIdChange,
   dstSubpath,
   onDstSubpathChange,
+  dstSubpathError = null,
   conflictPolicy,
   onConflictPolicyChange,
   sharedMetaMode,
@@ -71,6 +76,9 @@ export function MigrationSettingsPanel({
   refreshRclone,
   onRefreshRcloneChange,
 }: MigrationSettingsPanelProps) {
+  const customGroupErrorId = useId();
+  const subpathErrorId = useId();
+
   return (
     <div className="rounded-xl border border-border-default bg-surface-subtle/50 p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -85,7 +93,7 @@ export function MigrationSettingsPanel({
             aria-pressed={granularity === 'series'}
             onClick={() => onGranularityChange('series')}
             className={cn(
-              'rounded-md px-2.5 py-1 font-medium transition-colors',
+              'rounded-md px-2.5 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
               granularity === 'series'
                 ? 'bg-surface-accent text-ink-accent'
                 : 'text-ink-secondary hover:text-ink-primary'
@@ -100,7 +108,7 @@ export function MigrationSettingsPanel({
               disabled={!canMigrateSeason}
               onClick={() => onGranularityChange('season')}
               className={cn(
-                'rounded-md px-2.5 py-1 font-medium transition-colors disabled:opacity-40',
+                'rounded-md px-2.5 py-1 font-medium transition-colors disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
                 granularity === 'season'
                   ? 'bg-surface-accent text-ink-accent'
                   : 'text-ink-secondary hover:text-ink-primary'
@@ -115,7 +123,7 @@ export function MigrationSettingsPanel({
             disabled={!canMigrateVersion}
             onClick={() => onGranularityChange('version')}
             className={cn(
-              'rounded-md px-2.5 py-1 font-medium transition-colors disabled:opacity-40',
+              'rounded-md px-2.5 py-1 font-medium transition-colors disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
               granularity === 'version'
                 ? 'bg-surface-accent text-ink-accent'
                 : 'text-ink-secondary hover:text-ink-primary'
@@ -158,31 +166,44 @@ export function MigrationSettingsPanel({
                 {activeCluster.combined_episode_count} 集）
               </label>
               {includeClusterMembers && (
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <span className="text-ink-muted">迁移后命名合并：</span>
-                  <select
-                    aria-label="迁移后命名合并方式"
-                    value={postMergeChoice}
-                    onChange={(e) => onPostMergeChoiceChange(e.target.value)}
-                    className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2 py-1 text-xs text-ink-primary"
-                  >
-                    <option value="none">不修改文件名（保持原样）</option>
-                    {activeCluster.member_release_groups.map((g) => (
-                      <option key={g} value={g}>
-                        合并命名为：{g}
-                      </option>
-                    ))}
-                    <option value="__custom__">自定义新制作组名...</option>
-                  </select>
-                  {postMergeChoice === '__custom__' && (
-                    <input
-                      type="text"
-                      aria-label="迁移后自定义制作组名"
-                      value={postMergeCustomGroup}
-                      onChange={(e) => onPostMergeCustomGroupChange(e.target.value)}
-                      placeholder="输入目标制作组名"
-                      className="w-44 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2 py-1 text-xs text-ink-primary"
-                    />
+                <div className="space-y-1.5 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-ink-muted">迁移后命名合并：</span>
+                    <select
+                      aria-label="迁移后命名合并方式"
+                      value={postMergeChoice}
+                      onChange={(e) => onPostMergeChoiceChange(e.target.value)}
+                      className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2 py-1 text-xs text-ink-primary"
+                    >
+                      <option value="none">不修改文件名（保持原样）</option>
+                      {activeCluster.member_release_groups.map((g) => (
+                        <option key={g} value={g}>
+                          合并命名为：{g}
+                        </option>
+                      ))}
+                      <option value="__custom__">自定义新制作组名...</option>
+                    </select>
+                    {postMergeChoice === '__custom__' && (
+                      <input
+                        type="text"
+                        aria-label="迁移后自定义制作组名"
+                        aria-invalid={Boolean(customPostMergeError) || undefined}
+                        aria-describedby={customPostMergeError ? customGroupErrorId : undefined}
+                        value={postMergeCustomGroup}
+                        onChange={(e) => onPostMergeCustomGroupChange(e.target.value)}
+                        placeholder="输入目标制作组名"
+                        className="w-44 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2 py-1 text-xs text-ink-primary"
+                      />
+                    )}
+                  </div>
+                  {customPostMergeError && (
+                    <div
+                      id={customGroupErrorId}
+                      role="alert"
+                      className="text-[11px] font-medium text-ink-danger"
+                    >
+                      {customPostMergeError}
+                    </div>
                   )}
                 </div>
               )}
@@ -213,11 +234,18 @@ export function MigrationSettingsPanel({
           <span className="text-ink-muted">目标子目录（可选）</span>
           <input
             type="text"
+            aria-invalid={Boolean(dstSubpathError) || undefined}
+            aria-describedby={dstSubpathError ? subpathErrorId : undefined}
             value={dstSubpath}
             onChange={(e) => onDstSubpathChange(e.target.value)}
             placeholder="如：2026年1月新番"
             className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 py-1.5 text-xs text-ink-primary"
           />
+          {dstSubpathError && (
+            <span id={subpathErrorId} role="alert" className="block text-[11px] text-ink-danger">
+              {dstSubpathError}
+            </span>
+          )}
         </label>
 
         <label className="space-y-1 text-xs">

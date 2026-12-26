@@ -615,4 +615,165 @@ describe('EpisodeProgressMatrix', () => {
     expect(screen.queryByText(/12\/12 集已播/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText('已齐集')).not.toBeInTheDocument();
   });
+
+  it('guards duplicate merge clicks, surfaces inline alert on merge rejection, and validates custom release group names', async () => {
+    let rejectMerge: (err: Error) => void = () => {};
+    const onMerge = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectMerge = reject;
+        })
+    );
+    const season: SeasonCatalogDetail = {
+      season_number: 1,
+      season_name: 'Season 1',
+      folder_id: 'sf1',
+      folder_name: 'Season 1',
+      expected_episodes: 1,
+      aired_episodes: 1,
+      season_ended: true,
+      latest_air_date: '',
+      versions: [
+        {
+          version_key: 'A&B · 1080p',
+          release_group: 'A&B',
+          quality: '1080p',
+          language: '',
+          present_count: 1,
+          expected_count: 1,
+          aired_count: 1,
+          complete: true,
+          latest_modified_at: 1700000000,
+          cells: [
+            {
+              episode: 1,
+              state: 'present',
+              file_name: 'E01.mkv',
+              file_size: 1024,
+              air_date: '',
+              ep_title: '',
+            },
+          ],
+        },
+      ],
+      mergeable_clusters: [
+        {
+          cluster_id: 'c-err',
+          season_number: 1,
+          quality: '1080p',
+          member_version_keys: ['A&B · 1080p', 'A+B · 1080p'],
+          member_release_groups: ['A&B', 'A+B'],
+          member_file_ids: ['f1'],
+          is_complementary: true,
+          combined_episode_count: 1,
+          suggested_release_group: 'A&B',
+        },
+      ],
+    };
+
+    render(<EpisodeProgressMatrix season={season} onMergeCluster={onMerge} />);
+
+    fireEvent.change(screen.getByLabelText('选择合并目标制作组'), {
+      target: { value: '__custom__' },
+    });
+    const customInput = screen.getByLabelText('自定义合并制作组名称');
+    fireEvent.change(customInput, { target: { value: 'Bad/Name' } });
+    expect(customInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('制作组名称不能包含路径分隔符、. 或 ..');
+    expect(screen.getByRole('button', { name: '就地规范合并' })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('选择合并目标制作组'), {
+      target: { value: 'A&B' },
+    });
+    const mergeBtn = screen.getByRole('button', { name: '就地规范合并' });
+    fireEvent.click(mergeBtn);
+    fireEvent.click(mergeBtn);
+    expect(onMerge).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectMerge(new Error('网盘重命名接口超时'));
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('网盘重命名接口超时');
+    expect(mergeBtn).not.toBeDisabled();
+  });
+
+  it('announces focused cell details live, supports Ctrl+Home/Ctrl+End/PageUp/PageDown, and truncates oversized episode matrices safely', () => {
+    const cells = Array.from({ length: 505 }, (_, i) => ({
+      episode: i + 1,
+      state: (i === 0 ? 'present' : 'aired_missing') as 'present' | 'aired_missing',
+      file_name: i === 0 ? 'S01E01.mkv' : '',
+      file_size: i === 0 ? 2048 : 0,
+      air_date: '2026-01-01',
+      ep_title: i === 0 ? '第一话' : '',
+    }));
+    const hugeSeason: SeasonCatalogDetail = {
+      season_number: 1,
+      season_name: 'Season 1',
+      folder_id: 'sf1',
+      folder_name: 'Season 1',
+      expected_episodes: 505,
+      aired_episodes: 505,
+      season_ended: false,
+      latest_air_date: '',
+      versions: [
+        {
+          version_key: 'GrpA · 1080p',
+          release_group: 'GrpA',
+          quality: '1080p',
+          language: '',
+          present_count: 1,
+          expected_count: 505,
+          aired_count: 505,
+          complete: false,
+          latest_modified_at: 1700000000,
+          cells,
+        },
+        {
+          version_key: 'GrpB · 1080p',
+          release_group: 'GrpB',
+          quality: '1080p',
+          language: '',
+          present_count: 0,
+          expected_count: 505,
+          aired_count: 505,
+          complete: false,
+          latest_modified_at: 1700000000,
+          cells: cells.slice(0, 20),
+        },
+      ],
+    };
+
+    const { container } = render(<EpisodeProgressMatrix season={hugeSeason} />);
+    expect(screen.getByRole('note')).toHaveTextContent('仅展示前 500 集（已省略后续 5 集');
+
+    const liveRegion = container.querySelector('[aria-live="polite"][aria-atomic="true"]');
+    expect(liveRegion).toBeInTheDocument();
+    expect(liveRegion).toHaveTextContent('');
+
+    const epCells = screen.getAllByLabelText(/第 \d+ 集:/);
+    expect(epCells).toHaveLength(520);
+
+    act(() => {
+      epCells[0].focus();
+    });
+    expect(liveRegion).toHaveTextContent(/GrpA · 第 1 集（已入库）/);
+
+    fireEvent.keyDown(epCells[0], { key: 'PageDown' });
+    expect(epCells[500]).toHaveFocus();
+
+    fireEvent.keyDown(epCells[500], { key: 'PageUp' });
+    expect(epCells[0]).toHaveFocus();
+
+    fireEvent.keyDown(epCells[0], { key: 'End', ctrlKey: true });
+    expect(epCells[519]).toHaveFocus();
+
+    fireEvent.keyDown(epCells[519], { key: 'Home', ctrlKey: true });
+    expect(epCells[0]).toHaveFocus();
+
+    fireEvent.blur(epCells[0]);
+    expect(liveRegion).toBeInTheDocument();
+    expect(liveRegion).toHaveTextContent('');
+  });
 });

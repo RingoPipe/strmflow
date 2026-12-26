@@ -15,7 +15,9 @@ import {
   parsePreferredGroups,
   parseSharedMetaMode,
   parseVersionPolicy,
+  validateCronExpr,
   validateRuleDraft,
+  validateSubpath,
 } from './ruleHelpers';
 
 describe('ruleHelpers', () => {
@@ -157,5 +159,61 @@ describe('ruleHelpers', () => {
       sameTaskError: false,
       error: null,
     });
+  });
+
+  it('validates cron expressions, target subpaths, and deduplicates preferred groups', () => {
+    expect(validateCronExpr('')).toBeNull();
+    expect(validateCronExpr('0 4 * * *')).toBeNull();
+    expect(validateCronExpr('*/15 0-23 1,15 * 0-6')).toBeNull();
+    expect(validateCronExpr('0 0 4 * * ?')).toBe(
+      'Cron 表达式需为 5 段（分 时 日 月 周，例如 0 4 * * *）'
+    );
+    expect(validateCronExpr('0 4 *')).toBe(
+      'Cron 表达式需为 5 段（分 时 日 月 周，例如 0 4 * * *）'
+    );
+    expect(validateCronExpr('0 4 * * MON')).toBe('Cron 表达式仅支持数字及 * , / - 符号');
+    expect(validateCronExpr('0 4 * * ?')).toBe('Cron 表达式仅支持数字及 * , / - 符号');
+    expect(validateCronExpr(`${'0,'.repeat(65)}0 4 * * *`)).toBe(
+      'Cron 表达式长度不能超过 128 字节'
+    );
+
+    expect(validateSubpath('')).toBeNull();
+    expect(validateSubpath('2026Q1/Anime')).toBeNull();
+    expect(validateSubpath('/abs/path')).toBe('目标子目录不能以路径分隔符开头');
+    expect(validateSubpath('\\abs\\path')).toBe('目标子目录不能以路径分隔符开头');
+    expect(validateSubpath('../secret')).toBe('目标子目录不能包含 . 或 .. 路径段');
+    expect(validateSubpath('dir/..')).toBe('目标子目录不能包含 . 或 .. 路径段');
+    expect(validateSubpath('dir/./sub')).toBe('目标子目录不能包含 . 或 .. 路径段');
+    expect(validateSubpath('bad\0path')).toBe('目标子目录不能包含控制字符');
+    expect(validateSubpath('bad\x1fpath')).toBe('目标子目录不能包含控制字符');
+    expect(validateSubpath('a'.repeat(1025))).toBe('目标子目录长度不能超过 1024 字节');
+
+    expect(
+      validateRuleDraft({
+        name: 'ok',
+        src_task_id: 't1',
+        dst_task_id: 't2',
+        cron_expr: '0 4 *',
+      })
+    ).toEqual({
+      valid: false,
+      sameTaskError: false,
+      error: 'Cron 表达式需为 5 段（分 时 日 月 周，例如 0 4 * * *）',
+    });
+
+    expect(
+      validateRuleDraft({
+        name: 'ok',
+        src_task_id: 't1',
+        dst_task_id: 't2',
+        dst_subpath: 'a/../b',
+      })
+    ).toEqual({
+      valid: false,
+      sameTaskError: false,
+      error: '目标子目录不能包含 . 或 .. 路径段',
+    });
+
+    expect(parsePreferredGroups('LoliHouse, ANi, LoliHouse, ANi')).toEqual(['LoliHouse', 'ANi']);
   });
 });

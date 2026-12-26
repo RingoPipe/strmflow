@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { SeasonCatalogDetail, VersionEpisodeCell } from '../../../types/mediaCatalog';
-import { buildCellTooltip, computeMatrixLayout, formatBytesShort } from './episodeMatrixUtils';
+import {
+  MAX_RENDERED_EPISODES,
+  buildCellTooltip,
+  computeMatrixLayout,
+  formatBytesShort,
+  formatCellStateLabel,
+  validateReleaseGroupName,
+} from './episodeMatrixUtils';
 
 function makeSeason(expectedEpisodes: number, versionCellCount = 0): SeasonCatalogDetail {
   const cells: VersionEpisodeCell[] = Array.from({ length: versionCellCount }, (_, idx) => ({
@@ -135,5 +142,45 @@ describe('episodeMatrixUtils', () => {
     const boundary27 = computeMatrixLayout(makeSeason(27), true);
     expect(boundary27.cellMinPx).toBe(12);
     expect(boundary27.stickyAction).toBe(true);
+  });
+
+  it('guards non-finite bytes, formats cell state labels, validates release groups, and caps oversized seasons', () => {
+    expect(formatBytesShort(Number.NaN)).toBe('');
+    expect(formatBytesShort(Number.POSITIVE_INFINITY)).toBe('');
+
+    expect(formatCellStateLabel('present')).toBe('已入库');
+    expect(formatCellStateLabel('aired_missing')).toBe('已播缺集');
+    expect(formatCellStateLabel('unaired')).toBe('未播出');
+
+    expect(validateReleaseGroupName('')).toBe('请输入目标制作组名称');
+    expect(validateReleaseGroupName('   ')).toBe('请输入目标制作组名称');
+    expect(validateReleaseGroupName('Grp/Sub')).toBe('制作组名称不能包含路径分隔符、. 或 ..');
+    expect(validateReleaseGroupName('.')).toBe('制作组名称不能包含路径分隔符、. 或 ..');
+    expect(validateReleaseGroupName('..')).toBe('制作组名称不能包含路径分隔符、. 或 ..');
+    expect(validateReleaseGroupName('Bad\x07Grp')).toBe('制作组名称不能包含控制字符');
+    expect(validateReleaseGroupName('A'.repeat(129))).toBe('制作组名称长度不能超过 128 字节');
+    expect(validateReleaseGroupName('LoliHouse&VCB')).toBeNull();
+    expect(validateReleaseGroupName('ANi.Sub')).toBeNull();
+
+    const negativeSeason = makeSeason(-10, 0);
+    expect(computeMatrixLayout(negativeSeason, false)).toMatchObject({
+      epCount: 0,
+      rawEpCount: 0,
+      truncatedCount: 0,
+    });
+
+    const nanSeason = makeSeason(Number.NaN, 0);
+    expect(computeMatrixLayout(nanSeason, false)).toMatchObject({
+      epCount: 0,
+      rawEpCount: 0,
+      truncatedCount: 0,
+    });
+
+    const hugeSeason = makeSeason(MAX_RENDERED_EPISODES + 42, 0);
+    const hugeLayout = computeMatrixLayout(hugeSeason, true);
+    expect(hugeLayout.rawEpCount).toBe(MAX_RENDERED_EPISODES + 42);
+    expect(hugeLayout.epCount).toBe(MAX_RENDERED_EPISODES);
+    expect(hugeLayout.truncatedCount).toBe(42);
+    expect(hugeLayout.epNumbers).toHaveLength(MAX_RENDERED_EPISODES);
   });
 });

@@ -13,6 +13,9 @@ interface MigrationRuleCardProps {
   rule: MediaMigrationRule;
   taskNameById: Map<string, string>;
   busy: boolean;
+  runningMode?: 'dry' | 'live' | null;
+  toggling?: boolean;
+  deleting?: boolean;
   onToggleEnabled: (rule: MediaMigrationRule) => void;
   onDryRun: (rule: MediaMigrationRule) => void;
   onRunNow: (rule: MediaMigrationRule) => void;
@@ -24,16 +27,23 @@ export function MigrationRuleCard({
   rule,
   taskNameById,
   busy,
+  runningMode = null,
+  toggling = false,
+  deleting = false,
   onToggleEnabled,
   onDryRun,
   onRunNow,
   onEdit,
   onDelete,
 }: MigrationRuleCardProps) {
+  const anyBusy = busy || deleting;
+  const dryRunning = busy && runningMode !== 'live';
+  const liveRunning = busy && runningMode === 'live';
+
   return (
     <article
       aria-label={rule.name}
-      aria-busy={busy || undefined}
+      aria-busy={anyBusy || toggling || undefined}
       className="rounded-xl border border-border-default surface-card p-4 space-y-3"
     >
       <div className="flex items-start justify-between gap-2">
@@ -58,7 +68,12 @@ export function MigrationRuleCard({
           </div>
         </div>
         <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted cursor-pointer">
-          <input type="checkbox" checked={rule.enabled} onChange={() => onToggleEnabled(rule)} />
+          <input
+            type="checkbox"
+            checked={rule.enabled}
+            disabled={toggling || deleting}
+            onChange={() => onToggleEnabled(rule)}
+          />
           启用
         </label>
       </div>
@@ -98,11 +113,12 @@ export function MigrationRuleCard({
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1 border-t border-border-subtle">
         <button
           type="button"
-          disabled={busy}
+          disabled={anyBusy}
+          aria-busy={dryRunning || undefined}
           onClick={() => onDryRun(rule)}
-          className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
         >
-          {busy ? (
+          {dryRunning ? (
             <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
           ) : (
             <FlaskConical className="w-3 h-3" aria-hidden="true" />
@@ -111,27 +127,39 @@ export function MigrationRuleCard({
         </button>
         <button
           type="button"
-          disabled={busy}
+          disabled={anyBusy}
+          aria-busy={liveRunning || undefined}
           onClick={() => onRunNow(rule)}
-          className="inline-flex items-center gap-1 rounded-lg border border-border-success bg-surface-success px-2.5 py-1 text-xs font-medium text-ink-success hover:bg-surface-success-hover disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-lg border border-border-success bg-surface-success px-2.5 py-1 text-xs font-medium text-ink-success hover:bg-surface-success-hover disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
         >
-          <Play className="w-3 h-3" aria-hidden="true" />
+          {liveRunning ? (
+            <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+          ) : (
+            <Play className="w-3 h-3" aria-hidden="true" />
+          )}
           立即执行
         </button>
         <button
           type="button"
+          disabled={anyBusy}
           onClick={() => onEdit(rule)}
-          className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary"
+          className="inline-flex items-center gap-1 rounded-lg border border-border-default bg-surface-card px-2.5 py-1 text-xs text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
         >
           <Pencil className="w-3 h-3" aria-hidden="true" />
           编辑
         </button>
         <button
           type="button"
+          disabled={anyBusy}
+          aria-busy={deleting || undefined}
           onClick={() => onDelete(rule)}
-          className="inline-flex items-center gap-1 rounded-lg border border-border-danger bg-surface-danger px-2.5 py-1 text-xs text-ink-danger hover:bg-surface-danger-hover"
+          className="inline-flex items-center gap-1 rounded-lg border border-border-danger bg-surface-danger px-2.5 py-1 text-xs text-ink-danger hover:bg-surface-danger-hover disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
         >
-          <Trash2 className="w-3 h-3" aria-hidden="true" />
+          {deleting ? (
+            <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+          ) : (
+            <Trash2 className="w-3 h-3" aria-hidden="true" />
+          )}
           删除
         </button>
       </div>
