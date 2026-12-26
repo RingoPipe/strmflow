@@ -163,4 +163,30 @@ describe('OAuthStudioTabContent', () => {
 
     expect(onSectionTabChange).not.toHaveBeenCalled();
   });
+
+  it('deduplicates concurrent onImported callbacks while refreshAccountsDomain is in flight', async () => {
+    const user = userEvent.setup();
+    const onSectionTabChange = vi.fn();
+    let resolveRefresh!: () => void;
+    const refreshPromise = new Promise<void>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const refreshSpy = vi
+      .spyOn(appDomainsStore, 'refreshAccountsDomain')
+      .mockReturnValueOnce(refreshPromise);
+
+    render(<TabContentHarness sectionTab="import_sa" onSectionTabChange={onSectionTabChange} />);
+
+    const triggerBtn = await screen.findByRole('button', { name: 'trigger-imported' });
+    await user.click(triggerBtn);
+    await user.click(triggerBtn);
+
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    resolveRefresh();
+    await refreshPromise;
+
+    expect(onSectionTabChange).toHaveBeenCalledTimes(1);
+    expect(onSectionTabChange).toHaveBeenCalledWith('pools');
+  });
 });

@@ -22,6 +22,7 @@ export function useOAuthStudioState(accounts: GoogleAccount[], clearSaSelection:
   const [discovered, setDiscovered] = useState<DiscoveredDrivesData | null>(null);
 
   const mountedRef = useRef(true);
+  const cleanupInFlightRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -34,13 +35,15 @@ export function useOAuthStudioState(accounts: GoogleAccount[], clearSaSelection:
     [accounts, editingAccountId]
   );
 
-  // Scrub lifted reauth session if its target account is removed from state.
+  // Scrub stale modal target and lifted reauth session when their account is removed.
   useEffect(() => {
-    if (!editReauthSession) return;
-    if (!accounts.some((a) => a.id === editReauthSession.accountId)) {
+    if (editingAccountId && !accounts.some((a) => a.id === editingAccountId)) {
+      setEditingAccountId(null);
+    }
+    if (editReauthSession && !accounts.some((a) => a.id === editReauthSession.accountId)) {
       setEditReauthSession(null);
     }
-  }, [accounts, editReauthSession]);
+  }, [accounts, editingAccountId, editReauthSession]);
 
   const openAddModal = useCallback((scopeMode?: OAuthAppDraft['scope_mode']) => {
     if (scopeMode) {
@@ -74,9 +77,14 @@ export function useOAuthStudioState(accounts: GoogleAccount[], clearSaSelection:
   const onCloseDirectCleanup = useCallback(() => setDirectCleanupSas(null), []);
 
   const onDirectCleanupCompleted = useCallback(async () => {
-    if (!mountedRef.current) return;
-    clearSaSelection();
-    await refreshAccountsDomain();
+    if (!mountedRef.current || cleanupInFlightRef.current) return;
+    cleanupInFlightRef.current = true;
+    try {
+      clearSaSelection();
+      await refreshAccountsDomain();
+    } finally {
+      cleanupInFlightRef.current = false;
+    }
   }, [clearSaSelection]);
 
   const modalState = useMemo(

@@ -1,6 +1,7 @@
+import { useMemo } from 'react';
 import { LazyModalPresence } from '../../ui/LazyModalPresence';
 import { LazyModalSlot } from '../../ui/LazyModalSlot';
-import { sanitizeOAuthRedirectUri } from '../oauthSessionSecurity';
+import { sanitizeOAuthConfigForModal } from '../oauthSessionSecurity';
 import {
   addAccountModalLoader,
   discoveredDrivesModalLoader,
@@ -11,7 +12,8 @@ import type { OAuthStudioModalsProps } from './types';
 
 export function AccountLifecycleModals({ domain, modalState, actions }: OAuthStudioModalsProps) {
   const { config, accounts, drives, accountDriveRoles } = domain;
-  const safeDefaultRedirectUri = sanitizeOAuthRedirectUri(config.server.oauth_redirect_uri ?? '');
+  const safeConfig = useMemo(() => sanitizeOAuthConfigForModal(config), [config]);
+  const safeDefaultRedirectUri = safeConfig.server.oauth_redirect_uri ?? '';
   const {
     discovered,
     editingAccount,
@@ -92,7 +94,7 @@ export function AccountLifecycleModals({ domain, modalState, actions }: OAuthStu
             render={(AddAccountModal) => (
               <AddAccountModal
                 open={open}
-                config={config}
+                config={safeConfig}
                 accounts={accounts}
                 initialScopeMode={addInitialScopeMode}
                 oauthSession={addOAuthSession}

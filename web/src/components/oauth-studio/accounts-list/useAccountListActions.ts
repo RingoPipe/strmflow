@@ -7,9 +7,10 @@ import { drivesApi } from '../../../api/drives';
 import { refreshAccountsDomain } from '../../../stores/appDomainsStore';
 import { notify } from '../../../stores/toastStore';
 import { getErrorMessage } from '../../../utils/error';
-import { runMutation } from '../../../utils/runMutation';
+import { runMutation, type MutationNotify } from '../../../utils/runMutation';
 import { useConfirm } from '../../ui/confirmContext';
 import type { DiscoveredDrivesData } from '../../accounts/modals/DiscoveredDrivesModal';
+import { redactSensitiveErrorText } from '../oauthSessionSecurity';
 
 export interface AccountRowActionHandlers {
   busyAccountId: string;
@@ -33,13 +34,21 @@ export function useAccountListActions({
   const [busyAccountId, setBusyAccountId] = useState('');
   const mountedRef = useRef(true);
   const scanRequestIdRef = useRef(0);
+  const scanAbortControllerRef = useRef<AbortController | null>(null);
   const inFlightActionsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      scanAbortControllerRef.current?.abort();
+      scanAbortControllerRef.current = null;
     };
+  }, []);
+
+  const safeNotify = useCallback<MutationNotify>((type, msg) => {
+    if (!mountedRef.current) return;
+    notify(type, type === 'error' ? redactSensitiveErrorText(msg) : msg);
   }, []);
 
   const runExclusiveAction = useCallback(async (actionKey: string, task: () => Promise<void>) => {
@@ -54,10 +63,13 @@ export function useAccountListActions({
 
   const handleScanDrives = useCallback(
     async (accId: string) => {
+      scanAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      scanAbortControllerRef.current = controller;
       const requestId = ++scanRequestIdRef.current;
       setBusyAccountId(accId);
       try {
-        const res = await accountsApi.discoverDrives(accId);
+        const res = await accountsApi.discoverDrives(accId, { signal: controller.signal });
         if (!mountedRef.current || scanRequestIdRef.current !== requestId) {
           return;
         }
@@ -73,15 +85,18 @@ export function useAccountListActions({
           !isAbortError(e) &&
           !isUnauthorizedError(e)
         ) {
-          notify('error', getErrorMessage(e));
+          safeNotify('error', getErrorMessage(e));
         }
       } finally {
+        if (scanAbortControllerRef.current === controller) {
+          scanAbortControllerRef.current = null;
+        }
         if (mountedRef.current && scanRequestIdRef.current === requestId) {
           setBusyAccountId('');
         }
       }
     },
-    [onDiscoveredDrives]
+    [onDiscoveredDrives, safeNotify]
   );
 
   const handleResetHealth = useCallback(
@@ -90,17 +105,18 @@ export function useAccountListActions({
         await runMutation(async () => {
           await accountsApi.resetAccountHealth(acc.id);
           if (!mountedRef.current) return;
-          notify('info', `已重置「${acc.name}」的调度状态`);
+          safeNotify('info', `已重置「${acc.name}」的调度状态`);
           await refreshAccountsDomain();
-        }, notify);
+        }, safeNotify);
       });
     },
-    [runExclusiveAction]
+    [runExclusiveAction, safeNotify]
   );
 
   const handleRemovePersonalDrive = useCallback(
     async (personalDrive: DriveRecord) => {
-      await runExclusiveAction(`remove-drive:${personalDrive.drive_id}`, async () => {
+      const actionKey = `remove-drive:${personalDrive.account_id}:${personalDrive.drive_id}`;
+      await runExclusiveAction(actionKey, async () => {
         if (
           !(await confirmDialog({
             title: '移除个人盘',
@@ -114,12 +130,12 @@ export function useAccountListActions({
         await runMutation(async () => {
           await drivesApi.deleteDrive(personalDrive.drive_id);
           if (!mountedRef.current) return;
-          notify('info', '已取消添加个人云端硬盘');
+          safeNotify('info', '已取消添加个人云端硬盘');
           await refreshAccountsDomain();
-        }, notify);
+        }, safeNotify);
       });
     },
-    [confirmDialog, runExclusiveAction]
+    [confirmDialog, runExclusiveAction, safeNotify]
   );
 
   const handleAddPersonalDrive = useCallback(
@@ -133,12 +149,12 @@ export function useAccountListActions({
             is_team_drive: false,
           });
           if (!mountedRef.current) return;
-          notify('success', '已添加个人云端硬盘');
+          safeNotify('success', '已添加个人云端硬盘');
           await refreshAccountsDomain();
-        }, notify);
+        }, safeNotify);
       });
     },
-    [personalDriveAlias, runExclusiveAction]
+    [personalDriveAlias, runExclusiveAction, safeNotify]
   );
 
   const handleDeleteAccount = useCallback(
@@ -157,12 +173,12 @@ export function useAccountListActions({
         await runMutation(async () => {
           await accountsApi.deleteAccount(acc.id);
           if (!mountedRef.current) return;
-          notify('info', '账号已删除并从号池移出');
+          safeNotify('info', '账号已删除并从号池移出');
           await refreshAccountsDomain();
-        }, notify);
+        }, safeNotify);
       });
     },
-    [confirmDialog, runExclusiveAction]
+    [confirmDialog, runExclusiveAction, safeNotify]
   );
 
   return {

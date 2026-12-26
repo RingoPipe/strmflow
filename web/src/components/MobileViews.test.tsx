@@ -139,7 +139,7 @@ describe('Mobile responsive card views', () => {
     fireEvent.click(screen.getByLabelText('重置冷却/异常状态'));
     expect(onResetHealth).toHaveBeenCalledWith(account);
 
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '编辑 SA Worker' }));
     expect(onEditAcc).toHaveBeenCalledWith(account);
 
     fireEvent.click(screen.getByText('备注：主库'));

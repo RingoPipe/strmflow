@@ -75,6 +75,7 @@ export function OAuthStudioTabContent({
   onDiscoveredDrives,
 }: OAuthStudioTabContentProps) {
   const mountedRef = useRef(true);
+  const importRefreshInFlightRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -83,9 +84,15 @@ export function OAuthStudioTabContent({
   }, []);
 
   const handleImported = useCallback(async () => {
-    await refreshAccountsDomain();
-    if (mountedRef.current) {
-      onSectionTabChange('pools');
+    if (importRefreshInFlightRef.current) return;
+    importRefreshInFlightRef.current = true;
+    try {
+      await refreshAccountsDomain();
+      if (mountedRef.current) {
+        onSectionTabChange('pools');
+      }
+    } finally {
+      importRefreshInFlightRef.current = false;
     }
   }, [onSectionTabChange]);
 
