@@ -12,8 +12,9 @@ mod tests;
 
 pub use crate::models::EmbyLibraryBrief;
 pub use audit::{
-    audit_emby_library, AuditGhostItem, AuditInvalidStrm, AuditProbeCategory, AuditProbeSample,
-    AuditProbeSummary, AuditUnindexedStrm, EmbyAuditReport, EmbyAuditRequest,
+    audit_emby_library, resolve_confined_audit_roots, scan_local_strms_sync, AuditGhostItem,
+    AuditInvalidStrm, AuditProbeCategory, AuditProbeSample, AuditProbeSummary, AuditUnindexedStrm,
+    EmbyAuditReport, EmbyAuditRequest, LocalStrmScanResult,
 };
 pub use client::EmbyTestResult;
 pub(super) use client::{test_emby_server, EmbyClient, MAX_CONCURRENT_EMBY_SERVERS};

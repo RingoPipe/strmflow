@@ -230,16 +230,24 @@ describe('EmbyPluginPanel', () => {
 
     await user.click(screen.getByRole('tab', { name: 'Webhook 回调与同步删除' }));
 
-    const urlInput = screen.getByLabelText('回调接收 URL');
+    const urlInput = screen.getByLabelText('Emby 回调 URL');
     expect(urlInput).toHaveAttribute('readonly');
     expect(urlInput).toHaveValue(
       'https://strm.example.com/api/webhook/emby?token=<已隐藏，留空保持不变，点击重置生成新密钥>'
+    );
+    const jellyfinUrlInput = screen.getByLabelText('Jellyfin 回调 URL');
+    expect(jellyfinUrlInput).toHaveAttribute('readonly');
+    expect(jellyfinUrlInput).toHaveValue(
+      'https://strm.example.com/api/webhook/jellyfin?token=<已隐藏，留空保持不变，点击重置生成新密钥>'
     );
 
     // Reset secret reveals token in URL and enables save
     await user.click(screen.getByRole('button', { name: '重置密钥' }));
     expect((urlInput as HTMLInputElement).value).toMatch(
       /^https:\/\/strm\.example\.com\/api\/webhook\/emby\?token=[0-9a-f]{32}$/
+    );
+    expect((jellyfinUrlInput as HTMLInputElement).value).toMatch(
+      /^https:\/\/strm\.example\.com\/api\/webhook\/jellyfin\?token=[0-9a-f]{32}$/
     );
 
     // Toggle sync_delete_enabled reveals exclude dirs field

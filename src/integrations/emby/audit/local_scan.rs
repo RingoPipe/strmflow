@@ -1,8 +1,4 @@
 use super::AuditInvalidStrm;
-use crate::engine::SyncCoordinator;
-use crate::filemanager::{
-    check_blocking_fs_cancelled, run_blocking_fs_cancellable, BlockingFsTier,
-};
 use crate::path_confinement::{check_symlink_confined_for_data_dir, path_to_display_slash};
 use crate::strm::file_ext_lower;
 use anyhow::Result;
@@ -13,12 +9,12 @@ use walkdir::WalkDir;
 
 const MAX_STRM_CONTENT_BYTES: u64 = 16 * 1024;
 
-pub(super) struct LocalStrmEntry {
+pub struct LocalStrmEntry {
     pub(super) local_path: String,
     pub(super) http_target_url: Option<String>,
 }
 
-pub(super) struct LocalStrmScanResult {
+pub struct LocalStrmScanResult {
     pub(super) valid_strms: Vec<LocalStrmEntry>,
     pub(super) invalid_strms: Vec<AuditInvalidStrm>,
 }
@@ -70,67 +66,61 @@ fn classify_strm_content(raw: &str) -> StrmValidation {
     }
 }
 
-pub(super) async fn scan_local_strms(
-    coord: &SyncCoordinator,
-    roots: Vec<PathBuf>,
-    data_dir: Option<PathBuf>,
-    allowed_roots: Vec<PathBuf>,
-) -> Result<LocalStrmScanResult> {
-    run_blocking_fs_cancellable(
-        coord,
-        BlockingFsTier::Bulk,
-        "媒体库 STRM 体检扫描",
-        move |cancel| {
-            let mut valid_strms = Vec::new();
-            let mut invalid_strms = Vec::new();
+pub fn scan_local_strms_sync<F>(
+    roots: &[PathBuf],
+    data_dir: Option<&Path>,
+    allowed_roots: &[PathBuf],
+    mut check_cancelled: F,
+) -> Result<LocalStrmScanResult>
+where
+    F: FnMut() -> Result<()>,
+{
+    let mut valid_strms = Vec::new();
+    let mut invalid_strms = Vec::new();
 
-            for root in &roots {
-                if !root.exists() {
-                    continue;
-                }
-                for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
-                    check_blocking_fs_cancelled(&cancel, "媒体库 STRM 体检扫描")?;
-                    let p = entry.path();
-                    if check_symlink_confined_for_data_dir(data_dir.as_deref(), p, &allowed_roots)
-                        .is_err()
-                        || !entry.file_type().is_file()
-                        || file_ext_lower(&entry.file_name().to_string_lossy()) != ".strm"
-                    {
-                        continue;
+    for root in roots {
+        if !root.exists() {
+            continue;
+        }
+        for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
+            check_cancelled()?;
+            let p = entry.path();
+            if check_symlink_confined_for_data_dir(data_dir, p, allowed_roots).is_err()
+                || !entry.file_type().is_file()
+                || file_ext_lower(&entry.file_name().to_string_lossy()) != ".strm"
+            {
+                continue;
+            }
+            let display_path = path_to_display_slash(p);
+            match read_bounded_strm_text(p) {
+                Ok(raw) => match classify_strm_content(&raw) {
+                    StrmValidation::ValidHttp(url) => valid_strms.push(LocalStrmEntry {
+                        local_path: display_path,
+                        http_target_url: Some(url),
+                    }),
+                    StrmValidation::ValidLocalPath => valid_strms.push(LocalStrmEntry {
+                        local_path: display_path,
+                        http_target_url: None,
+                    }),
+                    StrmValidation::Invalid(reason) => {
+                        invalid_strms.push(AuditInvalidStrm {
+                            local_path: display_path,
+                            reason,
+                        });
                     }
-                    let display_path = path_to_display_slash(p);
-                    match read_bounded_strm_text(p) {
-                        Ok(raw) => match classify_strm_content(&raw) {
-                            StrmValidation::ValidHttp(url) => valid_strms.push(LocalStrmEntry {
-                                local_path: display_path,
-                                http_target_url: Some(url),
-                            }),
-                            StrmValidation::ValidLocalPath => valid_strms.push(LocalStrmEntry {
-                                local_path: display_path,
-                                http_target_url: None,
-                            }),
-                            StrmValidation::Invalid(reason) => {
-                                invalid_strms.push(AuditInvalidStrm {
-                                    local_path: display_path,
-                                    reason,
-                                });
-                            }
-                        },
-                        Err(reason) => {
-                            invalid_strms.push(AuditInvalidStrm {
-                                local_path: display_path,
-                                reason,
-                            });
-                        }
-                    }
+                },
+                Err(reason) => {
+                    invalid_strms.push(AuditInvalidStrm {
+                        local_path: display_path,
+                        reason,
+                    });
                 }
             }
+        }
+    }
 
-            Ok(LocalStrmScanResult {
-                valid_strms,
-                invalid_strms,
-            })
-        },
-    )
-    .await
+    Ok(LocalStrmScanResult {
+        valid_strms,
+        invalid_strms,
+    })
 }

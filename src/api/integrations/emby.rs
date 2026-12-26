@@ -5,11 +5,16 @@ use super::emby_meta::{
 use super::emby_path::{is_http_url, resolve_manual_emby_refresh_path};
 use crate::api::config::target_origin_matches;
 use crate::api::{bad_request_err, default_true_fn, err_resp, internal_err, ApiResult, ApiState};
-use crate::integrations::{
-    audit_emby_library, EmbyAuditReport, EmbyAuditRequest, EmbyManualRefreshMode,
-    EmbyManualRefreshOptions, EmbyTestResult,
+use crate::engine::SyncCoordinator;
+use crate::filemanager::{
+    check_blocking_fs_cancelled, collect_allowed_local_roots, run_blocking_fs_cancellable,
+    BlockingFsTier,
 };
-use crate::models::EmbyServerConfig;
+use crate::integrations::{
+    audit_emby_library, resolve_confined_audit_roots, scan_local_strms_sync, EmbyAuditReport,
+    EmbyAuditRequest, EmbyManualRefreshMode, EmbyManualRefreshOptions, EmbyTestResult,
+};
+use crate::models::{AppConfig, EmbyServerConfig, SyncTask};
 use axum::{
     extract::{Path as AxumPath, State},
     http::StatusCode,
@@ -17,6 +22,30 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::path::{Path, PathBuf};
+
+fn collect_audit_candidate_roots(
+    cfg: &AppConfig,
+    tasks: &[SyncTask],
+    task_id: Option<&str>,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let mut raw_roots = Vec::new();
+    if let Some(tid) = task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(task) = tasks.iter().find(|t| t.id == tid) else {
+            anyhow::bail!("未找到指定同步任务: {}", tid);
+        };
+        raw_roots.extend(SyncCoordinator::collect_task_strm_roots(task));
+    } else {
+        for task in tasks {
+            raw_roots.extend(SyncCoordinator::collect_task_strm_roots(task));
+        }
+        let default_root = cfg.strm_defaults.default_strm_output_root.trim();
+        if !default_root.is_empty() {
+            raw_roots.push(PathBuf::from(default_root));
+        }
+    }
+    Ok(raw_roots)
+}
 
 pub(super) async fn test_emby_connection(
     State(st): State<ApiState>,
@@ -64,9 +93,40 @@ pub(super) async fn emby_library_audit(
             format!("未找到媒体服务器: {}", server_id),
         ));
     };
-    let report = audit_emby_library(&st.coord, &st.coord.dispatcher, &cfg, srv, &req)
+    let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
+    let raw_roots = collect_audit_candidate_roots(&cfg, &tasks, req.task_id.as_deref())
+        .map_err(bad_request_err)?;
+    let allowed_roots = collect_allowed_local_roots(&st.coord)
         .await
         .map_err(bad_request_err)?;
+    let data_dir = st.coord.db.data_dir().map(Path::to_path_buf);
+
+    let (scoped_roots, local_scan_res) = run_blocking_fs_cancellable(
+        &st.coord,
+        BlockingFsTier::Bulk,
+        "媒体库 STRM 体检扫描",
+        move |cancel| {
+            let scoped_roots =
+                resolve_confined_audit_roots(&raw_roots, data_dir.as_deref(), &allowed_roots);
+            let scan_res =
+                scan_local_strms_sync(&scoped_roots, data_dir.as_deref(), &allowed_roots, || {
+                    check_blocking_fs_cancelled(&cancel, "媒体库 STRM 体检扫描")
+                })?;
+            Ok((scoped_roots, scan_res))
+        },
+    )
+    .await
+    .map_err(bad_request_err)?;
+
+    let report = audit_emby_library(
+        &st.coord.dispatcher,
+        srv,
+        &req,
+        scoped_roots,
+        local_scan_res,
+    )
+    .await
+    .map_err(bad_request_err)?;
     st.coord.emit_log(
         "INFO",
         "EmbyAudit",

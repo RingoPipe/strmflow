@@ -24,10 +24,11 @@ mod tests;
 pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
 pub use dispatcher::IntegrationDispatcher;
 pub use emby::{
-    audit_emby_library, AuditGhostItem, AuditInvalidStrm, AuditProbeCategory, AuditProbeSample,
-    AuditProbeSummary, AuditUnindexedStrm, EmbyAuditReport, EmbyAuditRequest,
-    EmbyCoverFetchOptions, EmbyForceRefreshEntry, EmbyForceRefreshReport, EmbyLibraryBrief,
-    EmbyManualRefreshMode, EmbyManualRefreshOptions, EmbyTestResult,
+    audit_emby_library, resolve_confined_audit_roots, scan_local_strms_sync, AuditGhostItem,
+    AuditInvalidStrm, AuditProbeCategory, AuditProbeSample, AuditProbeSummary, AuditUnindexedStrm,
+    EmbyAuditReport, EmbyAuditRequest, EmbyCoverFetchOptions, EmbyForceRefreshEntry,
+    EmbyForceRefreshReport, EmbyLibraryBrief, EmbyManualRefreshMode, EmbyManualRefreshOptions,
+    EmbyTestResult, LocalStrmScanResult,
 };
 pub(crate) use emby::{
     fetch_tmdb_cover_bytes, parse_emby_media_card_from_payload_with_mp,
