@@ -9,36 +9,44 @@ use std::collections::HashMap;
 pub(super) type TitlePosterMap = HashMap<String, (String, Option<String>)>;
 
 pub(super) async fn collect_overview(st: &ApiState, summary: bool) -> Result<OverviewResp> {
-    let (counts, history, drives, recent_failed_workflows) = st
+    let warn_hours = if summary {
+        0
+    } else {
+        st.coord
+            .db
+            .load_config()
+            .map(|c| c.health_monitor.watch_expiry_warn_hours)
+            .unwrap_or(12)
+    };
+    let max_expiration_ms = chrono::Utc::now()
+        .timestamp_millis()
+        .saturating_add(warn_hours.saturating_mul(3600).saturating_mul(1000) as i64);
+    let (counts, history, expiring_watches, recent_failed_workflows) = st
         .coord
         .db
         .run_blocking(move |db| {
             let counts = db.get_overview_counts()?;
-            let (history, drives, recent_failed_workflows) = if summary {
+            let (history, expiring_watches, recent_failed_workflows) = if summary {
                 (Vec::new(), Vec::new(), 0)
             } else {
                 let history = db.list_history(15)?;
-                let drives = db.list_drives().unwrap_or_default();
+                let expiring_watches = db
+                    .list_expiring_watch_drives(max_expiration_ms)
+                    .unwrap_or_default();
                 let failed_wf = db.count_recent_failed_workflows(24).unwrap_or(0);
-                (history, drives, failed_wf)
+                (history, expiring_watches, failed_wf)
             };
-            Ok((counts, history, drives, recent_failed_workflows))
+            Ok((counts, history, expiring_watches, recent_failed_workflows))
         })
         .await?;
     let up_secs = st.coord.started_at.elapsed().as_secs();
     let (active_jobs, failed_mounts, watch_alerts) = if summary {
         (Vec::new(), Vec::new(), Vec::new())
     } else {
-        let warn_hours = st
-            .coord
-            .db
-            .load_config()
-            .map(|c| c.health_monitor.watch_expiry_warn_hours)
-            .unwrap_or(12);
         (
             st.coord.list_active_jobs(),
             st.coord.failed_mount_probes(),
-            st.coord.collect_watch_alerts(&drives, warn_hours),
+            st.coord.collect_watch_alerts(&expiring_watches, warn_hours),
         )
     };
 

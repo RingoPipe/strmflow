@@ -106,4 +106,32 @@ impl BlockingReadDb {
             .optional()?;
         Ok(row)
     }
+
+    pub fn list_expiring_watch_drives(
+        &self,
+        max_expiration_ms: i64,
+    ) -> Result<Vec<super::DriveWatchSnapshot>> {
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT drive_id, drive_name, watch_channel_id, watch_expiration
+             FROM gd_drives
+             WHERE watch_channel_id != ''
+               AND watch_expiration IS NOT NULL
+               AND watch_expiration <= ?1
+             ORDER BY drive_id ASC",
+        )?;
+        let rows = stmt.query_map(params![max_expiration_ms], |r| {
+            Ok(super::DriveWatchSnapshot {
+                drive_id: r.get(0)?,
+                drive_name: r.get(1)?,
+                watch_channel_id: r.get(2)?,
+                watch_expiration: r.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
 }

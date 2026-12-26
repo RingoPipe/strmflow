@@ -1,6 +1,7 @@
+use crate::db::DriveWatchSnapshot;
 use crate::engine::SyncCoordinator;
 use crate::gdrive::PoolErrorKind;
-use crate::models::{AppConfig, CloudStatusRule, DriveRecord};
+use crate::models::{AppConfig, CloudStatusRule};
 use chrono::Utc;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -198,7 +199,7 @@ impl HealthMonitor {
 
     pub fn collect_watch_alerts(
         &self,
-        drives: &[DriveRecord],
+        drives: &[DriveWatchSnapshot],
         warn_hours: u64,
         now_epoch_ms: i64,
     ) -> Vec<WatchHealthSummary> {
@@ -868,7 +869,7 @@ impl SyncCoordinator {
 
     pub fn collect_watch_alerts(
         &self,
-        drives: &[DriveRecord],
+        drives: &[DriveWatchSnapshot],
         warn_hours: u64,
     ) -> Vec<WatchHealthSummary> {
         let now_epoch_ms = Utc::now().timestamp() * 1000;

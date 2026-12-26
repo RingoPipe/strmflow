@@ -75,3 +75,11 @@ pub struct WatchChannelCas {
     pub new_resource_id: String,
     pub new_expiration: Option<i64>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveWatchSnapshot {
+    pub drive_id: String,
+    pub drive_name: String,
+    pub watch_channel_id: String,
+    pub watch_expiration: Option<i64>,
+}
