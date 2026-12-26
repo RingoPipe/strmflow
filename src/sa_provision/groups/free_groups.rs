@@ -72,13 +72,21 @@ impl SaProvisionService {
         drv: &DriveRecord,
         by_email: &mut BTreeMap<String, (Vec<String>, bool)>,
     ) {
-        let Ok(perms) = self
+        let perms = match self
             .gdrive
             .admin()
             .list_drive_permissions(admin_acc, &drv.drive_id)
             .await
-        else {
-            return;
+        {
+            Ok(perms) => perms,
+            Err(err) => {
+                tracing::debug!(
+                    drive_id = %drv.drive_id,
+                    error = %crate::sa_provision::helpers::sanitize_error_for_log(&err.to_string()),
+                    "Skipping drive while reverse-discovering free Google Groups"
+                );
+                return;
+            }
         };
         for p in perms {
             let em = p.email_address.trim().to_ascii_lowercase();
@@ -93,7 +101,13 @@ impl SaProvisionService {
             if !entry.0.contains(&drv.drive_name) {
                 entry.0.push(drv.drive_name.clone());
             }
-            let _ = self.record_free_group_history(&em).await;
+            if let Err(err) = self.record_free_group_history(&em).await {
+                tracing::warn!(
+                    group_email = %em,
+                    error = %err,
+                    "Failed to record discovered free Google Group in local history"
+                );
+            }
         }
     }
 

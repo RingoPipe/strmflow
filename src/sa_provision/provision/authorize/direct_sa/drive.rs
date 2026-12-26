@@ -1,5 +1,6 @@
 use super::{DirectSaDriveCtx, DirectSaDriveProgress, DirectSaPermTarget, DriveDirectSaCounters};
 use crate::models::{DrivePermissionBrief, DriveRecord, SaProvisionRunReport, SaProvisionStepLog};
+use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
 use std::collections::HashMap;
 
@@ -27,6 +28,7 @@ impl SaProvisionService {
         let done_ops = &mut progress.done_ops;
         let mut counters = DriveDirectSaCounters::default();
         let mut granted_any = false;
+        let errors_before = report.errors.len();
         let emails = report.target_sa_emails.clone();
 
         for email in &emails {
@@ -67,9 +69,10 @@ impl SaProvisionService {
             }
         }
 
+        let stage_ok = report.errors.len() == errors_before;
         report.steps.push(SaProvisionStepLog {
             stage: "direct_sa".into(),
-            ok: true,
+            ok: stage_ok,
             message: format!(
                 "网盘「{}」直加完成：新增 {}，更新 {}，已存在跳过 {}",
                 drv.drive_name, counters.created, counters.updated, counters.skipped
@@ -115,9 +118,11 @@ impl SaProvisionService {
                 return None;
             }
             Err(e) => {
-                report
-                    .errors
-                    .push(format!("检查网盘「{}」管理权限失败: {}", drv.drive_name, e));
+                report.errors.push(format!(
+                    "检查网盘「{}」管理权限失败: {}",
+                    drv.drive_name,
+                    sanitize_error_for_log(&e.to_string())
+                ));
                 progress.done_ops += target_count;
                 return None;
             }
@@ -131,9 +136,11 @@ impl SaProvisionService {
         {
             Ok(p) => p,
             Err(e) => {
-                report
-                    .errors
-                    .push(format!("获取网盘「{}」成员列表失败: {}", drv.drive_name, e));
+                report.errors.push(format!(
+                    "获取网盘「{}」成员列表失败: {}",
+                    drv.drive_name,
+                    sanitize_error_for_log(&e.to_string())
+                ));
                 progress.done_ops += target_count;
                 return None;
             }

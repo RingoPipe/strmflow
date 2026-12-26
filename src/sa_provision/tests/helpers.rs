@@ -1,4 +1,9 @@
-use crate::sa_provision::helpers::{is_retryable_sa_key_error, normalize_drive_perm_role};
+use crate::models::DrivePermissionBrief;
+use crate::sa_provision::helpers::{
+    filter_safe_drive_revoke_permissions, is_retryable_sa_key_error,
+    is_valid_group_email_for_revoke, normalize_drive_perm_role, sanitize_error_for_log,
+};
+use std::collections::HashSet;
 
 #[test]
 fn test_normalize_drive_perm_role_mappings_and_fallback() {
@@ -64,4 +69,95 @@ fn test_is_retryable_sa_key_error_classification() {
     assert!(!is_retryable_sa_key_error(
         "账号已开启只读保护，禁止创建私钥"
     ));
+}
+
+#[test]
+fn test_is_valid_group_email_for_revoke_rejects_consumer_and_malformed() {
+    assert!(is_valid_group_email_for_revoke("sa-pool@example.com"));
+    assert!(is_valid_group_email_for_revoke("my-group@googlegroups.com"));
+    assert!(is_valid_group_email_for_revoke(
+        "  SA-Pool@Sub.Example.Org  "
+    ));
+
+    assert!(!is_valid_group_email_for_revoke(""));
+    assert!(!is_valid_group_email_for_revoke("   "));
+    assert!(!is_valid_group_email_for_revoke("not-an-email"));
+    assert!(!is_valid_group_email_for_revoke("@example.com"));
+    assert!(!is_valid_group_email_for_revoke("user@"));
+    assert!(!is_valid_group_email_for_revoke("user@localhost"));
+    assert!(!is_valid_group_email_for_revoke("bad email@example.com"));
+    assert!(!is_valid_group_email_for_revoke("owner@gmail.com"));
+    assert!(!is_valid_group_email_for_revoke("Owner@GMAIL.COM"));
+    assert!(!is_valid_group_email_for_revoke("owner@googlemail.com"));
+}
+
+#[test]
+fn test_filter_safe_drive_revoke_permissions_enforces_type_boundaries() {
+    let mk_perm = |id: &str, perm_type: &str, email: &str| DrivePermissionBrief {
+        id: id.into(),
+        perm_type: perm_type.into(),
+        role: "reader".into(),
+        email_address: email.into(),
+        display_name: String::new(),
+    };
+
+    let perms = vec![
+        mk_perm("p_sa", "user", "SA1@demo.iam.gserviceaccount.com"),
+        mk_perm("p_human_user", "user", "team@example.com"),
+        mk_perm("p_group", "group", "team@example.com"),
+        mk_perm("p_domain", "domain", "team@example.com"),
+        mk_perm("p_anyone", "anyone", "team@example.com"),
+        mk_perm("p_sa_as_group", "group", "sa1@demo.iam.gserviceaccount.com"),
+        mk_perm("p_gmail_group", "group", "owner@gmail.com"),
+    ];
+
+    let mut sa_emails = HashSet::new();
+    sa_emails.insert("sa1@demo.iam.gserviceaccount.com".to_string());
+
+    let matched =
+        filter_safe_drive_revoke_permissions(&perms, &sa_emails, Some("team@example.com"));
+    let ids: Vec<&str> = matched.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, vec!["p_sa", "p_group"]);
+
+    // Consumer @gmail.com must never match even if passed as group_email_lower.
+    let gmail_matched =
+        filter_safe_drive_revoke_permissions(&perms, &HashSet::new(), Some("owner@gmail.com"));
+    assert!(gmail_matched.is_empty());
+}
+
+#[test]
+fn test_sanitize_error_for_log_redacts_secrets_and_preserves_context() {
+    let raw = "HTTP 500 Authorization: Bearer ya29.abc-123_XYZ \
+               {\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nSECRET_LINE\\n-----END PRIVATE KEY-----\",\
+               \"privateKeyData\":\"YmFzZTY0c2VjcmV0\",\
+               \"access_token\":\"at_secret\",\
+               \"refresh_token\":\"rt_secret\",\
+               \"client_secret\":\"cs_secret\",\
+               \"id_token\":\"id_secret\"} \
+               url=https://api.example.com?access_token=qtok&key=qkey&ok=1";
+
+    let sanitized = sanitize_error_for_log(raw);
+    for leaked in [
+        "ya29.abc-123_XYZ",
+        "SECRET_LINE",
+        "YmFzZTY0c2VjcmV0",
+        "at_secret",
+        "rt_secret",
+        "cs_secret",
+        "id_secret",
+        "qtok",
+        "qkey",
+    ] {
+        assert!(
+            !sanitized.contains(leaked),
+            "expected '{}' to be redacted in: {}",
+            leaked,
+            sanitized
+        );
+    }
+    assert!(sanitized.contains("HTTP 500"));
+    assert!(sanitized.contains("ok=1"));
+
+    let plain = "Google Cloud API HTTP 403: PERMISSION_DENIED on proj-demo";
+    assert_eq!(sanitize_error_for_log(plain), plain);
 }

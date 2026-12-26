@@ -28,8 +28,14 @@ impl SaProvisionService {
         let ge_trimmed = req.group_email.trim().to_string();
         let is_free_group =
             !ge_trimmed.is_empty() && crate::gdrive::is_free_google_group_email(&ge_trimmed);
-        if is_free_group {
-            let _ = self.record_free_group_history(&ge_trimmed).await;
+        if is_free_group && !req.dry_run {
+            if let Err(err) = self.record_free_group_history(&ge_trimmed).await {
+                tracing::warn!(
+                    group_email = %ge_trimmed,
+                    error = %err,
+                    "Failed to persist free Google Group history during cleanup"
+                );
+            }
         }
 
         let mut report = init_cleanup_report(req, &ge_trimmed, is_free_group);

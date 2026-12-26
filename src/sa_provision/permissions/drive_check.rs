@@ -1,4 +1,5 @@
 use crate::models::{DriveAdminCheckItem, DriveRecord, GoogleAccount};
+use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, Result};
 use std::collections::HashSet;
@@ -85,7 +86,10 @@ impl SaProvisionService {
                 item.domain_users_only = domain_only;
             }
             Err(e) => {
-                item.error = format!("检测管理权限失败: {}", e);
+                item.error = format!(
+                    "检测管理权限失败: {}",
+                    sanitize_error_for_log(&e.to_string())
+                );
                 return item;
             }
         }
@@ -118,7 +122,10 @@ impl SaProvisionService {
                 }
             }
             Err(e) => {
-                item.error = format!("拉取成员列表失败: {}", e);
+                item.error = format!(
+                    "拉取成员列表失败: {}",
+                    sanitize_error_for_log(&e.to_string())
+                );
             }
         }
         item

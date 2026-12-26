@@ -1,15 +1,16 @@
-use super::super::CleanupFailureTracker;
+use super::super::{CleanupFailureTracker, CleanupJobCtx};
 use crate::models::{GoogleAccount, SaCleanupReport};
+use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 impl SaProvisionService {
     pub(super) fn group_user_managed_sas_by_project(
         target_sa_accounts: &[GoogleAccount],
         failure_tracker: &mut CleanupFailureTracker,
         report: &mut SaCleanupReport,
-    ) -> HashMap<String, Vec<String>> {
-        let mut by_project: HashMap<String, Vec<String>> = HashMap::new();
+    ) -> BTreeMap<String, Vec<String>> {
+        let mut by_project: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for acc in target_sa_accounts {
             let em = acc.email.trim().to_string();
             if !crate::gdrive::is_user_managed_sa_email(&em) {
@@ -40,11 +41,17 @@ impl SaProvisionService {
         &self,
         gcp_acc: &GoogleAccount,
         project_ids: impl IntoIterator<Item = &'a String>,
+        dry_run: bool,
+        ctx: &CleanupJobCtx<'_>,
         report: &mut SaCleanupReport,
     ) -> HashMap<String, Result<HashSet<String>, String>> {
         let mut existing_by_project: HashMap<String, Result<HashSet<String>, String>> =
             HashMap::new();
         for pid in project_ids {
+            if !dry_run && ctx.is_cancelled().await {
+                report.cancelled = true;
+                break;
+            }
             match self
                 .gdrive
                 .admin()
@@ -58,7 +65,7 @@ impl SaProvisionService {
                     );
                 }
                 Err(e) => {
-                    let emsg = e.to_string();
+                    let emsg = sanitize_error_for_log(&e.to_string());
                     report
                         .errors
                         .push(format!("查询 GCP 项目 {} 内 SA 列表失败: {}", pid, emsg));

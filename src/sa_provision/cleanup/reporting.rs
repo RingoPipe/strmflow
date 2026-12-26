@@ -21,18 +21,20 @@ pub(super) fn init_cleanup_report(
 }
 
 pub(super) fn compute_cleanup_totals(report: &mut SaCleanupReport) {
-    report.total_matched = report.drive_matched
-        + report.org_group_members_matched
-        + usize::from(report.org_group_will_delete)
-        + report.gcp_sas_matched
-        + report.local_sas_matched
-        + usize::from(report.pool_will_delete);
-    report.total_executed = report.drive_revoked
-        + report.org_group_members_removed
-        + usize::from(report.org_group_deleted)
-        + report.gcp_sas_deleted
-        + report.local_sas_deleted
-        + usize::from(report.pool_deleted);
+    report.total_matched = report
+        .drive_matched
+        .saturating_add(report.org_group_members_matched)
+        .saturating_add(usize::from(report.org_group_will_delete))
+        .saturating_add(report.gcp_sas_matched)
+        .saturating_add(report.local_sas_matched)
+        .saturating_add(usize::from(report.pool_will_delete));
+    report.total_executed = report
+        .drive_revoked
+        .saturating_add(report.org_group_members_removed)
+        .saturating_add(usize::from(report.org_group_deleted))
+        .saturating_add(report.gcp_sas_deleted)
+        .saturating_add(report.local_sas_deleted)
+        .saturating_add(usize::from(report.pool_deleted));
 }
 
 pub(super) fn format_cleanup_summary(report: &SaCleanupReport) -> String {

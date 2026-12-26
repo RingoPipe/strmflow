@@ -1,5 +1,6 @@
 mod cleanup;
 mod cleanup_gating;
+mod hardening;
 mod helpers;
 mod permissions;
 mod provision;

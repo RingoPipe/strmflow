@@ -1,6 +1,6 @@
 use super::super::{CleanupJobCtx, CleanupRunOutput, CleanupTargets};
 use crate::models::{GoogleAccount, OrgGroupCleanupMemberItem, SaProvisionStepLog};
-use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
 use crate::sa_provision::SaProvisionService;
 
 impl SaProvisionService {
@@ -14,6 +14,10 @@ impl SaProvisionService {
     ) {
         let ge_trimmed = targets.ge_trimmed;
         let errors_before = out.report.errors.len();
+        if !dry_run && ctx.is_cancelled().await {
+            out.report.cancelled = true;
+            return;
+        }
         ctx.update_progress(
             self,
             format!("阶段 2 · 查询域名群组 {} 成员列表...", ge_trimmed),
@@ -29,7 +33,11 @@ impl SaProvisionService {
             Ok(m) => m,
             Err(e) => {
                 out.failure_tracker.block_all_accounts();
-                let msg = format!("查询域名群组 {} 成员失败: {}", ge_trimmed, e);
+                let msg = format!(
+                    "查询域名群组 {} 成员失败: {}",
+                    ge_trimmed,
+                    sanitize_error_for_log(&e.to_string())
+                );
                 out.report.errors.push(msg.clone());
                 out.report.steps.push(SaProvisionStepLog {
                     stage: "org_group_members".into(),
@@ -121,7 +129,7 @@ impl SaProvisionService {
             }
             Err(e) => {
                 out.failure_tracker.block_email(item.member_email);
-                let emsg = e.to_string();
+                let emsg = sanitize_error_for_log(&e.to_string());
                 out.report.errors.push(format!(
                     "从群组 {} 移出 {} 失败: {}",
                     item.group_email, item.member_email, emsg

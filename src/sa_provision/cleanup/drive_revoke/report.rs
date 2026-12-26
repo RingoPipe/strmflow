@@ -1,7 +1,7 @@
 use super::super::CleanupRunOutput;
 use super::DriveRevokeCtx;
 use crate::models::{DrivePermissionBrief, DriveRecord, SaCleanupReport, SaProvisionStepLog};
-use crate::sa_provision::helpers::build_revoke_item;
+use crate::sa_provision::helpers::{build_revoke_item, sanitize_error_for_log};
 
 pub(super) fn record_drive_list_error(
     drv: &DriveRecord,
@@ -11,7 +11,8 @@ pub(super) fn record_drive_list_error(
     out.failure_tracker.block_all_accounts();
     out.report.errors.push(format!(
         "获取网盘「{}」成员列表失败: {}",
-        drv.drive_name, err
+        drv.drive_name,
+        sanitize_error_for_log(&err.to_string())
     ));
 }
 
@@ -55,7 +56,7 @@ pub(super) fn record_drive_revoke_failure(
     } else {
         out.failure_tracker.block_email(&perm.email_address);
     }
-    let emsg = err.to_string();
+    let emsg = sanitize_error_for_log(&err.to_string());
     out.report.errors.push(format!(
         "从「{}」收回 {} 失败: {}",
         drv.drive_name, perm.email_address, emsg
@@ -154,10 +155,11 @@ mod tests {
             failure_tracker: &mut tracker,
             report: &mut report,
         };
-        let drive_targets = std::collections::HashSet::new();
+        let sa_emails = std::collections::HashSet::new();
         let rev_ctx = DriveRevokeCtx {
             admin_acc: &admin,
-            drive_targets: &drive_targets,
+            sa_emails_lower: &sa_emails,
+            group_email_lower: Some("group@example.com"),
             ge_trimmed: "group@example.com",
             is_individual_sa_mode: false,
             dry_run: false,

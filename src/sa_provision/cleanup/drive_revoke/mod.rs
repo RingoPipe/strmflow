@@ -12,7 +12,8 @@ use std::collections::HashSet;
 #[derive(Clone, Copy)]
 pub(super) struct DriveRevokeCtx<'a> {
     pub(super) admin_acc: &'a GoogleAccount,
-    pub(super) drive_targets: &'a HashSet<String>,
+    pub(super) sa_emails_lower: &'a HashSet<String>,
+    pub(super) group_email_lower: Option<&'a str>,
     pub(super) ge_trimmed: &'a str,
     pub(super) is_individual_sa_mode: bool,
     pub(super) dry_run: bool,
@@ -31,7 +32,8 @@ impl SaProvisionService {
 
         let rev_ctx = DriveRevokeCtx {
             admin_acc: &plan.admin_acc,
-            drive_targets: &plan.drive_targets,
+            sa_emails_lower: &plan.sa_emails_lower,
+            group_email_lower: plan.group_email_lower.as_deref(),
             ge_trimmed: targets.ge_trimmed,
             is_individual_sa_mode: targets.is_individual_sa_mode,
             dry_run: req.dry_run,

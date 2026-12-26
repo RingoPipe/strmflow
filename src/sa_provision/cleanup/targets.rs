@@ -17,7 +17,7 @@ pub(super) fn validate_cleanup_req(req: &SaCleanupReq) -> Result<()> {
 }
 
 pub(super) fn is_individual_sa_mode(req: &SaCleanupReq) -> bool {
-    req.pool_id.trim().is_empty() && !req.account_ids.is_empty()
+    req.pool_id.trim().is_empty() && req.account_ids.iter().any(|id| !id.trim().is_empty())
 }
 
 impl SaProvisionService {
