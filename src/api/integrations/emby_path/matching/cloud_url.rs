@@ -23,6 +23,10 @@ fn build_candidate_cloud_paths(decoded_norm: String, strm_strip_prefix: &str) ->
     candidate_cloud_paths
 }
 
+fn has_parent_traversal(rel: &str) -> bool {
+    rel.split(['/', '\\']).any(|seg| seg == "..")
+}
+
 pub(in crate::api::integrations::emby_path) fn resolve_cloud_url_to_strm(
     raw_url: &str,
     tasks: &[SyncTask],
@@ -55,6 +59,9 @@ pub(in crate::api::integrations::emby_path) fn resolve_cloud_url_to_strm(
             for cloud_candidate in &candidate_cloud_paths {
                 for prefix in &prefixes {
                     if let Some(rel) = strip_normalized_prefix(cloud_candidate, prefix) {
+                        if has_parent_traversal(rel) {
+                            continue;
+                        }
                         let score = prefix.len();
                         if best_mapping
                             .as_ref()
@@ -85,4 +92,17 @@ pub(in crate::api::integrations::emby_path) fn resolve_cloud_url_to_strm(
         }
     }
     best.map(|(_, _, target, binding)| (target, binding))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_parent_traversal;
+
+    #[test]
+    fn has_parent_traversal_detects_unix_and_windows_dotdot_segments() {
+        assert!(has_parent_traversal("../secret.mkv"));
+        assert!(has_parent_traversal("Movies/../../etc/passwd"));
+        assert!(has_parent_traversal("Movies\\..\\secret"));
+        assert!(!has_parent_traversal("Movies/Show..2026/ep01.mkv"));
+    }
 }

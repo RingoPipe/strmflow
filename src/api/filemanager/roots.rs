@@ -24,7 +24,7 @@ fn validate_root_path_input(raw: &str) -> Result<String, (StatusCode, Json<serde
     if trimmed.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "目录路径不能为空"));
     }
-    if trimmed.len() > MAX_ROOT_PATH_BYTES || trimmed.contains('\0') {
+    if trimmed.len() > MAX_ROOT_PATH_BYTES || trimmed.chars().any(char::is_control) {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
             "目录路径长度超限或包含非法字符",

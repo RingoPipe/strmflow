@@ -26,7 +26,10 @@ const MAX_CATALOG_REL_PATH_BYTES: usize = 1024;
 const MAX_CATALOG_TITLE_BYTES: usize = 512;
 const MAX_CATALOG_NAME_CHARS: usize = 200;
 const MAX_CATALOG_BATCH_ITEMS: usize = 500;
+const MAX_CATALOG_TOTAL_FILE_IDS: usize = 2000;
 const MAX_CATALOG_RELEASE_GROUP_BYTES: usize = 128;
+const MAX_CATALOG_PREFERRED_GROUPS: usize = 64;
+const MAX_CATALOG_SUMMARY_BYTES: usize = 4096;
 const POSTER_CSP: &str = "default-src 'none'; sandbox";
 const GENERIC_INTERNAL_ERR_MSG: &str = "内部服务错误，请查看服务端日志";
 
@@ -47,10 +50,19 @@ fn validate_catalog_id<'a>(
         || trimmed.chars().any(char::is_control)
         || trimmed.contains('/')
         || trimmed.contains('\\')
+        || matches!(trimmed, "." | "..")
     {
         return Err(bad_request_err(format!("{} 无效", field)));
     }
     Ok(trimmed)
+}
+
+fn has_windows_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'/' || bytes[2] == b'\\')
 }
 
 fn validate_optional_safe_rel_path(
@@ -64,8 +76,11 @@ fn validate_optional_safe_rel_path(
     if trimmed.len() > MAX_CATALOG_REL_PATH_BYTES || trimmed.chars().any(char::is_control) {
         return Err(bad_request_err(format!("{} 长度超限或包含非法字符", field)));
     }
-    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
-        return Err(bad_request_err(format!("{} 不能以路径分隔符开头", field)));
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') || has_windows_drive_prefix(trimmed) {
+        return Err(bad_request_err(format!(
+            "{} 不能以绝对路径或盘符开头",
+            field
+        )));
     }
     if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
         return Err(bad_request_err(format!("{} 不能包含上级目录跳转", field)));
@@ -83,6 +98,17 @@ fn validate_release_group(raw: &str) -> Result<(), (StatusCode, Json<serde_json:
         || trimmed.contains("..")
     {
         return Err(bad_request_err("目标制作组名称无效"));
+    }
+    Ok(())
+}
+
+fn validate_release_group_filter(
+    raw: &str,
+    err_msg: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.len() > MAX_CATALOG_RELEASE_GROUP_BYTES || raw.chars().any(char::is_control) {
+        return Err(bad_request_err(err_msg));
     }
     Ok(())
 }
@@ -176,10 +202,13 @@ async fn upsert_series_override(
     validate_catalog_id(&req.task_id, "task_id")?;
     validate_catalog_id(&req.folder_id, "folder_id")?;
     if req.grouping_mode.len() > 64
+        || req.grouping_mode.chars().any(char::is_control)
         || req.episode_group_id.len() > MAX_CATALOG_ID_BYTES
+        || req.episode_group_id.chars().any(char::is_control)
         || req.episode_group_name.len() > 256
+        || req.episode_group_name.chars().any(char::is_control)
     {
-        return Err(bad_request_err("覆盖配置参数长度超限"));
+        return Err(bad_request_err("覆盖配置参数长度超限或包含非法字符"));
     }
     let detail = save_media_series_override(&st.coord, &req)
         .await
@@ -194,6 +223,9 @@ async fn migrate_entries(
     validate_catalog_id(&req.src_task_id, "src_task_id")?;
     validate_catalog_id(&req.dst_task_id, "dst_task_id")?;
     validate_optional_safe_rel_path(&req.dst_subpath, "目标子路径")?;
+    if req.conflict_policy.len() > 64 || req.conflict_policy.chars().any(char::is_control) {
+        return Err(bad_request_err("冲突策略参数无效"));
+    }
     if req.items.is_empty() {
         return Err(bad_request_err("请至少选择一个待迁移条目"));
     }
@@ -203,8 +235,40 @@ async fn migrate_entries(
             MAX_CATALOG_BATCH_ITEMS
         )));
     }
+    let mut total_file_ids = 0usize;
     for item in &req.items {
         validate_catalog_id(&item.folder_id, "folder_id")?;
+        if !item.season_folder_id.trim().is_empty() {
+            validate_catalog_id(&item.season_folder_id, "season_folder_id")?;
+        }
+        if item.season_folder_name.len() > 256
+            || item.season_folder_name.chars().any(char::is_control)
+            || item.version_key.len() > 256
+            || item.version_key.chars().any(char::is_control)
+        {
+            return Err(bad_request_err("迁移条目参数长度超限或包含非法字符"));
+        }
+        if !item.merge_target_group.trim().is_empty() {
+            validate_release_group(&item.merge_target_group)?;
+        }
+        if item.merge_source_groups.len() > MAX_CATALOG_PREFERRED_GROUPS {
+            return Err(bad_request_err("源制作组数量超出限制"));
+        }
+        for grp in &item.merge_source_groups {
+            validate_release_group_filter(grp, "源制作组名称无效")?;
+        }
+        total_file_ids = total_file_ids.saturating_add(item.file_ids.len());
+        if item.file_ids.len() > MAX_CATALOG_BATCH_ITEMS
+            || total_file_ids > MAX_CATALOG_TOTAL_FILE_IDS
+        {
+            return Err(bad_request_err(format!(
+                "单次迁移包含的文件 ID 数量不能超过 {}",
+                MAX_CATALOG_TOTAL_FILE_IDS
+            )));
+        }
+        for fid in &item.file_ids {
+            validate_catalog_id(fid, "file_id")?;
+        }
     }
     let resp = execute_catalog_migration(&st.coord, &req)
         .await
@@ -217,7 +281,16 @@ async fn merge_versions(
     Json(req): Json<MergeVersionsReq>,
 ) -> ApiResult<MergeVersionsResp> {
     validate_catalog_id(&req.task_id, "task_id")?;
+    if !req.folder_id.trim().is_empty() {
+        validate_catalog_id(&req.folder_id, "folder_id")?;
+    }
     validate_release_group(&req.target_release_group)?;
+    if req.source_release_groups.len() > MAX_CATALOG_PREFERRED_GROUPS {
+        return Err(bad_request_err("源制作组数量超出限制"));
+    }
+    for grp in &req.source_release_groups {
+        validate_release_group_filter(grp, "源制作组名称无效")?;
+    }
     if req.file_ids.is_empty() {
         return Err(bad_request_err("请至少包含一个待重命名文件"));
     }
@@ -226,6 +299,9 @@ async fn merge_versions(
             "单次最多合并 {} 个文件",
             MAX_CATALOG_BATCH_ITEMS
         )));
+    }
+    for fid in &req.file_ids {
+        validate_catalog_id(fid, "file_id")?;
     }
     let resp = merge_version_filenames(&st.coord, &req)
         .await
@@ -306,12 +382,20 @@ fn validate_rule(rule: &MediaMigrationRule) -> Result<(), String> {
     if src_task_id.is_empty() || dst_task_id.is_empty() {
         return Err("必须选择源同步任务和目标同步任务".to_string());
     }
-    if src_task_id.len() > MAX_CATALOG_ID_BYTES
-        || dst_task_id.len() > MAX_CATALOG_ID_BYTES
-        || src_task_id.chars().any(char::is_control)
-        || dst_task_id.chars().any(char::is_control)
-    {
-        return Err("任务 ID 参数无效".to_string());
+    validate_catalog_id(src_task_id, "src_task_id").map_err(|_| "任务 ID 参数无效".to_string())?;
+    validate_catalog_id(dst_task_id, "dst_task_id").map_err(|_| "任务 ID 参数无效".to_string())?;
+    if rule.conflict_policy.len() > 64 || rule.conflict_policy.chars().any(char::is_control) {
+        return Err("冲突策略参数无效".to_string());
+    }
+    if rule.preferred_groups.len() > MAX_CATALOG_PREFERRED_GROUPS {
+        return Err("偏好制作组数量超出限制".to_string());
+    }
+    for grp in &rule.preferred_groups {
+        validate_release_group_filter(grp, "偏好制作组名称无效")
+            .map_err(|_| "偏好制作组名称无效".to_string())?;
+    }
+    if rule.last_summary.len() > MAX_CATALOG_SUMMARY_BYTES {
+        return Err("规则摘要长度超限".to_string());
     }
     validate_optional_safe_rel_path(&rule.dst_subpath, "目标子路径").map_err(|(_, body)| {
         body.0["error"]
@@ -419,6 +503,36 @@ mod hardening_tests {
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
+            validate_catalog_id("..", "task_id").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_catalog_id(".", "folder_id").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_optional_safe_rel_path("C:\\Windows\\System32", "rel_path")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_optional_safe_rel_path("C:/foo", "rel_path")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_optional_safe_rel_path("C:", "rel_path")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_optional_safe_rel_path("B: The Beginning (2018)", "rel_path").unwrap(),
+            "B: The Beginning (2018)"
+        );
+        assert_eq!(
             validate_catalog_id(&"a".repeat(MAX_CATALOG_ID_BYTES + 1), "task_id")
                 .unwrap_err()
                 .0,
@@ -453,10 +567,43 @@ mod hardening_tests {
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
+            validate_release_group("GroupA/GroupB").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
             validate_release_group("..").unwrap_err().0,
             StatusCode::BAD_REQUEST
         );
         assert!(validate_release_group("SubGroup-A").is_ok());
+
+        assert!(validate_release_group_filter("GroupA/GroupB", "源制作组名称无效").is_ok());
+        assert!(validate_release_group_filter("   ", "源制作组名称无效").is_ok());
+        assert_eq!(
+            validate_release_group_filter("GroupA\nGroupB", "源制作组名称无效")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_release_group_filter(
+                &"g".repeat(MAX_CATALOG_RELEASE_GROUP_BYTES + 1),
+                "源制作组名称无效"
+            )
+            .unwrap_err()
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut rule = MediaMigrationRule {
+            name: "Anime Archive".into(),
+            src_task_id: "src-1".into(),
+            dst_task_id: "dst-1".into(),
+            preferred_groups: vec!["GroupA/GroupB".into()],
+            ..Default::default()
+        };
+        assert!(validate_rule(&rule).is_ok());
+        rule.preferred_groups = vec!["GroupA\0GroupB".into()];
+        assert!(validate_rule(&rule).is_err());
 
         let (code, body) = sanitized_internal_err("sqlite error: table secret_kv");
         assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
@@ -465,6 +612,14 @@ mod hardening_tests {
 
     #[test]
     fn poster_query_rejects_traversal_and_oversized_title() {
+        let valid_colon_title = PosterQuery {
+            task_id: "task-1".into(),
+            rel_path: "B: The Beginning (2018)".into(),
+            title: "B: The Beginning".into(),
+            ..Default::default()
+        };
+        assert!(validate_poster_query(&valid_colon_title).is_ok());
+
         let traversal = PosterQuery {
             task_id: "task-1".into(),
             rel_path: "../../etc/passwd".into(),
