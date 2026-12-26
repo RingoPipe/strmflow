@@ -13,6 +13,16 @@ pub(crate) async fn checkpoint_wal_for_shutdown(
     db: &Database,
     timeout: Duration,
 ) -> (bool, Option<(i64, i64, i64)>) {
+    // Serialize shutdown WAL checkpoint tests so sibling NoSubscriber tests cannot
+    // lazily register warning callsites with Interest::never() mid-test.
+    #[cfg(test)]
+    let _wal_test_guard = {
+        static WAL_CHECKPOINT_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+            std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+        let guard = WAL_CHECKPOINT_TEST_LOCK.lock().await;
+        tracing::callsite::rebuild_interest_cache();
+        guard
+    };
     let timeout = clamp_timer_budget(timeout);
     let deadline = Instant::now().checked_add(timeout);
     let reader_drain_budget = timeout / 2;
