@@ -294,3 +294,66 @@ fn test_fts5_recovery_rebuilds_when_trigger_missing_without_dirty_flag() {
         1
     );
 }
+
+#[test]
+fn test_fts5_recovery_rebuilds_stale_docs_when_gd_nodes_is_empty() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("fts5_stale_empty_nodes.db");
+
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let drive = sample_drive("drv_empty_rec", "EmptyRecDrive");
+        db.upsert_drive(&drive).unwrap();
+        db.upsert_node(&sample_node(
+            "n_stale",
+            "drv_empty_rec",
+            "drv_empty_rec",
+            "StaleGhost.mkv",
+            false,
+        ))
+        .unwrap();
+
+        // Drop triggers and wipe gd_nodes while leaving stale docs in gd_nodes_fts + dirty flag.
+        let conn = db.inner.writer.lock();
+        conn.execute_batch(DROP_GD_NODES_FTS5_TRIGGERS_SQL).unwrap();
+        conn.execute("DELETE FROM gd_nodes", []).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO app_kv (key, val) VALUES (?1, '1')",
+            rusqlite::params![GD_NODES_FTS5_DIRTY_KV_KEY],
+        )
+        .unwrap();
+        let stale_docs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM gd_nodes_fts_docsize", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            stale_docs > 0,
+            "FTS5 index should still contain stale docs before recovery"
+        );
+    }
+
+    let recovered = Database::open(&db_path).unwrap().blocking();
+    assert!(recovered.inner.fts5_trigram_enabled);
+    assert_fts5_triggers_present(&recovered);
+    assert_fts5_integrity(&recovered);
+
+    let conn = recovered.inner.writer.lock();
+    let docs_after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM gd_nodes_fts_docsize", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        docs_after, 0,
+        "stale FTS5 docs must be cleared when gd_nodes is empty"
+    );
+    let dirty_exists: i64 = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_kv WHERE key = ?1)",
+            rusqlite::params![GD_NODES_FTS5_DIRTY_KV_KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(dirty_exists, 0);
+}

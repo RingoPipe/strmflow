@@ -710,3 +710,92 @@ async fn test_inspect_duplicate_siblings_summary_concurrent_run_blocking() {
         res.expect("concurrent duplicate inspection task must succeed");
     }
 }
+
+#[test]
+fn test_inspect_duplicate_siblings_summary_empty_unicode_and_conflicting_keys() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("dup_unicode_keys.db"))
+        .unwrap()
+        .blocking();
+
+    // Nonexistent drive and empty drive return zeroed summaries.
+    let missing_summary = db
+        .inspect_duplicate_siblings_summary("drv_nonexistent", false)
+        .unwrap();
+    assert_eq!(missing_summary.total_duplicate_groups, 0);
+    assert_eq!(missing_summary.empty_dirs, 0);
+    assert_eq!(missing_summary.standalone_zero_byte_files, 0);
+    assert!(missing_summary.groups.is_empty());
+
+    let drive = sample_drive("drv_du", "媒體庫🎬");
+    db.upsert_drive(&drive).unwrap();
+    db.replace_drive_tree(&drive, &[]).unwrap();
+    let empty_summary = db
+        .inspect_duplicate_siblings_summary("drv_du", false)
+        .unwrap();
+    assert_eq!(empty_summary.total_duplicate_groups, 0);
+    assert_eq!(empty_summary.empty_dirs, 0);
+    assert!(empty_summary.groups.is_empty());
+
+    // Populate conflicting keys:
+    // - A single file and a single dir sharing the exact same (parent_id, name) must NOT collide.
+    // - Case-only differences ("Movie.mkv" vs "movie.mkv") must remain distinct keys.
+    // - Two dirs AND two files sharing the exact same Unicode/special name produce 2 separate groups.
+    // - All-zero-byte duplicate group classifies as file_has_zero_byte and increments standalone_zero_byte_files.
+    let mut z_all_1 = sample_node("z_all_1", "drv_du", "dir_uni", "空ファイル.mkv", false);
+    z_all_1.size = 0;
+    let mut z_all_2 = sample_node("z_all_2", "drv_du", "dir_uni", "空ファイル.mkv", false);
+    z_all_2.size = 0;
+
+    let nodes = vec![
+        sample_node("dir_uni", "drv_du", "drv_du", "Sci/Fi 'Special' 🎬", true),
+        sample_node("clash_dir_only", "drv_du", "dir_uni", "SoloClash", true),
+        sample_node("clash_file_only", "drv_du", "dir_uni", "SoloClash", false),
+        sample_node("case_upper", "drv_du", "dir_uni", "Movie.mkv", false),
+        sample_node("case_lower", "drv_du", "dir_uni", "movie.mkv", false),
+        sample_node("both_dir_1", "drv_du", "dir_uni", "重名🎬", true),
+        sample_node("both_dir_2", "drv_du", "dir_uni", "重名🎬", true),
+        sample_node("both_file_1", "drv_du", "dir_uni", "重名🎬", false),
+        sample_node("both_file_2", "drv_du", "dir_uni", "重名🎬", false),
+        z_all_1,
+        z_all_2,
+    ];
+    db.replace_drive_tree(&drive, &nodes).unwrap();
+
+    let summary = db
+        .inspect_duplicate_siblings_summary("drv_du", false)
+        .unwrap();
+    assert_eq!(summary.total_duplicate_groups, 3);
+    assert_eq!(summary.duplicate_dir_groups, 1);
+    assert_eq!(summary.duplicate_file_zero_groups, 1);
+    assert_eq!(summary.duplicate_file_identical_groups, 1);
+    assert_eq!(summary.duplicate_file_mismatch_groups, 0);
+    assert_eq!(summary.standalone_zero_byte_files, 2);
+
+    let expected_parent_path = "/媒體庫🎬/Sci\u{FF0F}Fi 'Special' 🎬";
+    let group_tuples: Vec<(&str, bool, &str, &str)> = summary
+        .groups
+        .iter()
+        .map(|g| {
+            (
+                g.conflict_kind.as_str(),
+                g.is_dir,
+                g.parent_path.as_str(),
+                g.name.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        group_tuples,
+        vec![
+            ("dir_duplicate", true, expected_parent_path, "重名🎬"),
+            (
+                "file_has_zero_byte",
+                false,
+                expected_parent_path,
+                "空ファイル.mkv"
+            ),
+            ("file_identical", false, expected_parent_path, "重名🎬"),
+        ]
+    );
+}

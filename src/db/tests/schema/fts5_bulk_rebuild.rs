@@ -24,6 +24,21 @@ fn test_fts5_bulk_rebuild_thresholds() {
     // Multi-drive: deleting 1000 nodes when 500 remain -> 500 * 2 <= 1000 -> use bulk rebuild
     assert!(should_use_bulk_fts5_rebuild_for_delete(1000, 1500));
     assert!(!should_use_bulk_fts5_rebuild_for_delete(1000, 1501));
+
+    // Boundary and saturating arithmetic guards (zero rows, existing > total_nodes, usize::MAX).
+    assert!(!should_use_bulk_fts5_rebuild_for_replace(0, 0, 0));
+    assert!(should_use_bulk_fts5_rebuild_for_replace(300, 0, 100));
+    assert!(should_use_bulk_fts5_rebuild_for_replace(
+        usize::MAX,
+        1,
+        usize::MAX
+    ));
+    assert!(!should_use_bulk_fts5_rebuild_for_delete(0, 0));
+    assert!(should_use_bulk_fts5_rebuild_for_delete(256, 0));
+    assert!(should_use_bulk_fts5_rebuild_for_delete(
+        usize::MAX,
+        usize::MAX
+    ));
 }
 
 #[test]

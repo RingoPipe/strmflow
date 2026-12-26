@@ -260,3 +260,83 @@ fn test_delete_node_subtree_counts_and_deletes_mixed_active_and_trashed_nodes() 
     );
     assert_eq!(db.delete_node_subtree("missing_folder").unwrap(), 0);
 }
+
+#[test]
+fn test_replace_folder_direct_children_empty_parent_empty_set_and_rollback() {
+    let (_tmp, db) = open_blocking_test_db("replace_children_edges.db");
+    let drive = sample_drive("drv_rc", "ReplaceRoot");
+    db.upsert_drive(&drive).unwrap();
+
+    let mut trashed_root_child = sample_node("f_tr", "drv_rc", "drv_rc", "trashed.mkv", false);
+    trashed_root_child.trashed = true;
+    db.replace_drive_tree(
+        &drive,
+        &[
+            sample_node("dir_keep", "drv_rc", "drv_rc", "SubDir", true),
+            sample_node("grandchild", "drv_rc", "dir_keep", "deep.mkv", false),
+            sample_node("f_old", "drv_rc", "drv_rc", "old.mkv", false),
+            trashed_root_child,
+        ],
+    )
+    .unwrap();
+
+    // Empty parent_id defaults to drive_id and preserves the drive root row itself.
+    let replacement = vec![
+        sample_node("dir_keep", "drv_rc", "drv_rc", "SubDir", true),
+        sample_node("f_new", "drv_rc", "drv_rc", "new.mkv", false),
+    ];
+    db.replace_folder_direct_children("drv_rc", "", &replacement)
+        .unwrap();
+    assert!(db.get_node("drv_rc").unwrap().is_some());
+    assert!(db.get_node("f_old").unwrap().is_none());
+    assert!(db.get_node("f_new").unwrap().is_some());
+    assert!(db.get_node("grandchild").unwrap().is_some());
+    assert!(db.get_node("f_tr").unwrap().is_some());
+
+    // Empty live_children clears active direct children of the folder without touching trashed rows.
+    db.replace_folder_direct_children("drv_rc", "", &[])
+        .unwrap();
+    assert!(db.browse_children("drv_rc", "").unwrap().is_empty());
+    assert!(db.get_node("drv_rc").unwrap().is_some());
+    assert!(db.get_node("f_tr").unwrap().is_some());
+
+    // Seed two children, then inject a trigger failure mid-replace and verify full rollback.
+    db.replace_folder_direct_children(
+        "drv_rc",
+        "",
+        &[sample_node(
+            "f_stable",
+            "drv_rc",
+            "drv_rc",
+            "stable.mkv",
+            false,
+        )],
+    )
+    .unwrap();
+    {
+        let conn = db.lock_writer();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_replace_child BEFORE INSERT ON gd_nodes
+             WHEN NEW.id = 'f_boom'
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected_replace_child_fail');
+             END;",
+        )
+        .unwrap();
+    }
+    let err = db
+        .replace_folder_direct_children(
+            "drv_rc",
+            "",
+            &[
+                sample_node("f_partial", "drv_rc", "drv_rc", "partial.mkv", false),
+                sample_node("f_boom", "drv_rc", "drv_rc", "boom.mkv", false),
+            ],
+        )
+        .expect_err("trigger failure must roll back replace_folder_direct_children");
+    assert!(err.to_string().contains("injected_replace_child_fail"));
+
+    // Previous child must still exist and partial insert must be rolled back.
+    assert!(db.get_node("f_stable").unwrap().is_some());
+    assert!(db.get_node("f_partial").unwrap().is_none());
+}

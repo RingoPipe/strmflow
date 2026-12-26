@@ -562,3 +562,157 @@ fn test_search_drive_nodes_50k_broad_match_latency_benchmark() {
         opt_med_ms
     );
 }
+
+#[test]
+fn test_search_drive_nodes_unicode_special_chars_and_empty_sets() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("search_unicode_edges.db"))
+        .unwrap()
+        .blocking();
+
+    // Nonexistent drive and empty drive return empty results across all filters.
+    for kind in ["all", "dir", "video", "subtitle", "image", "meta"] {
+        assert!(db
+            .search_drive_nodes("missing_drv", "anything", kind, 10)
+            .unwrap()
+            .is_empty());
+    }
+
+    let empty_drive = sample_drive("drv_empty", "EmptyDrive");
+    db.upsert_drive(&empty_drive).unwrap();
+    db.replace_drive_tree(&empty_drive, &[]).unwrap();
+    assert!(db
+        .search_drive_nodes("drv_empty", "EmptyDrive", "all", 10)
+        .unwrap()
+        .is_empty());
+
+    // Trashed-only drive returns empty results.
+    let mut only_trashed = sample_node("f_tr_only", "drv_empty", "drv_empty", "Ghost.mkv", false);
+    only_trashed.trashed = true;
+    db.upsert_node(&only_trashed).unwrap();
+    assert!(db
+        .search_drive_nodes("drv_empty", "Ghost", "all", 10)
+        .unwrap()
+        .is_empty());
+
+    // Populate Unicode (emoji, CJK, Japanese, Korean, accented Latin), SQL/FTS5 special chars.
+    let drive = sample_drive("drv_u_search", "ユニコード🎬");
+    db.upsert_drive(&drive).unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            sample_node(
+                "d_uni",
+                "drv_u_search",
+                "drv_u_search",
+                "日本語フォルダ",
+                true,
+            ),
+            sample_node(
+                "f_emoji",
+                "drv_u_search",
+                "d_uni",
+                "🎬🎥🎞️ TripleEmoji.mkv",
+                false,
+            ),
+            sample_node("f_kr", "drv_u_search", "d_uni", "기생충.2019.mkv", false),
+            sample_node(
+                "f_accent",
+                "drv_u_search",
+                "d_uni",
+                "Café naïve résumé.srt",
+                false,
+            ),
+            sample_node(
+                "f_sqli",
+                "drv_u_search",
+                "d_uni",
+                "'; DROP TABLE gd_nodes; --.nfo",
+                false,
+            ),
+            sample_node(
+                "f_fts_ops",
+                "drv_u_search",
+                "d_uni",
+                "Alpha AND Beta OR NOT NEAR {braces} [brackets] ^caret.mkv",
+                false,
+            ),
+            sample_node(
+                "f_apostrophe",
+                "drv_u_search",
+                "d_uni",
+                "O'Connor's Cut.mp4",
+                false,
+            ),
+        ],
+    )
+    .unwrap();
+
+    // Empty and whitespace-only keywords return empty immediately.
+    for blank in ["", "   ", "\t\r\n"] {
+        assert!(db
+            .search_drive_nodes("drv_u_search", blank, "all", 10)
+            .unwrap()
+            .is_empty());
+    }
+
+    // NUL byte bypasses FTS5 cleanly without SQLite errors.
+    assert!(db
+        .search_drive_nodes("drv_u_search", "Triple\0Emoji", "all", 10)
+        .unwrap()
+        .is_empty());
+
+    let edge_queries = [
+        "🎬",
+        "🎬🎥",
+        "🎬🎥🎞️",
+        "기생충",
+        "日本語",
+        "Café",
+        "naïve",
+        "DROP TABLE",
+        "'; DROP",
+        "AND Beta OR NOT",
+        "{braces}",
+        "[brackets]",
+        "^caret",
+        "O'Connor's",
+    ];
+    for q in edge_queries {
+        let expected = reference_baseline_search(&db, "drv_u_search", q, "all", 20).unwrap();
+        let actual = db.search_drive_nodes("drv_u_search", q, "all", 20).unwrap();
+        let exp_pairs: Vec<(&str, &str)> = expected
+            .iter()
+            .map(|(n, p)| (n.id.as_str(), p.as_str()))
+            .collect();
+        let act_pairs: Vec<(&str, &str)> = actual
+            .iter()
+            .map(|(n, p)| (n.id.as_str(), p.as_str()))
+            .collect();
+        assert_eq!(
+            act_pairs, exp_pairs,
+            "parity mismatch for edge query {:?}",
+            q
+        );
+        assert!(
+            !actual.is_empty(),
+            "expected at least one match for edge query {:?}",
+            q
+        );
+    }
+
+    // Limit bounds: 0 clamps to 1; usize::MAX clamps cleanly to 500 without overflow.
+    assert_eq!(
+        db.search_drive_nodes("drv_u_search", "a", "all", 0)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        db.search_drive_nodes("drv_u_search", "a", "all", usize::MAX)
+            .unwrap()
+            .len()
+            >= 2
+    );
+    assert_fts5_integrity(&db);
+}

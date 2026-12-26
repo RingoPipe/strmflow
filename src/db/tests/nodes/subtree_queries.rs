@@ -518,3 +518,111 @@ fn test_siblings_queries_chunking_and_browse_children_edge_cases() {
         vec!["f_519"]
     );
 }
+
+#[test]
+fn test_subtree_queries_empty_drive_missing_folder_and_unicode_paths() {
+    let (_tmp, db) = open_blocking_test_db("subtree_unicode_edges.db");
+    let drive = sample_drive("drv_sub_u", "アニメ🎬");
+    db.upsert_drive(&drive).unwrap();
+    db.replace_drive_tree(&drive, &[]).unwrap();
+
+    // Empty drive and missing folder boundaries.
+    assert_eq!(db.count_subtree_files("missing_dir").unwrap(), 0);
+    assert_eq!(db.count_subtree_files("drv_sub_u").unwrap(), 0);
+    assert!(db
+        .list_subtree_files_with_rel_path("drv_sub_u", "missing_dir")
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .list_subtree_files_with_rel_path("drv_sub_u", "drv_sub_u")
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .list_active_descendants_for_dirs(
+            "drv_sub_u",
+            &["missing_a".to_string(), "missing_a".to_string()],
+        )
+        .unwrap()
+        .is_empty());
+
+    // Populate Unicode/CJK/emoji hierarchy and a same-name folder+file pair at the same level.
+    db.replace_drive_tree(
+        &drive,
+        &[
+            sample_node("d_jp", "drv_sub_u", "drv_sub_u", "進撃の巨人", true),
+            sample_node("d_season", "drv_sub_u", "d_jp", "Season 1/OVA", true),
+            sample_node("f_ep", "drv_sub_u", "d_season", "第01話 🎬.mkv", false),
+            sample_node("d_empty", "drv_sub_u", "drv_sub_u", "空のフォルダ", true),
+            sample_node("d_clash", "drv_sub_u", "drv_sub_u", "SameName", true),
+            sample_node("f_clash_child", "drv_sub_u", "d_clash", "inside.mkv", false),
+            sample_node("f_clash_file", "drv_sub_u", "drv_sub_u", "SameName", false),
+        ],
+    )
+    .unwrap();
+
+    // count_subtree_files on empty dir returns 0, on leaf file returns 1, on parent returns nested count.
+    assert_eq!(db.count_subtree_files("d_empty").unwrap(), 0);
+    assert_eq!(db.count_subtree_files("f_ep").unwrap(), 1);
+    assert_eq!(db.count_subtree_files("d_jp").unwrap(), 1);
+
+    let rels = db
+        .list_subtree_files_with_rel_path("drv_sub_u", "d_jp")
+        .unwrap();
+    let rel_map: std::collections::HashMap<&str, &str> = rels
+        .iter()
+        .map(|(n, p)| (n.id.as_str(), p.as_str()))
+        .collect();
+    assert_eq!(rel_map.get("d_season"), Some(&"Season 1\u{FF0F}OVA"));
+    assert_eq!(
+        rel_map.get("f_ep"),
+        Some(&"Season 1\u{FF0F}OVA/第01話 🎬.mkv")
+    );
+
+    // Duplicate dir_ids in list_active_descendants_for_dirs must deduplicate results.
+    let desc = db
+        .list_active_descendants_for_dirs(
+            "drv_sub_u",
+            &[
+                "d_jp".to_string(),
+                "d_jp".to_string(),
+                "d_empty".to_string(),
+            ],
+        )
+        .unwrap();
+    let desc_ids: HashSet<String> = desc.iter().map(|n| n.id.clone()).collect();
+    assert_eq!(desc.len(), desc_ids.len());
+    assert_eq!(
+        desc_ids,
+        HashSet::from(["d_season".to_string(), "f_ep".to_string()])
+    );
+
+    // Scoped query matching both a folder and a file with the same name includes both plus folder descendants.
+    let clash_scope = db
+        .list_drive_nodes_for_scope("drv_sub_u", &["SameName"])
+        .unwrap();
+    let clash_ids: HashSet<String> = clash_scope.iter().map(|n| n.id.clone()).collect();
+    assert_eq!(
+        clash_ids,
+        HashSet::from([
+            "drv_sub_u".to_string(),
+            "d_clash".to_string(),
+            "f_clash_child".to_string(),
+            "f_clash_file".to_string(),
+        ])
+    );
+
+    // Unicode scoped query resolves full nested subtree.
+    let jp_scope = db
+        .list_drive_nodes_for_scope("drv_sub_u", &["進撃の巨人", "Season 1\u{FF0F}OVA"])
+        .unwrap();
+    let jp_ids: HashSet<String> = jp_scope.iter().map(|n| n.id.clone()).collect();
+    assert_eq!(
+        jp_ids,
+        HashSet::from([
+            "drv_sub_u".to_string(),
+            "d_jp".to_string(),
+            "d_season".to_string(),
+            "f_ep".to_string(),
+        ])
+    );
+}

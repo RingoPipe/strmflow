@@ -1105,3 +1105,190 @@ async fn test_drain_and_close_readers_rejects_queued_reader_on_timeout() {
     assert!(db.drain_and_close_readers(Duration::from_secs(2)).await);
     assert_eq!(db.open_reader_connections(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_concurrent_writer_rollback_preserves_reader_snapshot_and_permits() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("concurrent_rollback_isolation.db")).unwrap();
+    let drive = sample_drive("drv_rb_iso", "IsoDrive");
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[sample_node(
+            "committed_1",
+            "drv_rb_iso",
+            "drv_rb_iso",
+            "committed.mkv",
+            false,
+        )],
+    )
+    .await
+    .unwrap();
+
+    let (tx_started_tx, tx_started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (abort_tx, abort_rx) = std::sync::mpsc::channel::<()>();
+
+    // Open an uncommitted write transaction inside run_blocking_write, hold it while readers
+    // verify WAL snapshot isolation, then roll it back by returning Err.
+    let db_writer = db.clone();
+    let writer_handle = tokio::spawn(async move {
+        db_writer
+            .run_blocking_write(move |wdb| {
+                let mut conn = wdb.lock_writer();
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute(
+                    "INSERT INTO gd_nodes (
+                        id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                    ) VALUES ('uncommitted_rb', 'drv_rb_iso', 'drv_rb_iso', 'ghost.mkv', 'video/x-matroska', 0, 512, '', 1000, '', '', 0)",
+                    [],
+                )?;
+                let _ = tx_started_tx.send(());
+                abort_rx.recv().expect("abort signal");
+                drop(tx);
+                Err::<(), anyhow::Error>(anyhow::anyhow!("deliberate writer rollback"))
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), tx_started_rx)
+        .await
+        .expect("writer transaction should start")
+        .unwrap();
+
+    // Concurrent async readers must not see the uncommitted row.
+    let mut reader_handles = Vec::new();
+    for _ in 0..4 {
+        let db_r = db.clone();
+        reader_handles.push(tokio::spawn(async move {
+            let uncommitted = db_r.get_node("uncommitted_rb").await.unwrap();
+            let committed = db_r.get_node("committed_1").await.unwrap();
+            (uncommitted.is_none(), committed.is_some())
+        }));
+    }
+    for h in reader_handles {
+        let (no_uncommitted, has_committed) = h.await.unwrap();
+        assert!(
+            no_uncommitted,
+            "readers must never observe uncommitted rows"
+        );
+        assert!(
+            has_committed,
+            "readers must continue observing committed rows"
+        );
+    }
+
+    abort_tx.send(()).unwrap();
+    let write_err = writer_handle
+        .await
+        .unwrap()
+        .expect_err("writer closure must propagate rollback error");
+    assert!(write_err.to_string().contains("deliberate writer rollback"));
+
+    // Permits must be restored and subsequent writes must succeed cleanly.
+    assert_eq!(db.writer_available_permits(), 1);
+    assert_eq!(db.reader_available_permits(), READER_POOL_SIZE);
+    assert!(db.get_node("uncommitted_rb").await.unwrap().is_none());
+
+    db.set_kv("after_rollback_ok", "yes").await.unwrap();
+    assert_eq!(
+        db.get_kv("after_rollback_ok").await.unwrap().as_deref(),
+        Some("yes")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_concurrent_readers_and_writers_under_async_load_with_rollbacks() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("async_mixed_rollbacks.db")).unwrap();
+    let drive = sample_drive("drv_mix_rb", "MixRbDrive");
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(&drive, &[]).await.unwrap();
+
+    {
+        let conn = db.lock_writer_raw();
+        conn.execute_batch(
+            "CREATE TRIGGER abort_odd_nodes BEFORE INSERT ON gd_nodes
+             WHEN NEW.id LIKE 'fail_%'
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected_concurrent_abort');
+             END;",
+        )
+        .unwrap();
+    }
+
+    let mut join_set = tokio::task::JoinSet::new();
+
+    // Spawn 8 committing writers and 8 rolling-back writers concurrently.
+    for i in 0..8usize {
+        let db_ok = db.clone();
+        join_set.spawn(async move {
+            let n = sample_node(
+                &format!("ok_{}", i),
+                "drv_mix_rb",
+                "drv_mix_rb",
+                &format!("ok_{}.mkv", i),
+                false,
+            );
+            db_ok.upsert_nodes_batch(&[n]).await.unwrap();
+        });
+
+        let db_fail = db.clone();
+        join_set.spawn(async move {
+            let batch = vec![
+                sample_node(
+                    &format!("partial_{}", i),
+                    "drv_mix_rb",
+                    "drv_mix_rb",
+                    &format!("partial_{}.mkv", i),
+                    false,
+                ),
+                sample_node(
+                    &format!("fail_{}", i),
+                    "drv_mix_rb",
+                    "drv_mix_rb",
+                    &format!("fail_{}.mkv", i),
+                    false,
+                ),
+            ];
+            let err = db_fail
+                .upsert_nodes_batch(&batch)
+                .await
+                .expect_err("failing batch must roll back");
+            assert!(err.to_string().contains("injected_concurrent_abort"));
+        });
+    }
+
+    // Spawn 12 concurrent readers observing consistent snapshots throughout.
+    for _ in 0..12usize {
+        let db_r = db.clone();
+        join_set.spawn(async move {
+            for _ in 0..10 {
+                let children = db_r
+                    .run_blocking(|bdb| bdb.browse_children("drv_mix_rb", "drv_mix_rb"))
+                    .await
+                    .unwrap();
+                for child in children {
+                    assert!(
+                        !child.id.starts_with("partial_") && !child.id.starts_with("fail_"),
+                        "rolled-back node {} must never be visible to readers",
+                        child.id
+                    );
+                }
+            }
+        });
+    }
+
+    while let Some(res) = join_set.join_next().await {
+        res.expect("concurrent async task must not panic");
+    }
+
+    let final_children = db
+        .run_blocking(|bdb| bdb.browse_children("drv_mix_rb", "drv_mix_rb"))
+        .await
+        .unwrap();
+    assert_eq!(final_children.len(), 8);
+    assert!(final_children.iter().all(|n| n.id.starts_with("ok_")));
+    assert_eq!(db.writer_available_permits(), 1);
+    assert_eq!(db.reader_available_permits(), READER_POOL_SIZE);
+}
