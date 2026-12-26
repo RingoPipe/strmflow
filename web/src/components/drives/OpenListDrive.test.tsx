@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { drivesApi } from '../../api/drives';
 import { makeDrive, makeTask } from '../../test/fixtures';
@@ -506,26 +507,60 @@ describe('OpenList drive UI support', () => {
     testSpy.mockRestore();
   });
 
-  it('blocks malformed OpenList URLs before calling testSource and clamps out-of-range QPS values', () => {
+  it('blocks malformed OpenList URLs before calling testSource and clamps out-of-range QPS values on blur', () => {
     const onChange = vi.fn();
     const testSpy = vi.spyOn(drivesApi, 'testSource');
 
-    render(
-      <OpenListConfigFields
-        config={{ ...createDefaultOpenListConfig(), host: 'http://' }}
-        onChange={onChange}
-      />
-    );
+    function StatefulOpenListFields() {
+      const [cfg, setCfg] = useState(() => ({
+        ...createDefaultOpenListConfig(),
+        host: 'http://',
+      }));
+      return (
+        <OpenListConfigFields
+          config={cfg}
+          onChange={(next) => {
+            onChange(next);
+            setCfg(next);
+          }}
+        />
+      );
+    }
+
+    render(<StatefulOpenListFields />);
 
     fireEvent.click(screen.getByRole('button', { name: /测试 OpenList 连接/ }));
     expect(testSpy).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent('请输入有效的 OpenList 服务地址');
 
     const qpsInput = screen.getByLabelText(/请求限速/, { selector: 'input' });
+
+    // Typing "0" then "0.5" or "0.2" must not clamp mid-keystroke
     fireEvent.change(qpsInput, { target: { value: '0' } });
+    expect(qpsInput).toHaveValue(0);
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 0 }));
+
+    fireEvent.change(qpsInput, { target: { value: '0.5' } });
+    expect(qpsInput).toHaveValue(0.5);
+    fireEvent.blur(qpsInput);
+    expect(qpsInput).toHaveValue(0.5);
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 0.5 }));
+
+    fireEvent.change(qpsInput, { target: { value: '0' } });
+    fireEvent.change(qpsInput, { target: { value: '0.2' } });
+    fireEvent.blur(qpsInput);
+    expect(qpsInput).toHaveValue(0.2);
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 0.2 }));
+
+    // Out-of-range values clamp on blur
+    fireEvent.change(qpsInput, { target: { value: '0' } });
+    fireEvent.blur(qpsInput);
+    expect(qpsInput).toHaveValue(0.1);
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 0.1 }));
 
     fireEvent.change(qpsInput, { target: { value: '99' } });
+    fireEvent.blur(qpsInput);
+    expect(qpsInput).toHaveValue(20);
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ qps_limit: 20 }));
     testSpy.mockRestore();
   });

@@ -149,7 +149,14 @@ export function OpenListConfigFields({
           value={config.qps_limit}
           onChange={(e) => {
             const val = Number.parseFloat(e.target.value);
-            patch({ qps_limit: clampOpenListQps(val, 1) });
+            patch({ qps_limit: Number.isFinite(val) ? val : 1 });
+          }}
+          onBlur={(e) => {
+            const val = Number.parseFloat(e.target.value);
+            const clamped = clampOpenListQps(Number.isFinite(val) ? val : config.qps_limit, 1);
+            if (clamped !== config.qps_limit) {
+              patch({ qps_limit: clamped });
+            }
           }}
           className={`${inputCls} font-mono text-xs`}
         />

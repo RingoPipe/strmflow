@@ -658,7 +658,7 @@ describe('DrivesPanel', () => {
       expect(calls.some((c) => c.url === '/api/drives/drv-1/duplicates')).toBe(true);
     });
 
-    const driveSelect = screen.getByRole('combobox', { name: '选择重名检测网盘' });
+    const driveSelect = await screen.findByRole('combobox', { name: '选择重名检测网盘' });
     await user.selectOptions(driveSelect, 'drv-2');
     await waitFor(() => {
       expect(calls.some((c) => c.url === '/api/drives/drv-2/duplicates')).toBe(true);
