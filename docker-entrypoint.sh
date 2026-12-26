@@ -188,11 +188,14 @@ if [ -n "${PUID:-}" ] || [ -n "${PGID:-}" ]; then
     # Only chown /Media non-recursively if it is an empty directory (e.g. freshly
     # auto-created by Docker daemon on `docker compose up`). Never recurse into /Media
     # because it may contain large libraries or nested FUSE/rclone `:rslave` mounts.
-    if [ -d /Media ] && [ -z "$(ls -A /Media 2>/dev/null)" ]; then
-        chown -- "$TARGET_UID:$TARGET_GID" /Media 2>/dev/null || true
-    elif [ -d /Media ] && ! can_write_as "$TARGET_UID" "$TARGET_GID" /Media "$RESOLVED_SUPP_GROUPS"; then
-        printf '[entrypoint] Warning: /Media is not writable by %s:%s; check host mount permissions or PUID/PGID.\n' \
-            "$TARGET_UID" "$TARGET_GID" >&2
+    if [ -d /Media ]; then
+        if [ -z "$(find /Media -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
+            chown -- "$TARGET_UID:$TARGET_GID" /Media 2>/dev/null || true
+        fi
+        if ! can_write_as "$TARGET_UID" "$TARGET_GID" /Media "$RESOLVED_SUPP_GROUPS"; then
+            printf '[entrypoint] Warning: /Media is not writable by %s:%s; check host mount permissions or PUID/PGID.\n' \
+                "$TARGET_UID" "$TARGET_GID" >&2
+        fi
     fi
 
     if [ -S "$DOCKER_SOCKET" ] && ! can_access_socket_as "$TARGET_UID" "$TARGET_GID" "$DOCKER_SOCKET" "$RESOLVED_SUPP_GROUPS"; then

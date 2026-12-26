@@ -63,8 +63,13 @@ try {
     }
 
     $vcvars = $null
-    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vswhere) {
+    $programFilesX86 = ${env:ProgramFiles(x86)}
+    $vswhere = if (-not [string]::IsNullOrWhiteSpace($programFilesX86)) {
+        Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"
+    } else {
+        $null
+    }
+    if ($vswhere -and (Test-Path $vswhere)) {
         $global:LASTEXITCODE = 0
         $vsPath = (& $vswhere -latest -property installationPath | Select-Object -First 1)
         if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($vsPath)) {

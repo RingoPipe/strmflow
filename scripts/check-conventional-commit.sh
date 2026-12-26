@@ -273,7 +273,8 @@ assert_invalid() {
 
 run_range_self_test() {
   tmp_repo="$(mktemp -d)"
-  trap 'rm -rf "$tmp_repo"' EXIT HUP INT TERM
+  trap 'rm -rf "$tmp_repo"' EXIT
+  trap 'rm -rf "$tmp_repo"; exit 130' HUP INT TERM
   range_failures=0
 
   (
