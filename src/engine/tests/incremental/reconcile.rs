@@ -488,3 +488,48 @@ async fn test_reconcile_bulk_shared_drive_runs_healthy_task_and_aggregates_failu
     srv.abort();
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_reconcile_drive_after_cloud_mutation_boundary_inputs() {
+    let (_tmp, db, coord) = open_test_coordinator("inc_reconcile_bounds.db");
+
+    // Whitespace-only or unknown drive IDs return Untokenized without error.
+    assert_eq!(
+        coord
+            .reconcile_drive_after_cloud_mutation("   ", "FileManagerDelete", 3)
+            .await
+            .unwrap(),
+        ReconcileOutcome::Untokenized
+    );
+    assert_eq!(
+        coord
+            .reconcile_drive_after_cloud_mutation("drv_unknown", "FileManagerDelete", 3)
+            .await
+            .unwrap(),
+        ReconcileOutcome::Untokenized
+    );
+
+    // Drive with whitespace-only start_page_token returns Untokenized.
+    let untok_drive = build_test_drive_record("drv_untok_ws", "acc_1", "UntokWsDrive", "   ");
+    db.upsert_drive(&untok_drive).await.unwrap();
+    assert_eq!(
+        coord
+            .reconcile_drive_after_cloud_mutation("drv_untok_ws", "FileManagerDelete", 1)
+            .await
+            .unwrap(),
+        ReconcileOutcome::Untokenized
+    );
+
+    // Tokenized drive with mutated_count == 0 short-circuits to Committed without hitting Drive API.
+    let tok_drive = build_test_drive_record("drv_zero_mut", "acc_1", "ZeroMutDrive", "tok_42");
+    db.upsert_drive(&tok_drive).await.unwrap();
+    assert_eq!(
+        coord
+            .reconcile_drive_after_cloud_mutation("drv_zero_mut", "FileManagerDelete", 0)
+            .await
+            .unwrap(),
+        ReconcileOutcome::Committed
+    );
+
+    coord.shutdown_log_writer().await;
+}

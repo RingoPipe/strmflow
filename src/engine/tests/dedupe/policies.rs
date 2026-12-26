@@ -287,3 +287,164 @@ async fn test_dedupe_keep_newest_valid_smart_by_type_and_write_pool_filter() {
         .iter()
         .any(|a| a.kind == "trash_smaller_file" && a.node_id == "vid_new_small"));
 }
+
+#[tokio::test]
+async fn test_dedupe_empty_tree_all_disabled_flags_and_idempotent_dry_run() {
+    let (_tmp_dir, db, coord) = open_test_coordinator("dedupe_empty_idem.db");
+    let acc = make_oauth_account("acc_empty", "EmptyAcc", "empty@test.local", true);
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = make_drive_record("drv_empty", &acc.id, "EmptyDrive", "tok_0");
+    db.upsert_drive(&drive).await.unwrap();
+
+    // Empty drive (zero nodes) must complete cleanly with zero actions.
+    let rep_empty = coord
+        .reconcile_drive_duplicates(
+            "drv_empty",
+            &DriveDedupeOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_empty.dirs_merged, 0);
+    assert_eq!(rep_empty.identical_files_trashed, 0);
+    assert_eq!(rep_empty.zero_byte_files_trashed, 0);
+    assert_eq!(rep_empty.empty_dirs_trashed, 0);
+    assert_eq!(rep_empty.remaining_duplicate_groups, 0);
+    assert!(rep_empty.actions.is_empty());
+
+    // Populate duplicates and verify all-disabled flags perform zero mutations.
+    let nodes = vec![
+        make_dir_node("drv_empty", "d_a", "drv_empty", "Shows", 10),
+        make_dir_node("drv_empty", "d_b", "drv_empty", "Shows", 20),
+        make_file_node("drv_empty", "f_1", "d_a", "E01.mkv", 1024, "md5_1", 10),
+        make_file_node("drv_empty", "f_2", "d_b", "E01.mkv", 1024, "md5_1", 20),
+        make_file_node("drv_empty", "f_z", "d_a", "broken.mkv", 0, "", 10),
+        make_dir_node("drv_empty", "d_emp", "drv_empty", "Unused", 10),
+    ];
+    db.replace_drive_tree(&drive, &nodes).await.unwrap();
+
+    let disabled_opts = DriveDedupeOptions {
+        dry_run: true,
+        merge_duplicate_dirs: false,
+        dedupe_identical_files: false,
+        size_mismatch_policy: SizeMismatchPolicy::Skip,
+        clean_zero_byte_files: false,
+        clean_empty_dirs: false,
+        ..Default::default()
+    };
+    let rep_disabled = coord
+        .reconcile_drive_duplicates("drv_empty", &disabled_opts)
+        .await
+        .unwrap();
+    assert_eq!(rep_disabled.dirs_merged, 0);
+    assert_eq!(rep_disabled.identical_files_trashed, 0);
+    assert_eq!(rep_disabled.zero_byte_files_trashed, 0);
+    assert_eq!(rep_disabled.empty_dirs_trashed, 0);
+    assert!(rep_disabled.actions.is_empty());
+
+    // Repeated dry-run with normalized prefix variants is idempotent.
+    let opts_a = DriveDedupeOptions {
+        dry_run: true,
+        path_prefix: "/EmptyDrive/Shows/".into(),
+        ..Default::default()
+    };
+    let opts_b = DriveDedupeOptions {
+        dry_run: true,
+        path_prefix: "Shows".into(),
+        ..Default::default()
+    };
+    let rep_a = coord
+        .reconcile_drive_duplicates("drv_empty", &opts_a)
+        .await
+        .unwrap();
+    let rep_b = coord
+        .reconcile_drive_duplicates("drv_empty", &opts_b)
+        .await
+        .unwrap();
+    assert_eq!(rep_a.dirs_merged, 1);
+    assert_eq!(rep_a.identical_files_trashed, 1);
+    assert_eq!(rep_a.zero_byte_files_trashed, 1);
+    assert_eq!(rep_a.dirs_merged, rep_b.dirs_merged);
+    assert_eq!(rep_a.identical_files_trashed, rep_b.identical_files_trashed);
+    assert_eq!(rep_a.zero_byte_files_trashed, rep_b.zero_byte_files_trashed);
+    assert_eq!(rep_a.empty_dirs_trashed, rep_b.empty_dirs_trashed);
+    assert_eq!(
+        rep_a.remaining_duplicate_groups,
+        rep_b.remaining_duplicate_groups
+    );
+}
+
+#[tokio::test]
+async fn test_dedupe_error_propagation_missing_drive_account_and_readonly_explicit_write_pool() {
+    let (_tmp_dir, db, coord) = open_test_coordinator("dedupe_errors.db");
+
+    // Missing drive fails synchronously and leaves no leaked active job.
+    let err_missing_drive = coord
+        .reconcile_drive_duplicates("drv_does_not_exist", &DriveDedupeOptions::default())
+        .await
+        .unwrap_err();
+    assert!(err_missing_drive.to_string().contains("drv_does_not_exist"));
+
+    let spawn_missing_drive = coord
+        .spawn_reconcile_drive_duplicates("drv_does_not_exist", DriveDedupeOptions::default())
+        .await;
+    assert!(spawn_missing_drive.is_err());
+    assert!(
+        coord.list_active_jobs().is_empty(),
+        "failed spawn_reconcile_drive_duplicates must not leak an active job"
+    );
+
+    // Drive referencing a missing account fails cleanly.
+    let orphan_drive = make_drive_record("drv_no_acc", "acc_ghost", "GhostDrive", "1");
+    db.upsert_drive(&orphan_drive).await.unwrap();
+    let err_missing_acc = coord
+        .reconcile_drive_duplicates("drv_no_acc", &DriveDedupeOptions::default())
+        .await
+        .unwrap_err();
+    assert!(err_missing_acc.to_string().contains("acc_ghost"));
+
+    // Explicit write pool containing only read-only accounts must fail with write-pool error
+    // and leave no active job leaked.
+    let acc_rw = make_oauth_account("acc_rw_main", "MainRW", "rw@test.local", false);
+    let acc_ro = make_oauth_account("acc_ro_pool", "PoolRO", "ro@test.local", true);
+    db.upsert_account(&acc_rw).await.unwrap();
+    db.upsert_account(&acc_ro).await.unwrap();
+
+    let ro_pool = AccountPool {
+        id: "pool_ro_only".into(),
+        name: "ReadOnlyPool".into(),
+        description: String::new(),
+        account_ids: vec![acc_ro.id.clone()],
+        strategy: PoolScheduleStrategy::RoundRobin,
+        max_concurrency: 2,
+        cooldown_base_secs: 15,
+        created_at: Utc::now(),
+    };
+    db.upsert_pool(&ro_pool).await.unwrap();
+
+    let drive = make_drive_record("drv_wp_err", &acc_rw.id, "WpErrDrive", "1");
+    db.upsert_drive(&drive).await.unwrap();
+
+    let live_opts = DriveDedupeOptions {
+        dry_run: false,
+        write_pool_id: "pool_ro_only".into(),
+        ..Default::default()
+    };
+    let err_wp = coord
+        .reconcile_drive_duplicates("drv_wp_err", &live_opts)
+        .await
+        .unwrap_err();
+    assert!(err_wp.to_string().contains("所选写入号池"));
+
+    let spawn_wp_err = coord
+        .spawn_reconcile_drive_duplicates("drv_wp_err", live_opts)
+        .await;
+    assert!(spawn_wp_err.is_err());
+    assert!(
+        coord.list_active_jobs().is_empty(),
+        "failed explicit write-pool validation must not leak an active job"
+    );
+}

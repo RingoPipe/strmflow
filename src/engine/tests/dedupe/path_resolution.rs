@@ -202,3 +202,66 @@ fn test_resolve_path_cached_matches_resolve_path_in_map_on_cycles_and_deep_chain
         assert_eq!(cached.1, 64);
     }
 }
+
+#[test]
+fn test_resolve_path_cached_handles_orphans_missing_ids_and_slash_sanitization() {
+    let mut nodes: HashMap<String, CloudNode> = HashMap::new();
+    let root = make_dir_node("drv_edge", "root", "", "MediaDrive", 10);
+    let slash_dir = make_dir_node("drv_edge", "d_slash", "root", "Fate/Zero", 10);
+    let slash_file = make_file_node(
+        "drv_edge",
+        "f_slash",
+        "d_slash",
+        "S01/E01.mkv",
+        2048,
+        "md5_s",
+        10,
+    );
+    let orphan_dir = make_dir_node("drv_edge", "d_orphan", "missing_parent", "OrphanShow", 10);
+    let orphan_file = make_file_node(
+        "drv_edge", "f_orphan", "d_orphan", "ep1.mkv", 1024, "md5_o", 10,
+    );
+    for n in [
+        root,
+        slash_dir,
+        slash_file.clone(),
+        orphan_dir,
+        orphan_file.clone(),
+    ] {
+        nodes.insert(n.id.clone(), n);
+    }
+
+    let mut cache: HashMap<String, (String, usize)> = HashMap::new();
+
+    // Unknown node ID resolves to /_unresolved/<id> with depth 0 and matches direct walk.
+    assert_eq!(
+        SyncCoordinator::resolve_path_cached(&nodes, &mut cache, "nonexistent"),
+        SyncCoordinator::resolve_path_in_map(&nodes, "nonexistent")
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_path_cached(&nodes, &mut cache, "nonexistent"),
+        ("/_unresolved/nonexistent".to_string(), 0)
+    );
+    assert_eq!(
+        cache.get("nonexistent"),
+        Some(&("/_unresolved/nonexistent".to_string(), 0))
+    );
+
+    // Orphan chains resolve relative to the highest reachable ancestor and match direct walk.
+    for id in ["d_orphan", "f_orphan", "d_slash", "f_slash", "root"] {
+        let cached = SyncCoordinator::resolve_path_cached(&nodes, &mut cache, id);
+        let direct = SyncCoordinator::resolve_path_in_map(&nodes, id);
+        assert_eq!(cached, direct, "cached vs direct mismatch for {id}");
+    }
+
+    // Embedded '/' characters are sanitized consistently with Rclone full-width slash.
+    let (slash_path, depth) =
+        SyncCoordinator::resolve_node_path_with_dir_cache(&nodes, &mut cache, &slash_file);
+    assert_eq!(slash_path, "/MediaDrive/Fate／Zero/S01／E01.mkv");
+    assert_eq!(depth, 3);
+
+    let (orphan_path, orphan_depth) =
+        SyncCoordinator::resolve_node_path_with_dir_cache(&nodes, &mut cache, &orphan_file);
+    assert_eq!(orphan_path, "/OrphanShow/ep1.mkv");
+    assert_eq!(orphan_depth, 2);
+}
