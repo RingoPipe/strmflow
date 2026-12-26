@@ -289,11 +289,16 @@ describe('WorkflowInspector', () => {
     });
     expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({ pool_id: 'pool-1' });
 
+    rerenderWith({
+      config: configWithMount,
+      selectedNode: {
+        ...baseTrigger,
+        config: { event_type: 'pool_degraded', account_id: 'acc-1', pool_id: 'pool-1' },
+      },
+    });
     await user.selectOptions(eventSelect, 'mount_dropped');
     expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({
       event_type: 'mount_dropped',
-      drive_id: '',
-      task_id: '',
       account_id: '',
       pool_id: '',
     });
@@ -305,21 +310,43 @@ describe('WorkflowInspector', () => {
     await user.selectOptions(screen.getByLabelText('限定掉盘检测规则（留空不限）'), 'mc-1');
     expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({ mount_rule_id: 'mc-1' });
 
+    rerenderWith({
+      config: configWithMount,
+      selectedNode: {
+        ...baseTrigger,
+        config: { event_type: 'mount_dropped', mount_rule_id: 'mc-1' },
+      },
+    });
     await user.selectOptions(eventSelect, 'watch_renewal_failed');
     expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({
       event_type: 'watch_renewal_failed',
-      task_id: '',
-      account_id: '',
-      pool_id: '',
       mount_rule_id: '',
     });
 
+    rerenderWith({
+      config: configWithMount,
+      selectedNode: {
+        ...baseTrigger,
+        config: { event_type: 'watch_renewal_failed', drive_id: 'drv-1' },
+      },
+    });
+    await user.selectOptions(eventSelect, 'pool_degraded');
+    expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({
+      event_type: 'pool_degraded',
+      drive_id: '',
+    });
+
+    rerenderWith({
+      config: configWithMount,
+      selectedNode: {
+        ...baseTrigger,
+        config: { event_type: 'pool_degraded', account_id: 'acc-1' },
+      },
+    });
     await user.selectOptions(eventSelect, 'drive_push_completed');
     expect(props.onUpdateSelectedNodeConfig).toHaveBeenCalledWith({
       event_type: 'drive_push_completed',
       account_id: '',
-      pool_id: '',
-      mount_rule_id: '',
     });
   });
 });

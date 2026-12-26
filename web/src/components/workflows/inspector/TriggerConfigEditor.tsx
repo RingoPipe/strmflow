@@ -10,39 +10,41 @@ import { CRON_PRESETS } from './inspectorHelpers';
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 
-function buildEventTypePatch(nextEventType: string): Record<string, unknown> {
-  if (nextEventType === 'pool_degraded') {
-    return {
-      event_type: nextEventType,
-      drive_id: '',
-      task_id: '',
-      mount_rule_id: '',
-    };
+const EVENT_FILTER_KEYS = [
+  'drive_id',
+  'task_id',
+  'account_id',
+  'pool_id',
+  'mount_rule_id',
+] as const;
+
+type EventFilterKey = (typeof EVENT_FILTER_KEYS)[number];
+
+function allowedEventFilterKeys(eventType: string): readonly EventFilterKey[] {
+  switch (eventType) {
+    case 'pool_degraded':
+      return ['account_id', 'pool_id'];
+    case 'mount_dropped':
+      return ['mount_rule_id'];
+    case 'watch_renewal_failed':
+      return ['drive_id'];
+    default:
+      return ['drive_id', 'task_id'];
   }
-  if (nextEventType === 'mount_dropped') {
-    return {
-      event_type: nextEventType,
-      drive_id: '',
-      task_id: '',
-      account_id: '',
-      pool_id: '',
-    };
+}
+
+function buildEventTypePatch(
+  currentConfig: WorkflowNode['config'],
+  nextEventType: string
+): Record<string, unknown> {
+  const allowed = new Set<EventFilterKey>(allowedEventFilterKeys(nextEventType));
+  const patch: Record<string, unknown> = { event_type: nextEventType };
+  for (const key of EVENT_FILTER_KEYS) {
+    if (!allowed.has(key) && currentConfig[key]) {
+      patch[key] = '';
+    }
   }
-  if (nextEventType === 'watch_renewal_failed') {
-    return {
-      event_type: nextEventType,
-      task_id: '',
-      account_id: '',
-      pool_id: '',
-      mount_rule_id: '',
-    };
-  }
-  return {
-    event_type: nextEventType,
-    account_id: '',
-    pool_id: '',
-    mount_rule_id: '',
-  };
+  return patch;
 }
 
 interface TriggerConfigEditorProps {
@@ -148,7 +150,9 @@ export function TriggerConfigEditor({
           <FormField label="监听内部事件" labelClassName={INSPECTOR_LABEL_CLS}>
             <FieldSelect
               value={eventType}
-              onChange={(e) => onUpdateConfig(buildEventTypePatch(e.target.value))}
+              onChange={(e) =>
+                onUpdateConfig(buildEventTypePatch(selectedNode.config, e.target.value))
+              }
               className={selectCls}
             >
               <option value="drive_push_completed">网盘 Push / 增量同步完成</option>
