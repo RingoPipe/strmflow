@@ -37,11 +37,13 @@ fn assemble_test_api_state(coord: SyncCoordinator, import_root: PathBuf) -> ApiS
     }
 }
 
+const TEST_RESPONSE_BODY_LIMIT: usize = 4 * 1024 * 1024;
+
 pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Database, Router) {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let db = crate::db::Database::open(&tmp.path().join("api_test.db")).unwrap();
-    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
-    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let tmp = tempfile::TempDir::new().expect("create test tempdir");
+    let db = crate::db::Database::open(&tmp.path().join("api_test.db")).expect("open test db");
+    let gdrive = GoogleDriveHub::new("", 4.0).expect("init test gdrive hub");
+    let dispatcher = IntegrationDispatcher::new().expect("init test dispatcher");
     let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher).with_disk_logging_disabled();
     let import_root = crate::path_utils::canonicalize_clean(tmp.path())
         .unwrap_or_else(|_| tmp.path().to_path_buf());
@@ -63,14 +65,14 @@ pub(in crate::api) fn build_json_request(
     if let Some(token) = bearer_token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
     }
-    builder.body(body.into()).unwrap()
+    builder.body(body.into()).expect("build test json request")
 }
 
 pub(in crate::api) async fn read_json_body(resp: Response) -> serde_json::Value {
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+    let bytes = axum::body::to_bytes(resp.into_body(), TEST_RESPONSE_BODY_LIMIT)
         .await
-        .unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+        .expect("read test response body");
+    serde_json::from_slice(&bytes).expect("parse test response json")
 }
 
 pub(in crate::api) static PROMETHEUS_METRICS_TEST_LOCK: tokio::sync::Mutex<()> =
@@ -165,13 +167,13 @@ pub(in crate::api) async fn call_router(
     state: ApiState,
     req: Request<Body>,
 ) -> (StatusCode, HeaderMap, String) {
-    let mut app = build_router(state);
-    let resp = tower::Service::call(&mut app, req)
+    let app = build_router(state);
+    let resp = tower::ServiceExt::oneshot(app, req)
         .await
         .expect("router call");
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+    let bytes = axum::body::to_bytes(resp.into_body(), TEST_RESPONSE_BODY_LIMIT)
         .await
         .expect("read response body");
     (
