@@ -36,7 +36,6 @@ export function useInert(inert: boolean): (node: HTMLElement | null) => void {
       const node = nodeRef.current;
       if (node) {
         applyInert(node, false);
-        nodeRef.current = null;
       }
     };
   }, []);
