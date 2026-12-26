@@ -602,7 +602,16 @@ jobs:
             echo "Missing published manifest tag to inspect." >&2
             exit 1
           fi
-          docker buildx imagetools inspect "$FIRST_TAG"
+          for attempt in 1 2 3 4 5; do
+            if docker buildx imagetools inspect "$FIRST_TAG"; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              exit 1
+            fi
+            echo "Manifest inspect attempt ${attempt} failed (registry eventual consistency); retrying in $((attempt * 3))s..." >&2
+            sleep $((attempt * 3))
+          done
 
       - name: Extract Docker Hub metadata
         id: dockerhub_meta
@@ -660,4 +669,13 @@ jobs:
             echo "Missing published Docker Hub manifest tag to inspect." >&2
             exit 1
           fi
-          docker buildx imagetools inspect "$FIRST_TAG"
+          for attempt in 1 2 3 4 5; do
+            if docker buildx imagetools inspect "$FIRST_TAG"; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              exit 1
+            fi
+            echo "Docker Hub manifest inspect attempt ${attempt} failed; retrying in $((attempt * 3))s..." >&2
+            sleep $((attempt * 3))
+          done

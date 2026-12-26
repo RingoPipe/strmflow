@@ -12,6 +12,17 @@ pub(in crate::path_confinement) fn resolve_nonexistent_path_from_ancestor_inner(
 ) -> Result<(PathBuf, PathBuf)> {
     let stripped = strip_trailing_separators(Path::new(trimmed));
     let path = stripped.as_path();
+    // Reject `..` before probing ancestors because Win32 lexically collapses `missing/..` on disk.
+    if path
+        .components()
+        .any(|comp| matches!(comp, Component::ParentDir))
+    {
+        bail!(
+            "{}路径 '{}' 包含禁止的父目录遍历组件",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
     let mut suffix: Vec<OsString> = Vec::new();
     let mut cur = path;
     loop {
