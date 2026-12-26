@@ -51,7 +51,6 @@ interface OAuthStudioTabContentProps {
   listState: AccountListState;
   onSectionTabChange: (tab: OAuthStudioSectionTab) => void;
   onOpenAddModal: (scopeMode?: OAuthAppDraft['scope_mode']) => void;
-  onOpenAuditModal: () => void;
   onEditAccount: (acc: GoogleAccount) => void;
   onOpenDirectCleanup: (targets: GoogleAccount[]) => void;
   onDiscoveredDrives: (data: DiscoveredDrivesData) => void;
@@ -70,7 +69,6 @@ export function OAuthStudioTabContent({
   listState,
   onSectionTabChange,
   onOpenAddModal,
-  onOpenAuditModal,
   onEditAccount,
   onOpenDirectCleanup,
   onDiscoveredDrives,
@@ -142,8 +140,6 @@ export function OAuthStudioTabContent({
           accountHealth={accountHealth}
           drives={drives}
           listState={listState}
-          onOpenAddModal={() => onOpenAddModal(undefined)}
-          onOpenAuditModal={onOpenAuditModal}
           onEditAccount={onEditAccount}
           onOpenDirectCleanup={onOpenDirectCleanup}
           onDiscoveredDrives={onDiscoveredDrives}

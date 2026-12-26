@@ -73,6 +73,34 @@ describe('accountListHelpers', () => {
         pooledAccountIdSet: pooledSet,
       }).map((a) => a.id)
     ).toEqual(['sa-2']);
+
+    // Unknown pool filter ID does not crash and falls through without pool restriction
+    expect(
+      filterAccountsList(accounts, {
+        typeFilter: 'all',
+        poolFilter: 'missing-pool',
+        search: '',
+        pools,
+        pooledAccountIdSet: pooledSet,
+      }).map((a) => a.id)
+    ).toEqual(['acc-1', 'sa-1', 'sa-2']);
+
+    // Accounts with empty name, email, and project ID do not throw during search
+    const blankAccount = makeAccount({
+      id: 'blank-1',
+      name: '',
+      email: '',
+      sa_project_id: '',
+    });
+    expect(
+      filterAccountsList([blankAccount, oauth], {
+        typeFilter: 'all',
+        poolFilter: 'all',
+        search: 'owner',
+        pools,
+        pooledAccountIdSet: pooledSet,
+      }).map((a) => a.id)
+    ).toEqual(['acc-1']);
   });
 
   it('builds compact visible page numbers with ellipsis for large page counts', () => {

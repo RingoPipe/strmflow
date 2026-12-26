@@ -4,9 +4,39 @@ import { describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeDrive } from '../../../test/fixtures';
 import type { AccountHealthSnapshot, GoogleAccount } from '../../../types/accounts';
 import type { DriveRecord } from '../../../types/drives';
-import { useAccountListState } from '../useAccountListState';
+import { useAccountListState, type AccountListState } from '../useAccountListState';
 import { AccountsMobileList } from './AccountsMobileList';
 import type { AccountRowActionHandlers } from './useAccountListActions';
+
+function makeListState(overrides: Partial<AccountListState> = {}): AccountListState {
+  return {
+    oauthAccountsCount: 0,
+    saAccountsCount: 0,
+    accTypeFilter: 'all',
+    accPoolFilter: 'all',
+    accSearch: '',
+    accPageSize: 15,
+    safeAccPage: 1,
+    totalPages: 1,
+    filteredAccounts: [],
+    pagedAccounts: [],
+    visiblePageNumbers: [1],
+    selectedSaIds: [],
+    liveSelectedSas: [],
+    pagedSaIds: [],
+    allPagedSasChecked: false,
+    setTypeFilter: vi.fn(),
+    setPoolFilter: vi.fn(),
+    setSearch: vi.fn(),
+    setPage: vi.fn(),
+    setPageSize: vi.fn(),
+    resetFilters: vi.fn(),
+    toggleAllPagedSas: vi.fn(),
+    toggleSaSelection: vi.fn(),
+    clearSaSelection: vi.fn(),
+    ...overrides,
+  };
+}
 
 function makeActions(overrides: Partial<AccountRowActionHandlers> = {}): AccountRowActionHandlers {
   return {
@@ -65,16 +95,7 @@ describe('AccountsMobileList', () => {
   it('renders filtered empty state and invokes resetFilters when clicked', async () => {
     const user = userEvent.setup();
     const resetFilters = vi.fn();
-    const listState = {
-      pagedSaIds: [],
-      allPagedSasChecked: false,
-      toggleAllPagedSas: vi.fn(),
-      filteredAccounts: [],
-      pagedAccounts: [],
-      selectedSaIds: [],
-      toggleSaSelection: vi.fn(),
-      resetFilters,
-    } as unknown as ReturnType<typeof useAccountListState>;
+    const listState = makeListState({ resetFilters });
 
     render(
       <AccountsMobileList

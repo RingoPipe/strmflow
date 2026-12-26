@@ -339,4 +339,51 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
     expect(roSwitch).toHaveAttribute('aria-checked', 'false');
     expect(calls.some((c) => c.url === '/api/oauth/url')).toBe(true);
   });
+
+  it('returns null when config is absent and toggles header actions by section tab and account count', async () => {
+    const user = userEvent.setup();
+    const [{ OAuthStudioPanel }, { ConfirmProvider }, { setAppDomainsStateForTest }] =
+      await Promise.all([
+        import('./OAuthStudioPanel'),
+        import('./ui/ConfirmDialog'),
+        import('../stores/appDomainsStore'),
+      ]);
+
+    setAppDomainsStateForTest({
+      config: null,
+      accounts: [],
+      pools: [],
+      accountHealth: [],
+      drives: [],
+    });
+
+    const { container, rerender } = render(
+      <ConfirmProvider>
+        <OAuthStudioPanel />
+      </ConfirmProvider>
+    );
+    expect(container.firstChild).toBeNull();
+
+    act(() => {
+      setAppDomainsStateForTest({
+        config: makeConfig(),
+        accounts: [],
+        pools: [],
+        accountHealth: [],
+        drives: [],
+      });
+    });
+    rerender(
+      <ConfirmProvider>
+        <OAuthStudioPanel />
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByRole('button', { name: /检测无效账号/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /添加 OAuth 账号/ })).toBeEnabled();
+
+    await user.click(screen.getByRole('tab', { name: /号池与调度/ }));
+    expect(screen.queryByRole('button', { name: /检测无效账号/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /添加 OAuth 账号/ })).not.toBeInTheDocument();
+  });
 });
