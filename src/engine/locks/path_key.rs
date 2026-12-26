@@ -133,3 +133,101 @@ impl SyncCoordinator {
         roots
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_strm_dir_key_handles_empty_posix_and_relative_paths() {
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_with_options(Path::new("   "), false, false),
+            ""
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_with_options(
+                Path::new("/../../Media/./Movies/../TV/"),
+                false,
+                false
+            ),
+            "/Media/TV"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_with_options(
+                Path::new("/../../"),
+                false,
+                false
+            ),
+            "/"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_with_options(
+                Path::new("../a/b/../c"),
+                false,
+                false
+            ),
+            "../a/c"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_with_options(Path::new("./."), false, false),
+            "."
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_with_options(
+                Path::new("/Media/TV"),
+                false,
+                true
+            ),
+            "/media/tv"
+        );
+    }
+
+    #[test]
+    fn normalize_strm_dir_key_handles_windows_drives_verbatim_and_unc() {
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_for_platform(
+                Path::new(r"C:\Media\..\Movies\"),
+                true
+            ),
+            "c:/movies"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_for_platform(Path::new(r"C:\"), true),
+            "c:/"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_for_platform(Path::new(r"C:foo\..\bar"), true),
+            "c:bar"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_for_platform(Path::new("C:"), true),
+            "c:"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_for_platform(
+                Path::new(r"\\?\C:\Media\Sub"),
+                true
+            ),
+            "c:/media/sub"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_for_platform(
+                Path::new(r"\\Server\Share\a\..\b"),
+                true
+            ),
+            "//server/share/b"
+        );
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_for_platform(
+                Path::new(r"\\?\UNC\Server\Share\Sub"),
+                true
+            ),
+            "//server/share/sub"
+        );
+        // Leading double-slash on POSIX without backslash UNC prefix collapses to POSIX root
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key_for_platform(Path::new("//a/b/"), false),
+            "/a/b"
+        );
+    }
+}

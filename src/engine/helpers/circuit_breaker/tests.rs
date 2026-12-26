@@ -51,3 +51,61 @@ fn evaluate_triggers_wipeout_count_and_ratio_in_priority_order() {
     assert_eq!(ratio.meta.current_net_deletes, 10);
     assert_eq!(ratio.meta.recent_net_deletes, 50);
 }
+
+#[test]
+fn scan_requirement_handles_count_exceeded_nan_negative_and_overflow_bounds() {
+    // Exceeds max_delete_count below 20 wipeout floor: no disk scan needed
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 10, 0.15, 15, 0),
+        CircuitBreakerScanRequirement::NotNeeded
+    );
+    // Exceeds max_delete_count at/above 20 wipeout floor: bounded to net_deletes + 1
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 10, 0.15, 25, 0),
+        CircuitBreakerScanRequirement::Bounded(26)
+    );
+    // NaN ratio disables ratio guard, leaving only wipeout bound when net_deletes >= 20
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, f64::NAN, 60, 0),
+        CircuitBreakerScanRequirement::Bounded(61)
+    );
+    // Negative ratio requires unbounded scan once ratio floor is met
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, -0.5, 50, 0),
+        CircuitBreakerScanRequirement::Unbounded
+    );
+    // Small max_delete_count lowers ratio_floor from 50 to max_delete_count
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 15, 0.10, 15, 0),
+        CircuitBreakerScanRequirement::Bounded(150)
+    );
+    // Overflowing net_deletes + 1 falls back to Unbounded
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, usize::MAX, 0.5, usize::MAX, 0),
+        CircuitBreakerScanRequirement::Unbounded
+    );
+}
+
+#[test]
+fn evaluate_with_window_respects_zero_current_deletes_wipeout_floor_and_nan_ratio() {
+    // Zero current net deletes never triggers even with high recent window deletes
+    assert!(
+        SyncCoordinator::evaluate_circuit_breaker_with_window(true, 50, 0.1, 0, 500, 15, 100)
+            .is_none()
+    );
+    // 19 existing files is below the 20-file wipeout protection floor
+    assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 19, 0, 19).is_none());
+    // 20 existing files triggers wipeout protection
+    let wipeout = SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 20, 0, 20)
+        .expect("20/20 should trigger wipeout");
+    assert_eq!(wipeout.reason, CircuitBreakerReason::Wipeout);
+    // NaN max_delete_ratio never triggers the ratio branch
+    assert!(
+        SyncCoordinator::should_trigger_circuit_breaker(true, 200, f64::NAN, 60, 0, 100).is_none()
+    );
+    // Negative max_delete_ratio sanitizes to 0.0 and triggers ratio branch once floor is met
+    let neg_ratio = SyncCoordinator::should_trigger_circuit_breaker(true, 200, -1.0, 50, 0, 1000)
+        .expect("negative ratio should sanitize to 0.0 and trigger");
+    assert_eq!(neg_ratio.reason, CircuitBreakerReason::Ratio);
+    assert_eq!(neg_ratio.meta.threshold_ratio, 0.0);
+}

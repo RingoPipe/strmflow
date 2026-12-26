@@ -126,3 +126,86 @@ impl StagedTreeOverlay {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::models::CloudNode;
+
+    fn make_file(id: &str, parent_id: &str, name: &str, trashed: bool) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "drv1".to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            mime_type: "video/x-matroska".to_string(),
+            is_dir: false,
+            size: 128,
+            md5_checksum: String::new(),
+            modified_time: 1,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed,
+        }
+    }
+
+    #[test]
+    fn find_surviving_siblings_batch_handles_empty_duplicates_excluded_and_trashed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("sib.db")).unwrap();
+        let bdb = db.blocking();
+        let mut ov = StagedTreeOverlay::default();
+
+        ov.upsert(make_file("alive_1", "p1", "ep1.mkv", false));
+        ov.upsert(make_file("trashed_1", "p2", "ep2.mkv", true));
+        ov.upsert(make_file("deleted_1", "p3", "ep3.mkv", false));
+        ov.mark_deleted_file("deleted_1".to_string());
+
+        let queries = vec![
+            (String::new(), "ep1.mkv".to_string(), "x".to_string()),
+            ("p1".to_string(), String::new(), "x".to_string()),
+            ("p1".to_string(), "ep1.mkv".to_string(), "other".to_string()),
+            ("p1".to_string(), "ep1.mkv".to_string(), "other".to_string()),
+            (
+                "p1".to_string(),
+                "ep1.mkv".to_string(),
+                "alive_1".to_string(),
+            ),
+            ("p2".to_string(), "ep2.mkv".to_string(), "other".to_string()),
+            ("p3".to_string(), "ep3.mkv".to_string(), "other".to_string()),
+        ];
+
+        let res = ov
+            .find_surviving_siblings_batch(&bdb, "drv1", &queries)
+            .unwrap();
+        assert_eq!(
+            res.get(&(String::new(), "ep1.mkv".to_string(), "x".to_string())),
+            Some(&false)
+        );
+        assert_eq!(
+            res.get(&("p1".to_string(), String::new(), "x".to_string())),
+            Some(&false)
+        );
+        assert_eq!(
+            res.get(&("p1".to_string(), "ep1.mkv".to_string(), "other".to_string())),
+            Some(&true)
+        );
+        assert_eq!(
+            res.get(&(
+                "p1".to_string(),
+                "ep1.mkv".to_string(),
+                "alive_1".to_string()
+            )),
+            Some(&false)
+        );
+        assert_eq!(
+            res.get(&("p2".to_string(), "ep2.mkv".to_string(), "other".to_string())),
+            Some(&false)
+        );
+        assert_eq!(
+            res.get(&("p3".to_string(), "ep3.mkv".to_string(), "other".to_string())),
+            Some(&false)
+        );
+    }
+}

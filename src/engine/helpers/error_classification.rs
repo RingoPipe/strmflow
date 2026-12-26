@@ -102,3 +102,78 @@ pub(crate) fn count_retryable_apply_errors(stats: &SyncExecutionStats) -> usize 
 pub(crate) fn has_retryable_apply_errors(stats: &SyncExecutionStats) -> bool {
     count_retryable_apply_errors(stats) > 0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_limit_and_quota_403_errors_remain_retryable() {
+        for msg in [
+            "HTTP 403 userRateLimitExceeded",
+            "status 403: Rate Limit Exceeded",
+            "403_rate_limit from pool",
+            "(403) downloadQuotaExceeded",
+            "HTTP 403 dailyLimitExceeded",
+            "quota exceeded while fetching metadata",
+        ] {
+            assert!(
+                !is_non_retryable_apply_error(msg),
+                "{msg} must be classified as retryable"
+            );
+        }
+    }
+
+    #[test]
+    fn permanent_http_os_and_policy_errors_are_non_retryable() {
+        for msg in [
+            "  元数据回传跳过：文件过大",
+            "本地新增元数据回传跳过：只读",
+            "unsafe relative path rejected",
+            "path escapes root directory",
+            "path traversal blocked",
+            "目标路径越界超出根目录",
+            "只读保护已启用",
+            "HTTP 403 insufficientFilePermissions",
+            "status 404 file not found",
+            "HTTP 410 gone",
+            "HTTP 451 unavailable for legal reasons",
+            "cannotDownloadAbusiveFile",
+            "domainPolicy restriction",
+            "ENAMETOOLONG: file name too long (os error 36)",
+            "The filename or extension is too long (os error 206)",
+            "invalid argument (os error 22)",
+            "read-only file system (os error 30)",
+            "Access is denied (os error 5)",
+            "No such file or directory (os error 2)",
+        ] {
+            assert!(
+                is_non_retryable_apply_error(msg),
+                "{msg} must be classified as non-retryable"
+            );
+        }
+    }
+
+    #[test]
+    fn transient_errors_are_counted_as_retryable() {
+        let mut stats = SyncExecutionStats::default();
+        assert_eq!(count_retryable_apply_errors(&stats), 0);
+        assert!(!has_retryable_apply_errors(&stats));
+
+        stats.errors = vec![
+            "HTTP 404 Not Found".to_string(),
+            "Permission denied (os error 13)".to_string(),
+        ];
+        assert_eq!(count_retryable_apply_errors(&stats), 0);
+        assert!(!has_retryable_apply_errors(&stats));
+
+        stats
+            .errors
+            .push("HTTP 503 Service Unavailable".to_string());
+        stats
+            .errors
+            .push("HTTP 403 userRateLimitExceeded".to_string());
+        assert_eq!(count_retryable_apply_errors(&stats), 2);
+        assert!(has_retryable_apply_errors(&stats));
+    }
+}

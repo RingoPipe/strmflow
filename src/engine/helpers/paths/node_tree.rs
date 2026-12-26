@@ -156,3 +156,79 @@ impl SyncCoordinator {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_node(id: &str, parent_id: &str, name: &str, is_dir: bool) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "drv1".to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".to_string()
+            } else {
+                "video/x-matroska".to_string()
+            },
+            is_dir,
+            size: if is_dir { 0 } else { 1024 },
+            md5_checksum: String::new(),
+            modified_time: 0,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn resolve_node_path_with_dir_cache_handles_orphan_empty_name_and_self_parent() {
+        let mut nodes = HashMap::new();
+        let root = make_node("drv1", "", "Root", true);
+        let sub = make_node("d1", "drv1", "Movies", true);
+        nodes.insert(root.id.clone(), root);
+        nodes.insert(sub.id.clone(), sub);
+        let mut cache = HashMap::new();
+
+        let self_parent_unnamed = make_node("f_self_empty", "f_self_empty", "", false);
+        assert_eq!(
+            SyncCoordinator::resolve_node_path_with_dir_cache(
+                &nodes,
+                &mut cache,
+                &self_parent_unnamed
+            ),
+            ("/_unresolved/f_self_empty".to_string(), 0)
+        );
+
+        let root_file = make_node("f_root", "", "a/b.mkv", false);
+        assert_eq!(
+            SyncCoordinator::resolve_node_path_with_dir_cache(&nodes, &mut cache, &root_file),
+            ("/a／b.mkv".to_string(), 1)
+        );
+
+        let orphan_file = make_node("f_orphan", "missing_dir", "ep1.mkv", false);
+        assert_eq!(
+            SyncCoordinator::resolve_node_path_with_dir_cache(&nodes, &mut cache, &orphan_file),
+            ("/ep1.mkv".to_string(), 1)
+        );
+
+        let orphan_unnamed = make_node("f_orphan_empty", "missing_dir", "", false);
+        assert_eq!(
+            SyncCoordinator::resolve_node_path_with_dir_cache(&nodes, &mut cache, &orphan_unnamed),
+            ("/_unresolved/f_orphan_empty".to_string(), 0)
+        );
+
+        let unnamed_in_dir = make_node("f_unnamed_in_dir", "d1", "", false);
+        assert_eq!(
+            SyncCoordinator::resolve_node_path_with_dir_cache(&nodes, &mut cache, &unnamed_in_dir),
+            ("/Root/Movies".to_string(), 2)
+        );
+
+        let normal = make_node("f_ok", "d1", "film.mkv", false);
+        assert_eq!(
+            SyncCoordinator::resolve_node_path_with_dir_cache(&nodes, &mut cache, &normal),
+            ("/Root/Movies/film.mkv".to_string(), 3)
+        );
+    }
+}

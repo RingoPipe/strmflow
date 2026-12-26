@@ -24,12 +24,11 @@ pub(super) fn collect_secondary_children(state: &DedupeGraphState, sec_id: &str)
     state
         .children_by_parent
         .get(sec_id)
-        .map(|cids| {
+        .map_or_else(Vec::new, |cids| {
             cids.iter()
                 .filter_map(|cid| state.nodes_map.get(cid).cloned())
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub(super) fn record_dir_merge_success(

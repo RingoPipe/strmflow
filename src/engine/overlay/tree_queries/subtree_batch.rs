@@ -184,3 +184,74 @@ impl StagedTreeOverlay {
         Ok(batched.remove(root_folder_id).unwrap_or_default())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_node(id: &str, parent_id: &str, name: &str, is_dir: bool) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "drv1".to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".to_string()
+            } else {
+                "video/x-matroska".to_string()
+            },
+            is_dir,
+            size: if is_dir { 0 } else { 42 },
+            md5_checksum: String::new(),
+            modified_time: 1,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn list_subtrees_batch_handles_empty_roots_duplicates_and_empty_folder() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("sub.db")).unwrap();
+        let bdb = db.blocking();
+        let mut ov = StagedTreeOverlay::default();
+
+        assert!(ov
+            .list_subtrees_files_with_rel_path_batch(&bdb, "drv1", &[])
+            .unwrap()
+            .is_empty());
+
+        ov.upsert(make_node("d_root", "drv1", "Root", true));
+        ov.upsert(make_node("d_sub", "d_root", "Sub", true));
+        ov.upsert(make_node("f1", "d_sub", "a/b.mkv", false));
+
+        let batched = ov
+            .list_subtrees_files_with_rel_path_batch(
+                &bdb,
+                "drv1",
+                &[
+                    "d_root".to_string(),
+                    "d_root".to_string(),
+                    "d_empty".to_string(),
+                ],
+            )
+            .unwrap();
+        assert_eq!(batched.len(), 2);
+        assert!(batched.get("d_empty").unwrap().is_empty());
+
+        let mut root_rels: Vec<String> = batched
+            .get("d_root")
+            .unwrap()
+            .iter()
+            .map(|(_, rel)| rel.clone())
+            .collect();
+        root_rels.sort();
+        assert_eq!(root_rels, vec!["Sub", "Sub/a／b.mkv"]);
+
+        assert!(ov
+            .list_subtree_files_with_rel_path(&bdb, "drv1", "d_empty")
+            .unwrap()
+            .is_empty());
+    }
+}
