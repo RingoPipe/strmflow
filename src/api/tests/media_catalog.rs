@@ -571,3 +571,81 @@ async fn test_http_media_catalog_poster_thumbnail_width_param_and_fallback() {
         .unwrap();
     assert_eq!(body_fallback.as_ref(), b"raw-non-image-fallback");
 }
+
+#[tokio::test]
+async fn test_http_media_catalog_query_rule_and_malformed_json_boundaries() {
+    let (_tmp, db, app) = build_test_app();
+    let token = db.load_config().unwrap().auth.api_token;
+
+    // Missing required task_id or invalid boolean/integer query parameters return 400.
+    for uri in [
+        "/api/media-catalog/entries",
+        "/api/media-catalog/entries?task_id=task-1&refresh=notabool",
+        "/api/media-catalog/poster?w=notanumber",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "uri={uri}");
+    }
+
+    // Rule validation rejects same src/dst task without dst_subpath, invalid cron, and malformed JSON.
+    for (label, body) in [
+        (
+            "same src/dst without dst_subpath",
+            json!({
+                "name": "Same Task Rule",
+                "src_task_id": "task-1",
+                "dst_task_id": "task-1",
+                "dst_subpath": "   "
+            })
+            .to_string(),
+        ),
+        (
+            "invalid cron expression",
+            json!({
+                "name": "Bad Cron Rule",
+                "src_task_id": "task-1",
+                "dst_task_id": "task-2",
+                "cron_expr": "not-a-valid-cron"
+            })
+            .to_string(),
+        ),
+        ("malformed json", "{invalid-json".to_string()),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(build_json_request(
+                "POST",
+                "/api/media-catalog/rules",
+                Some(&token),
+                body,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "case={label}");
+    }
+
+    // Deleting a non-existent migration rule returns 404 Not Found.
+    let del_missing = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/media-catalog/rules/non-existent-rule")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_missing.status(), StatusCode::NOT_FOUND);
+}

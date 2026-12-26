@@ -7,16 +7,11 @@ use axum::http::Request;
 use axum::response::Response;
 use std::path::Path;
 
-pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Database, Router) {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let db = crate::db::Database::open(&tmp.path().join("api_test.db")).unwrap();
-    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
-    let dispatcher = IntegrationDispatcher::new().unwrap();
-    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher).with_disk_logging_disabled();
+fn assemble_test_api_state(coord: SyncCoordinator, import_root: PathBuf) -> ApiState {
     let workflow_webhook_semaphore = coord.workflow_semaphore();
     let blocking_fs_semaphore = coord.blocking_fs_semaphore();
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let state = ApiState {
+    ApiState {
         coord,
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
@@ -26,10 +21,10 @@ pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Databas
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
         login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
         login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
-        metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
-        metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
-        import_root: crate::path_utils::canonicalize_clean(tmp.path())
-            .unwrap_or_else(|_| tmp.path().to_path_buf()),
+        metrics_handle: crate::metrics::install_prometheus_recorder()
+            .expect("install test prometheus recorder"),
+        metrics_overrides: MetricsRuntimeOverrides::default(),
+        import_root,
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
@@ -39,9 +34,36 @@ pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Databas
             ARCHIVE_DOWNLOAD_CONCURRENCY,
         )),
         shutdown_rx,
-    };
+    }
+}
+
+pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Database, Router) {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = crate::db::Database::open(&tmp.path().join("api_test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher).with_disk_logging_disabled();
+    let import_root = crate::path_utils::canonicalize_clean(tmp.path())
+        .unwrap_or_else(|_| tmp.path().to_path_buf());
+    let state = assemble_test_api_state(coord, import_root);
     let app = build_router(state);
     (tmp, db, app)
+}
+
+pub(in crate::api) fn build_json_request(
+    method: &str,
+    uri: &str,
+    bearer_token: Option<&str>,
+    body: impl Into<Body>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(token) = bearer_token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    builder.body(body.into()).unwrap()
 }
 
 pub(in crate::api) async fn read_json_body(resp: Response) -> serde_json::Value {
@@ -87,33 +109,7 @@ pub(in crate::api) fn build_test_api_state_with_gdrive_urls(
     };
     let import_root =
         crate::path_utils::canonicalize_clean(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf());
-    let workflow_webhook_semaphore = coord.workflow_semaphore();
-    let blocking_fs_semaphore = coord.blocking_fs_semaphore();
-    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    ApiState {
-        coord,
-        webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
-        webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
-        webhook_grace: Arc::new(Mutex::new(WebhookGraceState::default())),
-        oauth_states: Arc::new(Mutex::new(HashMap::new())),
-        allowed_local_roots: Vec::new(),
-        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
-        login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-        login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
-        metrics_handle: crate::metrics::install_prometheus_recorder()
-            .expect("install test prometheus recorder"),
-        metrics_overrides: MetricsRuntimeOverrides::default(),
-        import_root,
-        sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            SYNC_ALL_INCREMENTAL_CONCURRENCY,
-        )),
-        workflow_webhook_semaphore,
-        blocking_fs_semaphore,
-        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            ARCHIVE_DOWNLOAD_CONCURRENCY,
-        )),
-        shutdown_rx,
-    }
+    assemble_test_api_state(coord, import_root)
 }
 
 pub(in crate::api) fn sample_sync_task(id: &str, strm_output_dir: &str) -> SyncTask {

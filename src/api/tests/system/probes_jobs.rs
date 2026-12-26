@@ -756,3 +756,62 @@ async fn test_system_status_and_metrics_expose_log_writer_drops_and_errors() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_jobs_control_and_history_http_error_and_auth_boundaries() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "jobs-boundary-token".into();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    // Protected job and history routes must reject unauthenticated requests with 401.
+    for (method, uri) in [
+        ("GET", "/api/jobs/active"),
+        ("GET", "/api/history"),
+        ("POST", "/api/jobs/non-existent/pause"),
+        ("POST", "/api/jobs/non-existent/resume"),
+        ("POST", "/api/jobs/non-existent/cancel"),
+    ] {
+        let (status, _, _) = call_router(
+            state.clone(),
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+
+    // Pausing, resuming, or cancelling a missing job returns 400 with a JSON error field.
+    for action in ["pause", "resume", "cancel"] {
+        let uri = format!("/api/jobs/missing-job-404/{action}");
+        let (status, _, body) = call_router(
+            state.clone(),
+            Request::builder()
+                .method("POST")
+                .uri(&uri)
+                .header(header::AUTHORIZATION, "Bearer jobs-boundary-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "action={action} body={body}"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            parsed
+                .get("error")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty()),
+            "expected non-empty JSON error for {uri}, got {body}"
+        );
+    }
+
+    state.coord.shutdown_log_writer().await;
+}

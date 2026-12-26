@@ -602,3 +602,45 @@ async fn test_probe_pool_drive_roles_drop_and_shutdown_abort_probes() {
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn test_pool_http_not_found_and_validation_boundaries() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let token = db.load_config().unwrap().auth.api_token;
+
+    // Empty pool name and malformed JSON payload return 400 Bad Request.
+    for (label, body) in [
+        ("empty name", json!({ "name": "   " }).to_string()),
+        ("malformed json", "{invalid".to_string()),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(build_json_request("POST", "/api/pools", Some(&token), body))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "case={label}");
+    }
+
+    // Operations targeting a missing pool ID return 404 Not Found.
+    for (method, uri) in [
+        ("POST", "/api/pools/no-such-pool/reset-health"),
+        ("POST", "/api/pools/no-such-pool/test"),
+        ("GET", "/api/pools/no-such-pool/sa-emails"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+}

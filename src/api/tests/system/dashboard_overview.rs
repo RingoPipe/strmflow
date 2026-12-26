@@ -742,3 +742,111 @@ async fn test_get_dashboard_media_limit_clamping_and_bad_request() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_overview_health_signals_full_vs_summary_and_bad_query() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "overview-health-token".into();
+    cfg.health_monitor.watch_expiry_warn_hours = 12;
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let expiring_ms = (Utc::now() + chrono::Duration::hours(2)).timestamp_millis();
+    state
+        .coord
+        .db
+        .upsert_drive(&DriveRecord {
+            drive_id: "drv-expiring-watch".into(),
+            account_id: "acc-1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Expiring Watch Drive".into(),
+            remark: String::new(),
+            is_team_drive: false,
+            start_page_token: "100".into(),
+            watch_channel_id: "ch-expiring".into(),
+            watch_resource_id: "res-expiring".into(),
+            watch_expiration: Some(expiring_ms),
+            total_nodes: 10,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".into(),
+        })
+        .await
+        .unwrap();
+
+    let failed_run = WorkflowRunRecord {
+        id: "wf-run-failed-1".into(),
+        workflow_id: "wf-1".into(),
+        workflow_name: "Nightly Pipeline".into(),
+        trigger_source: "manual".into(),
+        status: "failed".into(),
+        started_at: Utc::now(),
+        duration_ms: 120,
+        node_runs: Vec::new(),
+        summary: "simulated step failure".into(),
+    };
+    state
+        .coord
+        .db
+        .append_workflow_run(&failed_run)
+        .await
+        .unwrap();
+
+    // Full overview includes health signals (watch_alerts and recent_failed_workflows).
+    let (st_full, _, body_full) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("GET")
+            .uri("/api/overview")
+            .header(header::AUTHORIZATION, "Bearer overview-health-token")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_full, StatusCode::OK, "body={body_full}");
+    let full_json: serde_json::Value = serde_json::from_str(&body_full).unwrap();
+    assert_eq!(full_json["watch_alerts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        full_json["watch_alerts"][0]["drive_id"],
+        "drv-expiring-watch"
+    );
+    assert_eq!(full_json["recent_failed_workflows"], 1);
+
+    // Summary mode omits heavy health alert arrays and workflow failure counts.
+    let (st_summary, _, body_summary) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("GET")
+            .uri("/api/overview?summary=true")
+            .header(header::AUTHORIZATION, "Bearer overview-health-token")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_summary, StatusCode::OK, "body={body_summary}");
+    let summary_json: serde_json::Value = serde_json::from_str(&body_summary).unwrap();
+    assert!(summary_json["watch_alerts"].as_array().unwrap().is_empty());
+    assert_eq!(summary_json["recent_failed_workflows"], 0);
+
+    // Malformed boolean query parameter returns 400 Bad Request.
+    let (st_bad, _, _) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("GET")
+            .uri("/api/overview?summary=notabool")
+            .header(header::AUTHORIZATION, "Bearer overview-health-token")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+
+    state.coord.shutdown_log_writer().await;
+}

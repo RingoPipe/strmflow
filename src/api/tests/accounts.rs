@@ -1101,3 +1101,44 @@ async fn test_accounts_cleanup_validation_remove_from_pool_and_redaction() {
     let updated_pool = db.get_pool("pool-clean-1").await.unwrap().unwrap();
     assert_eq!(updated_pool.account_ids, vec!["acc-redacted-2".to_string()]);
 }
+
+#[tokio::test]
+async fn test_account_http_malformed_payload_and_delete_boundaries() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let token = db.load_config().unwrap().auth.api_token;
+
+    for uri in [
+        "/api/accounts",
+        "/api/accounts/audit",
+        "/api/accounts/cleanup-invalid",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(build_json_request(
+                "POST",
+                uri,
+                Some(&token),
+                "{malformed-json",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "uri={uri}");
+    }
+
+    // Deleting a non-existent account is idempotent and returns 200 OK.
+    let del_resp = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/accounts/non-existent-account")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    assert_eq!(read_json_body(del_resp).await["ok"], true);
+}

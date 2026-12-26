@@ -1105,3 +1105,184 @@ async fn test_emby_audit_and_inspect_validation_boundaries() {
         .unwrap();
     assert_eq!(unmatched_url_inspect.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn test_jellyfin_strm_audit_contract_and_force_refresh_boundaries() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let strm_root = tmp.path().join("strm");
+    let movies_dir = strm_root.join("Movies");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&movies_dir).unwrap();
+
+    let indexed_strm = movies_dir.join("Indexed.strm");
+    let unindexed_strm = movies_dir.join("Unindexed.strm");
+    let invalid_strm = movies_dir.join("Broken.strm");
+    std::fs::write(&indexed_strm, "https://cdn.example/Indexed.mkv\n").unwrap();
+    std::fs::write(&unindexed_strm, "https://cdn.example/Unindexed.mkv\n").unwrap();
+    std::fs::write(&invalid_strm, "   \n").unwrap();
+
+    let indexed_path_for_srv = indexed_strm.to_string_lossy().to_string();
+    let ghost_path_for_srv = movies_dir.join("Ghost.strm").to_string_lossy().to_string();
+
+    let mock_jf = Router::new()
+        .route(
+            "/Library/VirtualFolders",
+            axum::routing::get(|| async {
+                Json(json!([{
+                    "Name": "Movies",
+                    "ItemId": "lib-movies",
+                    "Locations": ["/strm/Movies"]
+                }]))
+            }),
+        )
+        .route(
+            "/Items",
+            axum::routing::get(move || {
+                let indexed = indexed_path_for_srv.clone();
+                let ghost = ghost_path_for_srv.clone();
+                async move {
+                    Json(json!({
+                        "TotalRecordCount": 2,
+                        "Items": [
+                            { "Id": "jf-1", "Name": "Indexed", "Type": "Movie", "Path": indexed },
+                            { "Id": "jf-2", "Name": "Ghost", "Type": "Movie", "Path": ghost }
+                        ]
+                    }))
+                }
+            }),
+        );
+    let jf_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let jf_addr = jf_listener.local_addr().unwrap();
+    let jf_handle = tokio::spawn(async move {
+        let _ = axum::serve(jf_listener, mock_jf).await;
+    });
+
+    let mock_err_srv = Router::new().route(
+        "/Items",
+        axum::routing::get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+    );
+    let err_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let err_addr = err_listener.local_addr().unwrap();
+    let err_handle = tokio::spawn(async move {
+        let _ = axum::serve(err_listener, mock_err_srv).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.server.block_private_outbound = false;
+    cfg.strm_defaults.default_strm_output_root = strm_root.to_string_lossy().to_string();
+    cfg.emby_servers = vec![
+        EmbyServerConfig {
+            id: "jf-audit-srv".to_string(),
+            name: "Jellyfin Audit".to_string(),
+            server_type: MediaServerType::Jellyfin,
+            enabled: true,
+            host: format!("http://{}", jf_addr),
+            public_host: String::new(),
+            api_key: "jf-secret-key".to_string(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: Vec::new(),
+        },
+        EmbyServerConfig {
+            id: "jf-err-srv".to_string(),
+            name: "Broken Jellyfin".to_string(),
+            server_type: MediaServerType::Jellyfin,
+            enabled: true,
+            host: format!("http://{}", err_addr),
+            public_host: String::new(),
+            api_key: "jf-secret-key".to_string(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: Vec::new(),
+        },
+    ];
+    let token = cfg.auth.api_token.clone();
+    let mut state = build_test_api_state(&data_dir, &cfg);
+    state.allowed_local_roots = vec![strm_root.clone()];
+    let task = sample_sync_task("task-jf-audit", &strm_root.to_string_lossy());
+    state.coord.db.upsert_task(&task).await.unwrap();
+
+    // End-to-end Jellyfin STRM audit returns structured counts and categories.
+    let (ok_status, _, ok_body) = call_router(
+        state.clone(),
+        build_json_request(
+            "POST",
+            "/api/emby/jf-audit-srv/audit",
+            Some(&token),
+            r#"{"task_id":"task-jf-audit","check_302":false}"#,
+        ),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::OK, "body={ok_body}");
+    let report: serde_json::Value = serde_json::from_str(&ok_body).unwrap();
+    assert_eq!(report["server_item_count"], 2);
+    assert_eq!(report["local_strm_count"], 3);
+    assert_eq!(report["ghost_server_items"].as_array().unwrap().len(), 1);
+    assert_eq!(report["unindexed_local_strms"].as_array().unwrap().len(), 1);
+    assert_eq!(report["invalid_strm_files"].as_array().unwrap().len(), 1);
+
+    // Malformed JSON payload must be rejected with 400 Bad Request.
+    let (malformed_status, _, _) = call_router(
+        state.clone(),
+        build_json_request(
+            "POST",
+            "/api/emby/jf-audit-srv/audit",
+            Some(&token),
+            "{bad-json",
+        ),
+    )
+    .await;
+    assert_eq!(malformed_status, StatusCode::BAD_REQUEST);
+
+    // Upstream 500 error from Jellyfin must map to 400 Bad Request without leaking API key.
+    let (upstream_err_status, _, upstream_err_body) = call_router(
+        state.clone(),
+        build_json_request(
+            "POST",
+            "/api/emby/jf-err-srv/audit",
+            Some(&token),
+            r#"{"check_302":false}"#,
+        ),
+    )
+    .await;
+    assert_eq!(upstream_err_status, StatusCode::BAD_REQUEST);
+    assert!(!upstream_err_body.contains("jf-secret-key"));
+
+    // Force refresh in subtitles_only mode without any subtitle sync flag must return 400.
+    let (sub_status, _, _) = call_router(
+        state.clone(),
+        build_json_request(
+            "POST",
+            "/api/emby/force-refresh",
+            Some(&token),
+            json!({
+                "target_path": "/strm/Movies",
+                "refresh_mode": "subtitles_only",
+                "sync_external_subtitles": false,
+                "extract_missing_media_info": false
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(sub_status, StatusCode::BAD_REQUEST);
+
+    // Malformed JSON on force-refresh must return 400 Bad Request.
+    let (bad_refresh_status, _, _) = call_router(
+        state.clone(),
+        build_json_request("POST", "/api/emby/force-refresh", Some(&token), "{invalid"),
+    )
+    .await;
+    assert_eq!(bad_refresh_status, StatusCode::BAD_REQUEST);
+
+    jf_handle.abort();
+    err_handle.abort();
+    state.coord.shutdown_log_writer().await;
+}
