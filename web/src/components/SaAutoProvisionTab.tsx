@@ -33,22 +33,28 @@ export function SaAutoProvisionTab(props: SaAutoProvisionTabProps) {
     : formatSaProvisionReceiptSummary(ctrl.report);
 
   return (
-    <div className="relative space-y-4" aria-busy={isBusy || undefined}>
-      <SaProvisionToolbar
-        clientId={ctrl.selectedGcpAccount?.client_id || ''}
-        highlightOrgGroup={ctrl.authMode === 'org_group'}
-        gcpApiError={ctrl.gcpApiError}
-        showHostApiLinks={ctrl.showHostApiLinks}
-        onToggleHostApiLinks={handleToggleHostApiLinks}
-        onDismissHostApiLinks={handleDismissHostApiLinks}
-        onOpenAddOAuth={props.onOpenAddOAuth}
-      />
+    <div className="relative">
+      <div className="space-y-4" aria-busy={isBusy || undefined}>
+        <SaProvisionToolbar
+          clientId={ctrl.selectedGcpAccount?.client_id || ''}
+          highlightOrgGroup={ctrl.authMode === 'org_group'}
+          gcpApiError={ctrl.gcpApiError}
+          showHostApiLinks={ctrl.showHostApiLinks}
+          onToggleHostApiLinks={handleToggleHostApiLinks}
+          onDismissHostApiLinks={handleDismissHostApiLinks}
+          onOpenAddOAuth={props.onOpenAddOAuth}
+        />
 
-      <SaSourceConfigPanel ctrl={ctrl} pools={props.pools} onOpenAddOAuth={props.onOpenAddOAuth} />
+        <SaSourceConfigPanel
+          ctrl={ctrl}
+          pools={props.pools}
+          onOpenAddOAuth={props.onOpenAddOAuth}
+        />
 
-      <SaAuthExecutionPanel ctrl={ctrl} />
+        <SaAuthExecutionPanel ctrl={ctrl} />
 
-      {ctrl.report && <SaProvisionReceipt report={ctrl.report} />}
+        {ctrl.report && <SaProvisionReceipt report={ctrl.report} />}
+      </div>
 
       <LiveStatus visuallyHidden className="!mt-0" message={liveStatusMessage} />
     </div>

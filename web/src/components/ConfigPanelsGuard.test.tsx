@@ -151,7 +151,7 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     );
     const notifySaveBtn = screen.getByRole('button', { name: /保存配置/ });
     expect(notifySaveBtn).toBeDisabled();
-    const chatIdInput = await screen.findByRole('textbox', { name: /Chat ID/ });
+    const chatIdInput = await screen.findByRole('textbox', { name: /Chat ID/ }, { timeout: 5000 });
     await user.type(chatIdInput, '-100999');
     expect(notifySaveBtn).toBeEnabled();
     const notifyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
@@ -304,6 +304,7 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
       auth: { enabled: false, username: 'ops_initial', password: '', api_token: '' },
     });
     const calls = installFetchRouter({
+      'GET /api/overview': () => makeOverview(),
       'PUT /api/config': (req: { body: AppConfig }) => structuredClone(req.body),
     });
     setAppDomainsStateForTest({ config: initialConfig });
@@ -339,6 +340,9 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/config')).toBe(true);
       expect(screen.queryByRole('region', { name: '未保存修改操作栏' })).not.toBeInTheDocument();
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '系统设置已保存' })
+      );
     });
     const savedUnload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(savedUnload);

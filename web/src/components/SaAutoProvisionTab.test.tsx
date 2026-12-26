@@ -173,10 +173,11 @@ describe('SaAutoProvisionTab', () => {
 
     await user.click(screen.getByRole('button', { name: /签发.*SA/ }));
 
-    const root = container.firstElementChild;
+    const busyRegion = container.firstElementChild?.firstElementChild;
     const liveStatus = screen.getByRole('status');
     await waitFor(() => {
-      expect(root).toHaveAttribute('aria-busy', 'true');
+      expect(busyRegion).toHaveAttribute('aria-busy', 'true');
+      expect(busyRegion?.contains(liveStatus)).toBe(false);
       expect(liveStatus).toHaveTextContent('正在执行 SA 签发与授权...');
     });
 
@@ -185,9 +186,14 @@ describe('SaAutoProvisionTab', () => {
     });
 
     expect(await screen.findByText('已签发 2 个 SA 密钥并授权')).toBeInTheDocument();
-    expect(root).not.toHaveAttribute('aria-busy');
+    await waitFor(() => {
+      expect(busyRegion).not.toHaveAttribute('aria-busy');
+      expect(liveStatus).toHaveTextContent('执行回执已完成');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '全自动 SA 签发/授权流程执行完成' })
+      );
+    });
     expect(liveStatus).toHaveClass('sr-only', '!mt-0');
-    expect(liveStatus).toHaveTextContent('执行回执已完成');
 
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
@@ -251,12 +257,14 @@ describe('SaAutoProvisionTab', () => {
 
     expect(await screen.findByText('已手动停止')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('403 Forbidden: drive permission denied');
-    expect(getToasts()).toContainEqual(
-      expect.objectContaining({
-        type: 'info',
-        text: '任务已结束，共 1 条告警或错误，请查看下方回执',
-      })
-    );
+    await waitFor(() => {
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'info',
+          text: '任务已结束，共 1 条告警或错误，请查看下方回执',
+        })
+      );
+    });
 
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
