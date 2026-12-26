@@ -430,4 +430,27 @@ describe('useDriveDedupe', () => {
     );
     expect(triggerJobPoll).toHaveBeenCalledTimes(2);
   });
+
+  it('ignores runDedupeAction when dupDriveId is empty', async () => {
+    const runSpy = vi.spyOn(drivesApi, 'runDriveDedupe');
+    const startSpy = vi.spyOn(drivesApi, 'startDriveDedupe');
+
+    const { result } = renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: '',
+          activeJobs: [],
+          onSwitchToDuplicatesTab: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await act(async () => {
+      await result.current.runDedupeAction(true);
+      await result.current.runDedupeAction(false);
+    });
+
+    expect(runSpy).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
 });

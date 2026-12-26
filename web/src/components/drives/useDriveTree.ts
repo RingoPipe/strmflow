@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useJobPollTrigger } from '../../hooks/useJobPollTrigger';
 import { refreshDrivesDomain } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';
@@ -28,12 +28,14 @@ export function useDriveTree({
 }: UseDriveTreeParams) {
   const [subTab, setSubTab] = useState<DriveSubTab>('list');
   const { triggerNow: triggerJobPoll, schedulePoll: scheduleJobPoll } = useJobPollTrigger();
+  const switchToTreeTab = useCallback(() => setSubTab('tree'), []);
+  const switchToDuplicatesTab = useCallback(() => setSubTab('duplicates'), []);
 
   const initialDriveId = drives[0]?.drive_id || '';
   const modalState = useDriveModalState({ accounts });
   const folderBrowser = useDriveFolderBrowser({
     initialDriveId,
-    onSwitchToTreeTab: () => setSubTab('tree'),
+    onSwitchToTreeTab: switchToTreeTab,
   });
   const jobs = useDriveJobs({ activeJobs });
   const dedupe = useDriveDedupe({
@@ -41,7 +43,7 @@ export function useDriveTree({
     activeJobs,
     presetDupDriveId,
     onClearPresetDupDriveId,
-    onSwitchToDuplicatesTab: () => setSubTab('duplicates'),
+    onSwitchToDuplicatesTab: switchToDuplicatesTab,
   });
 
   return {

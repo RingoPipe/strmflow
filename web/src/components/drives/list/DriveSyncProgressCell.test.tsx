@@ -108,5 +108,23 @@ describe('DriveSyncProgressCell', () => {
     expect(indeterminateBar).not.toHaveAttribute('aria-valuenow');
     expect(indeterminateBar).toHaveAttribute('aria-valuetext', '拉取目录节点中');
     expect(indeterminate.container.querySelector('.animate-pulse')).toBeInTheDocument();
+    indeterminate.unmount();
+
+    const fallbackPaused = renderCell({
+      totalNodes: 100,
+      activeJob: makeJob({
+        action_label: '',
+        phase: '',
+        processed: 10,
+        total: 0,
+        state: 'paused',
+      }),
+      progress: { hasTotal: false, percent: null },
+      jobsFetchedAt: now,
+    });
+
+    const fallbackBar = screen.getByRole('progressbar', { name: '同步进度' });
+    expect(fallbackBar).not.toHaveAttribute('aria-valuetext');
+    expect(fallbackPaused.container.querySelector('.bg-indicator-warn')).toBeInTheDocument();
   });
 });

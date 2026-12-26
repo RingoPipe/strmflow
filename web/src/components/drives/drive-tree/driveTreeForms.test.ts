@@ -71,5 +71,23 @@ describe('driveTreeForms', () => {
       pull_concurrency: 0,
       pull_stream_cap: 0,
     });
+
+    const openList = makeDrive({
+      drive_id: 'ol-1',
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify({
+        host: 'http://127.0.0.1:5244',
+        root_path: '/Movies',
+        qps_limit: 5,
+      }),
+    });
+    expect(createEditDriveState(openList)).toMatchObject({
+      provider_type: 'open_list',
+      openlist_config: expect.objectContaining({
+        host: 'http://127.0.0.1:5244',
+        root_path: '/Movies',
+        qps_limit: 5,
+      }),
+    });
   });
 });

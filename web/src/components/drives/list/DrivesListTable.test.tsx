@@ -4,6 +4,7 @@ import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../../types/common';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
+import * as mediaQuery from '../../../hooks/useMediaQuery';
 import * as streamCalibration from '../../../utils/streamCalibration';
 import * as driveListHelpers from './driveListHelpers';
 import { DrivesListTable } from './DrivesListTable';
@@ -149,6 +150,81 @@ describe('DrivesListTable', () => {
       expect(indexSpy).toHaveBeenCalledTimes(1);
       expect(metaSpy).toHaveBeenCalledTimes(drives.length);
       expect(screen.getByText('写入索引中')).toBeInTheDocument();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('renders mobile empty state and DriveMobileCard with active/pending jobs, watch badge, and remark action', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(mediaQuery, 'useIsMobile').mockReturnValue(true);
+
+    try {
+      const actions = makeActions();
+      const { rerender } = render(
+        <DrivesListTable
+          drives={[]}
+          accounts={[]}
+          pools={[]}
+          driveJobById={new Map()}
+          pendingJobs={{}}
+          jobsFetchedAt={Date.now()}
+          actions={actions}
+        />
+      );
+
+      expect(screen.getByText('暂未添加网盘')).toBeInTheDocument();
+      expect(screen.queryByRole('table')).not.toBeInTheDocument();
+
+      const watchAcc = makeAccount({ id: 'acc-watch', name: 'Push Watcher' });
+      const drive = makeDrive({
+        drive_id: 'drv-mob',
+        drive_name: 'Mobile Drive',
+        account_id: 'acc-1',
+        watch_account_id: 'acc-watch',
+        pool_id: 'pool-1',
+        watch_channel_id: 'ch-1',
+        start_page_token: '777',
+        total_nodes: 550,
+        remark: 'mobile note',
+      });
+      const activeJob: ActiveJob = {
+        id: 'job-mob',
+        kind: 'tree_pull',
+        target_id: 'drv-mob',
+        target_name: 'Mobile Drive',
+        action_label: '全量拉取',
+        phase: '扫描中',
+        processed: 50,
+        total: 100,
+        started_at: '2026-01-01T00:00:00Z',
+        elapsed_seconds: 8,
+        state: 'running',
+        can_pause: true,
+        can_cancel: true,
+      };
+
+      rerender(
+        <DrivesListTable
+          drives={[drive]}
+          accounts={[makeAccount({ id: 'acc-1', name: 'Primary OAuth' }), watchAcc]}
+          pools={[makePool({ id: 'pool-1', name: 'SA Pool 1', account_ids: ['acc-1'] })]}
+          driveJobById={new Map([['drv-mob', activeJob]])}
+          pendingJobs={{}}
+          jobsFetchedAt={Date.now()}
+          actions={actions}
+        />
+      );
+
+      const card = screen.getByTestId('drive-mobile-card-drv-mob');
+      expect(card).toHaveClass('sf-row-selected');
+      expect(screen.getByText('扫描中')).toBeInTheDocument();
+      expect(screen.getByText('游标 #777')).toBeInTheDocument();
+      expect(screen.getByText('Push：Push Watcher')).toBeInTheDocument();
+      expect(screen.getByText(/载体：SA Pool 1/)).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: '备注：mobile note' }));
+      expect(actions.onEditDrive).toHaveBeenCalledWith(drive);
     } finally {
       vi.restoreAllMocks();
     }

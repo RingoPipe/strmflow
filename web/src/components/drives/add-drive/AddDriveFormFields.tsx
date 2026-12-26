@@ -33,7 +33,8 @@ export function AddDriveFormFields({
         <FieldSelect
           value={newDrive.provider_type}
           onChange={(e) => {
-            const nextProvider = e.target.value as CloudProviderType;
+            const nextProvider: CloudProviderType =
+              e.target.value === 'open_list' ? 'open_list' : 'google_drive';
             onChange({
               ...newDrive,
               provider_type: nextProvider,

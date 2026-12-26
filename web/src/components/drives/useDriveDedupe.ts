@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ActiveJob } from '../../types/common';
 import type {
   DriveDedupeOptions,
@@ -34,6 +34,16 @@ export function useDriveDedupe({
   >('all');
   const [loadingDup, setLoadingDup] = useState(false);
   const dupAbortRef = useRef<AbortController | null>(null);
+  const onSwitchToDuplicatesTabRef = useRef(onSwitchToDuplicatesTab);
+  const onClearPresetDupDriveIdRef = useRef(onClearPresetDupDriveId);
+
+  useEffect(() => {
+    onSwitchToDuplicatesTabRef.current = onSwitchToDuplicatesTab;
+  }, [onSwitchToDuplicatesTab]);
+
+  useEffect(() => {
+    onClearPresetDupDriveIdRef.current = onClearPresetDupDriveId;
+  }, [onClearPresetDupDriveId]);
 
   useEffect(() => {
     return () => {
@@ -46,14 +56,14 @@ export function useDriveDedupe({
   const [runningDedupe, setRunningDedupe] = useState(false);
   const [dedupeReport, setDedupeReport] = useState<DriveDedupeReport | null>(null);
 
-  const loadDuplicates = async (did: string) => {
+  const loadDuplicates = useCallback(async (did: string) => {
     if (!did) return;
     dupAbortRef.current?.abort();
     const ctrl = new AbortController();
     dupAbortRef.current = ctrl;
     setLoadingDup(true);
     setDupDriveId(did);
-    onSwitchToDuplicatesTab();
+    onSwitchToDuplicatesTabRef.current();
     try {
       const summary = await drivesApi.inspectDuplicates(did, { signal: ctrl.signal });
       if (dupAbortRef.current !== ctrl) return;
@@ -66,15 +76,14 @@ export function useDriveDedupe({
         setLoadingDup(false);
       }
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (presetDupDriveId) {
       void loadDuplicates(presetDupDriveId);
-      onClearPresetDupDriveId?.();
+      onClearPresetDupDriveIdRef.current?.();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [presetDupDriveId]);
+  }, [presetDupDriveId, loadDuplicates]);
 
   const prevDedupeTargetsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -92,8 +101,7 @@ export function useDriveDedupe({
         void loadDuplicates(dupDriveId);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeJobs, dupDriveId]);
+  }, [activeJobs, dupDriveId, loadDuplicates]);
 
   const runDedupeAction = async (dryRun: boolean) => {
     if (!dupDriveId) return;

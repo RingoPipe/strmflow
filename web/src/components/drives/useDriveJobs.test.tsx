@@ -92,6 +92,11 @@ describe('useDriveJobs', () => {
     expect(result.current.pendingJobs['drv-3']).toBeUndefined();
     expect(result.current.pendingJobs['drv-2']).toEqual({ label: '增量中', startedAt: 100_000 });
 
+    // Rerender with an unrelated active job before timeout -> pendingJobs stays unchanged
+    const prevPendingRef = result.current.pendingJobs;
+    rerender({ activeJobs: [makeJob({ target_id: 'drv-other', kind: 'drive_inc' })] });
+    expect(result.current.pendingJobs).toBe(prevPendingRef);
+
     // Advance clock past 15s and rerender with new activeJobs reference
     nowSpy.mockReturnValue(116_000);
     rerender({ activeJobs: [] });

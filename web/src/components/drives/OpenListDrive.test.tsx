@@ -391,4 +391,65 @@ describe('OpenList drive UI support', () => {
     await user.click(screen.getByRole('button', { name: '备注：115 mount' }));
     expect(onEditDrive).toHaveBeenCalledWith(olDrive);
   });
+
+  it('handles OpenList empty version fallback, empty host/root_path carrier fallback, and Google account_id reconciliation', async () => {
+    const user = userEvent.setup();
+    const testSpy = vi.spyOn(drivesApi, 'testSource').mockResolvedValueOnce({
+      ok: true,
+      provider_type: 'open_list',
+      version: '',
+      root_path: '/',
+      sample_entries: 0,
+      message: '已连通',
+    });
+
+    render(
+      <OpenListConfigFields
+        config={{ ...createDefaultOpenListConfig(), host: 'http://127.0.0.1:5244' }}
+        onChange={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /测试 OpenList 连接/ }));
+    expect(await screen.findByText('已连通（版本 未知，抽样 0 项）')).toBeInTheDocument();
+    testSpy.mockRestore();
+
+    const emptyOlDrive = makeDrive({
+      drive_id: 'ol-empty',
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify({ host: '', root_path: '' }),
+    });
+    const meta = resolveDriveCarrierMeta(emptyOlDrive, [], []);
+    expect(meta.accountName).toBe('OpenList 未配置地址');
+    expect(meta.carrierBadge?.label).toContain('根目录 /');
+
+    const googleDrive = makeDrive({ drive_id: 'drv-g', account_id: 'acc-1' });
+    const googleDraft: EditDriveDraft = {
+      original: googleDrive,
+      provider_type: 'google_drive',
+      openlist_config: createDefaultOpenListConfig(),
+      account_id: 'acc-1',
+      watch_account_id: '',
+      pool_id: '',
+      pull_concurrency_mode: 'auto',
+      pull_concurrency: 0,
+      pull_stream_cap: 0,
+      drive_name: 'Google Drive',
+      remark: '',
+    };
+    expect(validateEditDriveDraft({ ...googleDraft, account_id: '' })).toEqual({
+      account_id: '请选择所属授权账号',
+    });
+    const withAccErr = reconcileEditDriveFieldErrors({}, googleDraft, {
+      ...googleDraft,
+      account_id: '',
+    });
+    expect(withAccErr.account_id).toBe('请选择所属授权账号');
+    const clearedAccErr = reconcileEditDriveFieldErrors(
+      withAccErr,
+      { ...googleDraft, account_id: '' },
+      googleDraft
+    );
+    expect(clearedAccErr.account_id).toBeUndefined();
+  });
 });

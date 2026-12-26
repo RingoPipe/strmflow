@@ -592,4 +592,50 @@ describe('DrivesPanel', () => {
     expect(within(importDialog2).getByLabelText(/SQLite 路径/)).toHaveValue('');
     expect(within(importDialog2).getByLabelText(/绑定账号/)).toHaveValue('acc-1');
   });
+
+  it('falls back to activeJobsStore when props are omitted and handles empty-drive tab switches and presetDupDriveId', async () => {
+    const user = userEvent.setup();
+    const onClearPresetDupDriveId = vi.fn();
+    const calls = installFetchRouter({
+      'GET /api/drives/drv-preset/duplicates': () => makeDuplicateSummary(),
+    });
+
+    setAppDomainsStateForTest({
+      drives: [],
+      accounts: [makeAccount()],
+      pools: [],
+      accountDriveRoles: [],
+    });
+
+    const { rerender } = render(
+      <ConfirmProvider>
+        <DrivesPanel onCreateTaskFromFolders={vi.fn()} />
+      </ConfirmProvider>
+    );
+
+    // Switching to tree and duplicates with 0 drives should not trigger API calls
+    await user.click(screen.getByRole('tab', { name: /目录树浏览与选目录/ }));
+    expect(await screen.findByText('网盘目录树')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: /重名检测与整合/ }));
+    expect(await screen.findByText('同目录重名项')).toBeInTheDocument();
+    expect(calls).toHaveLength(0);
+
+    // Passing presetDupDriveId loads duplicates and clears the preset
+    rerender(
+      <ConfirmProvider>
+        <DrivesPanel
+          presetDupDriveId="drv-preset"
+          onClearPresetDupDriveId={onClearPresetDupDriveId}
+          onCreateTaskFromFolders={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    await waitFor(() => {
+      expect(
+        calls.some((c) => c.method === 'GET' && c.url === '/api/drives/drv-preset/duplicates')
+      ).toBe(true);
+    });
+    expect(onClearPresetDupDriveId).toHaveBeenCalledTimes(1);
+  });
 });

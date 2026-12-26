@@ -137,6 +137,11 @@ describe('DuplicatesTable', () => {
     expect(screen.getByText('3 / 3')).toBeInTheDocument();
     expect(nextBtn).toBeDisabled();
 
+    // Navigate back with previous page button
+    await user.click(prevBtn);
+    expect(screen.getByText('51–100')).toBeInTheDocument();
+    expect(screen.getByText('2 / 3')).toBeInTheDocument();
+
     // Changing page size resets to page 1
     await user.selectOptions(screen.getByRole('combobox'), '100');
     expect(screen.getByText('1–100')).toBeInTheDocument();

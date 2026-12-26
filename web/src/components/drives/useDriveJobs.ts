@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ActiveJob } from '../../types/common';
 import { authApi } from '../../api/auth';
 import { triggerJobPoll } from '../../stores/appDomainsStore';
@@ -12,18 +12,26 @@ export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {
     Record<string, { label: string; startedAt: number }>
   >({});
 
-  const driveActiveJobs = activeJobs.filter(
-    (j) => j.kind === 'tree_pull' || j.kind === 'drive_inc' || j.kind === 'drive_dedupe'
+  const driveActiveJobs = useMemo(
+    () =>
+      activeJobs.filter(
+        (j) => j.kind === 'tree_pull' || j.kind === 'drive_inc' || j.kind === 'drive_dedupe'
+      ),
+    [activeJobs]
   );
-  const jobPriority = (kind: string) =>
-    kind === 'tree_pull' ? 3 : kind === 'drive_dedupe' ? 2 : 1;
-  const driveJobById = new Map<string, ActiveJob>();
-  for (const j of driveActiveJobs) {
-    const existing = driveJobById.get(j.target_id);
-    if (!existing || jobPriority(j.kind) >= jobPriority(existing.kind)) {
-      driveJobById.set(j.target_id, j);
+
+  const driveJobById = useMemo(() => {
+    const jobPriority = (kind: string) =>
+      kind === 'tree_pull' ? 3 : kind === 'drive_dedupe' ? 2 : 1;
+    const map = new Map<string, ActiveJob>();
+    for (const j of driveActiveJobs) {
+      const existing = map.get(j.target_id);
+      if (!existing || jobPriority(j.kind) >= jobPriority(existing.kind)) {
+        map.set(j.target_id, j);
+      }
     }
-  }
+    return map;
+  }, [driveActiveJobs]);
 
   useEffect(() => {
     setPendingJobs((prev) => {
@@ -39,8 +47,7 @@ export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {
       }
       return changed ? next : prev;
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeJobs]);
+  }, [driveJobById]);
 
   const controlDriveJob = async (job: ActiveJob, action: 'pause' | 'resume' | 'cancel') => {
     if (action === 'cancel') {

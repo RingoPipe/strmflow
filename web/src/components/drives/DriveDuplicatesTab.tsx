@@ -15,7 +15,7 @@ const DUP_FILTERS: readonly DupFilter[] = [
 ];
 
 function isDupFilter(value: string): value is DupFilter {
-  return (DUP_FILTERS as readonly string[]).includes(value);
+  return DUP_FILTERS.some((item) => item === value);
 }
 
 export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
@@ -86,7 +86,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
               onClick={() => loadDuplicates(dupDriveId)}
               className={btnSecondaryCls}
             >
-              <RefreshCw className="h-3.5 w-3.5" /> 重新扫描
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 重新扫描
             </button>
             <button
               type="button"
@@ -97,7 +97,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
               }}
               className={btnPrimaryCls}
             >
-              <Layers className="h-3.5 w-3.5" /> 一键整合（合并与去重）
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" /> 一键整合（合并与去重）
             </button>
           </div>
         }
