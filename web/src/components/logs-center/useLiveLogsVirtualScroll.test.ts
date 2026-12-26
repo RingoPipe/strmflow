@@ -159,5 +159,9 @@ describe('useLiveLogsVirtualScroll', () => {
       result.current.handleScroll();
     });
     expect(onUnlockAutoScroll).toHaveBeenCalledTimes(1);
+
+    // getItemKey uses composite key for valid entries and falls back to numeric index out of bounds
+    expect(result.current.rowVirtualizer.options.getItemKey(0)).toBe('1:2026-01-02T10:00:01Z:sync');
+    expect(result.current.rowVirtualizer.options.getItemKey(99)).toBe(99);
   });
 });

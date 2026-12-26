@@ -1,5 +1,6 @@
-import { renderHook, waitFor } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { authApi } from '../../../api/auth';
 import type { DashboardMediaResp } from '../../../types/dashboard';
 import { installFetchRouter, jsonResponse } from '../../../test/fixtures';
 import type { RecordTabKey } from '../logsCenterTypes';
@@ -183,5 +184,95 @@ describe('useExecutionRecordsData', () => {
       );
     });
     expect(calls.filter((c) => c.url === '/api/dashboard/media?limit=200')).toHaveLength(2);
+  });
+
+  it('aborts in-flight enrichment on manual reload and ignores AbortError from enrichment', async () => {
+    let firstEnrichSignal: AbortSignal | undefined;
+    const getMediaSpy = vi.spyOn(authApi, 'getDashboardMedia');
+    installFetchRouter({
+      'GET /api/history': () => [],
+    });
+
+    getMediaSpy
+      .mockResolvedValueOnce(makeUnenrichedMedia(''))
+      .mockImplementationOnce((opts) => {
+        firstEnrichSignal = opts?.signal;
+        return new Promise<DashboardMediaResp>(() => {});
+      })
+      .mockResolvedValueOnce({
+        ...makeUnenrichedMedia('https://emby.local/reloaded.jpg'),
+        emby_connected: true,
+      });
+
+    try {
+      // Starting directly on media tab exercises null mediaData guards before first response arrives
+      const { result } = renderHook(() => useExecutionRecordsData('media'));
+
+      await waitFor(() => {
+        expect(getMediaSpy).toHaveBeenCalledTimes(2);
+      });
+      expect(firstEnrichSignal?.aborted).toBe(false);
+
+      // Calling loadRecords while enrichment is in flight aborts the previous enrichment controller
+      act(() => {
+        result.current.loadRecords(true);
+      });
+      expect(firstEnrichSignal?.aborted).toBe(true);
+
+      await waitFor(() => {
+        expect(result.current.mediaData?.recent_added[0]?.poster_url).toBe(
+          'https://emby.local/reloaded.jpg'
+        );
+      });
+    } finally {
+      getMediaSpy.mockRestore();
+    }
+  });
+
+  it('handles AbortError thrown during media enrichment without resetting enriched state', async () => {
+    let rejectEnrich!: (err: unknown) => void;
+    const enrichPromise = new Promise<DashboardMediaResp>((_resolve, reject) => {
+      rejectEnrich = reject;
+    });
+    const getMediaSpy = vi.spyOn(authApi, 'getDashboardMedia');
+    installFetchRouter({
+      'GET /api/history': () => [],
+    });
+    getMediaSpy
+      .mockResolvedValueOnce(makeUnenrichedMedia(''))
+      .mockReturnValueOnce(enrichPromise)
+      .mockResolvedValueOnce({
+        ...makeUnenrichedMedia('https://emby.local/unexpected-retry.jpg'),
+        emby_connected: true,
+      });
+
+    try {
+      const { result, rerender } = renderHook(
+        ({ tab }: { tab: RecordTabKey }) => useExecutionRecordsData(tab),
+        { initialProps: { tab: 'batches' as RecordTabKey } }
+      );
+
+      await waitFor(() => {
+        expect(result.current.mediaData).not.toBeNull();
+      });
+
+      rerender({ tab: 'media' });
+      await waitFor(() => {
+        expect(getMediaSpy).toHaveBeenCalledTimes(2);
+      });
+
+      await act(async () => {
+        rejectEnrich(new DOMException('Aborted', 'AbortError'));
+        await enrichPromise.catch(() => {});
+        await Promise.resolve();
+      });
+
+      // Toggling away and back to media must not re-trigger enrichment when AbortError was ignored
+      rerender({ tab: 'batches' });
+      rerender({ tab: 'media' });
+      expect(getMediaSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      getMediaSpy.mockRestore();
+    }
   });
 });

@@ -353,4 +353,18 @@ describe('router helpers', () => {
       unsubscribe();
     }
   });
+
+  it('no-ops safely across navigation helpers when window is undefined (SSR)', () => {
+    vi.stubGlobal('window', undefined);
+    try {
+      expect(getInitialTab()).toBe('dashboard');
+      expect(() => navigateToTab('tasks')).not.toThrow();
+      expect(() => commitHistoryNavigation('tasks')).not.toThrow();
+      expect(() => rollbackHistoryNavigation('dashboard')).not.toThrow();
+      const unsubscribe = subscribeToNavigation(vi.fn());
+      expect(() => unsubscribe()).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

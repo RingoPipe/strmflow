@@ -82,6 +82,60 @@ describe('createEmptyTask', () => {
     expect(singleUnnamed.oversized_meta_approval_enabled).toBe(true);
     expect(singleUnnamed.circuit_breaker_enabled).toBe(true);
   });
+
+  it('configures OpenList defaults when selectedDrive is an OpenList drive', () => {
+    const baseDefaults = {
+      default_strm_output_root: '/strm',
+      default_strm_mode: 'local' as const,
+      default_cloud_link_type: 'cd2' as const,
+      default_cloud_base_url: 'http://fallback-host:5244',
+      default_cloud_url_suffix: '',
+      default_strm_exts: '.mkv',
+      default_meta_exts: '.nfo',
+      default_upload_whitelist: '.nfo',
+      default_min_video_size_mb: 10,
+      default_exclude_keywords: '',
+    };
+    const cfg = makeConfig({
+      strm_defaults: baseDefaults,
+    });
+
+    const openListWithHost = makeDrive({
+      drive_id: 'drv-ol-1',
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify({ host: 'https://openlist.local:5244' }),
+    });
+    const taskWithHost = createEmptyTask(cfg, 'drv-ol-1', [], openListWithHost);
+    expect(taskWithHost.realtime_webhook_enabled).toBe(false);
+    expect(taskWithHost.poll_interval_seconds).toBe(0);
+    expect(taskWithHost.strm_mode).toBe('cloud');
+    expect(taskWithHost.cloud_link_type).toBe('alist');
+    expect(taskWithHost.cloud_base_url).toBe('https://openlist.local:5244');
+
+    const openListNoHost = makeDrive({
+      drive_id: 'drv-ol-2',
+      provider_type: 'open_list',
+      provider_config_json: '{}',
+    });
+    const taskFallbackDef = createEmptyTask(cfg, 'drv-ol-2', [], openListNoHost);
+    expect(taskFallbackDef.cloud_base_url).toBe('http://fallback-host:5244');
+
+    const cfgNoDefaultUrl = makeConfig({
+      strm_defaults: {
+        ...baseDefaults,
+        default_cloud_base_url: '',
+      },
+    });
+    const taskFallbackBuiltIn = createEmptyTask(cfgNoDefaultUrl, 'drv-ol-2', [], openListNoHost);
+    expect(taskFallbackBuiltIn.cloud_base_url).toBe('http://127.0.0.1:19798');
+
+    const googleDrive = makeDrive({ drive_id: 'drv-gd', provider_type: 'google_drive' });
+    const gdTask = createEmptyTask(cfg, 'drv-gd', [], googleDrive);
+    expect(gdTask.realtime_webhook_enabled).toBe(true);
+    expect(gdTask.poll_interval_seconds).toBe(300);
+    expect(gdTask.strm_mode).toBe('local');
+    expect(gdTask.cloud_link_type).toBe('cd2');
+  });
 });
 
 describe('countWritableAccountsForDrive', () => {

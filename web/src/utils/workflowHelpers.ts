@@ -23,8 +23,8 @@ export function autoLayoutGraph(nodes: WorkflowNode[], edges: WorkflowEdge[]): W
   let head = 0;
   while (head < q.length) {
     const u = q[head++];
-    for (const v of adj[u] || []) {
-      layer[v] = Math.max(layer[v] ?? 0, (layer[u] ?? 0) + 1);
+    for (const v of adj[u]) {
+      layer[v] = Math.max(layer[v] ?? 0, layer[u] + 1);
       inDeg[v]--;
       if (inDeg[v] <= 0) q.push(v);
     }
@@ -45,7 +45,7 @@ export function autoLayoutGraph(nodes: WorkflowNode[], edges: WorkflowEdge[]): W
       };
     });
   }
-  return nodes.map((n) => (pos[n.id] ? { ...n, x: pos[n.id].x, y: pos[n.id].y } : n));
+  return nodes.map((n) => ({ ...n, x: pos[n.id].x, y: pos[n.id].y }));
 }
 
 export function getOutputPortOffset(kind: string, port: string): { dx: number; dy: number } {

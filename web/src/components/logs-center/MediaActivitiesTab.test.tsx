@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -101,6 +101,7 @@ describe('MediaActivitiesTab', () => {
         rel_path: '',
         episode_label: 'S01E02',
         meta_gc_count: 3,
+        poster_url: 'https://img.example.com/oldshow.jpg',
       }),
       makeRecord({
         id: 4,
@@ -122,6 +123,10 @@ describe('MediaActivitiesTab', () => {
 
     const poster = screen.getByRole('img', { name: 'Andor' });
     expect(poster).toHaveAttribute('src', 'https://img.example.com/andor.jpg');
+    expect(screen.getByRole('img', { name: 'OldShow.S01E02.mkv' })).toHaveAttribute(
+      'src',
+      'https://img.example.com/oldshow.jpg'
+    );
 
     const link = screen.getByRole('link', { name: 'Andor' });
     expect(link).toHaveAttribute('href', 'https://emby.example.com/item/1');
@@ -209,7 +214,9 @@ describe('MediaActivitiesTab', () => {
         </div>
       );
 
-      vi.advanceTimersByTime(300);
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
       expect(liveRegion).toHaveTextContent('');
 
       const searchInput = screen.getByLabelText('按剧名、文件名或任务搜索');
@@ -234,7 +241,9 @@ describe('MediaActivitiesTab', () => {
         </div>
       );
 
-      await vi.advanceTimersByTimeAsync(250);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
       expect(liveRegion).toHaveTextContent('当前显示 1 条媒体增删记录');
       expect(document.activeElement).toBe(searchInput);
 
@@ -256,7 +265,9 @@ describe('MediaActivitiesTab', () => {
         </div>
       );
 
-      await vi.advanceTimersByTimeAsync(250);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
       expect(liveRegion).toHaveTextContent('暂无匹配的媒体增删记录');
       expect(document.activeElement).toBe(searchInput);
     } finally {

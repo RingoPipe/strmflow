@@ -20,7 +20,7 @@ export function MediaActivityRow({ record }: MediaActivityRowProps) {
       {posterSrc ? (
         <img
           src={posterSrc}
-          alt={record.media_title}
+          alt={displayTitle}
           loading="lazy"
           className="h-14 w-10 rounded-md object-cover border border-border-default shrink-0"
         />

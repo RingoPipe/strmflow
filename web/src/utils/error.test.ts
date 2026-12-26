@@ -38,5 +38,7 @@ describe('getErrorMessage', () => {
     expect(getErrorMessage(undefined, '未知错误')).toBe('未知错误');
     expect(getErrorMessage(503)).toBe('503');
     expect(getErrorMessage(false)).toBe('false');
+    expect(getErrorMessage(Symbol('boom'))).toBe('Symbol(boom)');
+    expect(getErrorMessage(BigInt(42))).toBe('42');
   });
 });
