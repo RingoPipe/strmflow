@@ -133,11 +133,20 @@ describe('WebhookWatchSection', () => {
       screen.getByText(/OAuth 回调地址必须是有效的 http:\/\/ 或 https:\/\/ URL/)
     ).toBeInTheDocument();
 
+    const publicUrlInput = screen.getByLabelText('公网 HTTPS 域名');
+    const publicHintId = publicUrlInput.getAttribute('aria-describedby');
+    expect(publicHintId).toBeTruthy();
+    expect(
+      document.getElementById(publicHintId!)?.querySelector('[role="status"], [role="alert"]')
+    ).toBeNull();
+
     const oauthInput = screen.getByLabelText('默认 OAuth 回调地址');
     expect(oauthInput).toHaveAttribute('aria-invalid', 'true');
     const errorId = oauthInput.getAttribute('aria-errormessage');
     expect(errorId).toBeTruthy();
-    expect(document.getElementById(errorId!)).toHaveTextContent(/OAuth 回调地址必须是有效的/);
+    const oauthErrorEl = document.getElementById(errorId!);
+    expect(oauthErrorEl).toHaveTextContent(/OAuth 回调地址必须是有效的/);
+    expect(oauthErrorEl?.querySelector('[role="status"], [role="alert"]')).toBeNull();
 
     const axeResults = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },

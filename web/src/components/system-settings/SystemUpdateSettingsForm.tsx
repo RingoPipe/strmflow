@@ -9,6 +9,7 @@ import { clampCheckIntervalHours } from './systemUpdateHelpers';
 interface SystemUpdateSettingsFormProps {
   updateCfg: UpdateConfig;
   restarting: boolean;
+  applying?: boolean;
   onPatchUpdate: (patch: Partial<UpdateConfig>) => void;
 }
 
@@ -19,6 +20,7 @@ function isUpdateChannel(value: string): value is UpdateConfig['channel'] {
 export function SystemUpdateSettingsForm({
   updateCfg,
   restarting,
+  applying = false,
   onPatchUpdate,
 }: SystemUpdateSettingsFormProps) {
   const [showWatchtower, setShowWatchtower] = useState(() =>
@@ -39,7 +41,7 @@ export function SystemUpdateSettingsForm({
       >
         <FieldSelect
           value={updateCfg.channel}
-          disabled={restarting}
+          disabled={restarting || applying}
           onChange={(e) => {
             if (isUpdateChannel(e.target.value)) {
               onPatchUpdate({ channel: e.target.value });

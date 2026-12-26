@@ -48,6 +48,7 @@ export function SystemUpdateSection({ draft, onChange }: SystemUpdateSectionProp
       <SystemUpdateSettingsForm
         updateCfg={updateCfg}
         restarting={restarting}
+        applying={applying}
         onPatchUpdate={patchUpdate}
       />
     </div>

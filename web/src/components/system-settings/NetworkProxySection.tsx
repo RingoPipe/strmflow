@@ -23,8 +23,8 @@ export function NetworkProxySection({
   const hasInvalidProxy = !isValidProxyUrl(draft.google.proxy_url);
   const qpsOutOfRange =
     !Number.isFinite(draft.google.qps_limit) ||
-    draft.google.qps_limit < 0.5 ||
-    draft.google.qps_limit > 10;
+    draft.google.qps_limit < 0.1 ||
+    draft.google.qps_limit > 1000;
   const delayValue = draft.google.list_delay_ms ?? 250;
   const delayOutOfRange = !Number.isFinite(delayValue) || delayValue < 0 || delayValue > 60000;
   const broadAllowlistEntries = draft.server.block_private_outbound
@@ -57,7 +57,7 @@ export function NetworkProxySection({
           />
           {hasInvalidProxy && (
             <div id={proxyErrorId} role="alert">
-              <AlertBanner variant="warning" compact>
+              <AlertBanner variant="warning" live="off" compact>
                 代理地址格式无效，请使用 http://、https://、socks5:// 或 socks5h://
                 开头并包含主机名。
               </AlertBanner>
@@ -67,13 +67,13 @@ export function NetworkProxySection({
       </FormRow>
       <FormRow
         label="Google API 速率 (QPS)"
-        error={qpsOutOfRange ? 'Google API 速率 (QPS) 需在 0.5–10 之间' : undefined}
+        error={qpsOutOfRange ? 'Google API 速率 (QPS) 需在 0.1–1000 之间' : undefined}
       >
         <FieldInput
           type="number"
-          step="0.5"
-          min={0.5}
-          max={10}
+          step="0.1"
+          min={0.1}
+          max={1000}
           value={draft.google.qps_limit}
           onChange={(e) =>
             onChange({
@@ -153,7 +153,7 @@ export function NetworkProxySection({
             />
             {broadAllowlistEntries.length > 0 && (
               <div id={allowlistWarningId} role="status" aria-live="polite">
-                <AlertBanner variant="warning" compact>
+                <AlertBanner variant="warning" live="off" compact>
                   检测到宽泛白名单条目（{broadAllowlistEntries.join('、')}），可能会绕过严格 SSRF
                   防护，请缩小为具体 IP、CIDR 或主机名。
                 </AlertBanner>

@@ -40,20 +40,20 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
   const showOAuthUriWarning = trimmedOAuthUri.length > 0 && !isSafeHttpUrl(trimmedOAuthUri);
   const debounceError =
     !Number.isFinite(draft.server.debounce_seconds) ||
-    draft.server.debounce_seconds < 1 ||
-    draft.server.debounce_seconds > 3600
-      ? '聚批防抖窗口需在 1–3600 秒之间'
+    draft.server.debounce_seconds < 0 ||
+    draft.server.debounce_seconds > 86400
+      ? '聚批防抖窗口需在 0–86400 秒之间'
       : undefined;
   const rcloneWait = draft.server.rclone_wait_seconds ?? 5;
   const rcloneWaitError =
-    !Number.isFinite(rcloneWait) || rcloneWait < 0 || rcloneWait > 300
-      ? 'Rclone 刷新后等待需在 0–300 秒之间'
+    !Number.isFinite(rcloneWait) || rcloneWait < 0 || rcloneWait > 3600
+      ? 'Rclone 刷新后等待需在 0–3600 秒之间'
       : undefined;
   const pollError =
     !Number.isFinite(draft.server.fallback_poll_minutes) ||
-    draft.server.fallback_poll_minutes < 1 ||
-    draft.server.fallback_poll_minutes > 1440
-      ? '定时轮询间隔需在 1–1440 分钟之间'
+    draft.server.fallback_poll_minutes < 0 ||
+    draft.server.fallback_poll_minutes > 43200
+      ? '定时轮询间隔需在 0–43200 分钟之间'
       : undefined;
 
   return (
@@ -77,7 +77,7 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
           />
           {showPublicUrlWarning && (
             <div id={publicUrlHintId} role={hasMalformedPublicUrl ? 'alert' : 'status'}>
-              <AlertBanner variant="warning" compact>
+              <AlertBanner variant="warning" live="off" compact>
                 Google Push Watch 仅支持有效的 https:// 公网域名；非 HTTPS 地址保存后将自动停止实时
                 Watch 通道。
               </AlertBanner>
@@ -146,7 +146,7 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
           />
           {showOAuthUriWarning && (
             <div id={oauthErrorId} role="alert">
-              <AlertBanner variant="warning" compact>
+              <AlertBanner variant="warning" live="off" compact>
                 OAuth 回调地址必须是有效的 http:// 或 https:// URL。
               </AlertBanner>
             </div>
@@ -194,15 +194,15 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
       <FormRow label="聚批防抖窗口 (秒)" error={debounceError}>
         <FieldInput
           type="number"
-          min={1}
-          max={3600}
+          min={0}
+          max={86400}
           value={draft.server.debounce_seconds}
           onChange={(e) =>
             onChange({
               ...draft,
               server: {
                 ...draft.server,
-                debounce_seconds: Math.max(1, Number(e.target.value) || 5),
+                debounce_seconds: Math.max(0, Number(e.target.value) || 5),
               },
             })
           }
@@ -213,7 +213,7 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
         <FieldInput
           type="number"
           min={0}
-          max={300}
+          max={3600}
           value={rcloneWait}
           onChange={(e) =>
             onChange({
@@ -230,15 +230,15 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
       <FormRow label="定时轮询间隔 (分钟)" error={pollError}>
         <FieldInput
           type="number"
-          min={1}
-          max={1440}
+          min={0}
+          max={43200}
           value={draft.server.fallback_poll_minutes}
           onChange={(e) =>
             onChange({
               ...draft,
               server: {
                 ...draft.server,
-                fallback_poll_minutes: Math.max(1, Number(e.target.value) || 15),
+                fallback_poll_minutes: Math.max(0, Number(e.target.value) || 15),
               },
             })
           }

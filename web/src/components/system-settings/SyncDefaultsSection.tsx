@@ -1,7 +1,7 @@
 import type { CloudLinkType, StrmDefaultsConfig, StrmMode } from '../../types/config';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
-import { isSafeHttpUrl } from './systemSettingsHelpers';
+import { isValidStrmBaseUrl } from './systemSettingsHelpers';
 
 interface SyncDefaultsSectionProps {
   defs: StrmDefaultsConfig;
@@ -20,11 +20,9 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
   const outputRootError = !defs.default_strm_output_root?.trim()
     ? '默认输出根目录不能为空'
     : undefined;
-  const trimmedBaseUrl = defs.default_cloud_base_url?.trim() || '';
-  const cloudBaseUrlError =
-    defs.default_strm_mode === 'cloud' && trimmedBaseUrl && !isSafeHttpUrl(trimmedBaseUrl)
-      ? '默认直链 Base URL 必须是有效的 http:// 或 https:// URL'
-      : undefined;
+  const cloudBaseUrlError = !isValidStrmBaseUrl(defs.default_cloud_base_url)
+    ? '默认直链 Base URL 不能包含非法控制字符'
+    : undefined;
   const ttlValue = defs.cross_drive_stash_ttl_minutes ?? 15;
   const ttlError =
     !Number.isFinite(ttlValue) || ttlValue < 1 || ttlValue > 120

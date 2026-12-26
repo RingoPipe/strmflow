@@ -30,20 +30,17 @@ export function useSystemUpdateActions({
   const checkingRef = useRef(false);
   const applyingRef = useRef(false);
   const checkSeqRef = useRef(0);
-  const applySeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       checkSeqRef.current += 1;
-      applySeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     checkSeqRef.current += 1;
-    applySeqRef.current += 1;
   }, [channel]);
 
   const handleCheck = async () => {
@@ -92,7 +89,6 @@ export function useSystemUpdateActions({
       return;
     }
     const requestedChannel = channel;
-    const seq = ++applySeqRef.current;
     applyingRef.current = true;
     setApplying(true);
     setConfirmDrift(false);
@@ -101,7 +97,7 @@ export function useSystemUpdateActions({
         channel: requestedChannel,
         allow_channel_switch: allowDrift,
       });
-      if (!mountedRef.current || seq !== applySeqRef.current) return;
+      if (!mountedRef.current) return;
       notify(res.started ? 'success' : 'info', sanitizeErrorMessage(res.message));
       if (res.will_restart) {
         startRestartPolling(status?.boot_id ?? null);
@@ -109,7 +105,7 @@ export function useSystemUpdateActions({
         await loadStatus(activeChannelRef.current);
       }
     } catch (err: unknown) {
-      if (!mountedRef.current || seq !== applySeqRef.current) return;
+      if (!mountedRef.current) return;
       notify('error', sanitizeErrorMessage(getErrorMessage(err)));
     } finally {
       applyingRef.current = false;

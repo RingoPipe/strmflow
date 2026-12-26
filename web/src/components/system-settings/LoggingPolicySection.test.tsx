@@ -171,4 +171,43 @@ describe('LoggingPolicySection', () => {
     expect(screen.getByLabelText('清理 Cron')).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByText(/清理 Cron 表达式格式无效/)).toBeInTheDocument();
   });
+
+  it('allows zero log_max_size_mb and retention_days when disabled and flags values above backend caps', () => {
+    const disabledZeroDraft = makeConfig({
+      logging: {
+        ...makeConfig().logging,
+        log_save_enabled: false,
+        log_max_size_mb: 0,
+        cleanup_enabled: false,
+        retention_days: 0,
+      },
+    });
+
+    const { rerender } = render(
+      <ConfirmProvider>
+        <LoggingPolicySection draft={disabledZeroDraft} onChange={() => {}} />
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByLabelText('单文件上限 (MB)')).not.toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('保留天数')).not.toHaveAttribute('aria-invalid', 'true');
+
+    const overCapDraft = makeConfig({
+      logging: {
+        ...makeConfig().logging,
+        log_save_enabled: false,
+        log_max_size_mb: 10241,
+        cleanup_enabled: false,
+        retention_days: 3651,
+      },
+    });
+    rerender(
+      <ConfirmProvider>
+        <LoggingPolicySection draft={overCapDraft} onChange={() => {}} />
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByLabelText('单文件上限 (MB)')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('保留天数')).toHaveAttribute('aria-invalid', 'true');
+  });
 });

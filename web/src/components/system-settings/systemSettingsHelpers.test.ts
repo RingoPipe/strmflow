@@ -12,6 +12,7 @@ import {
   isSafeHttpUrl,
   isValidCronExpression,
   isValidProxyUrl,
+  isValidStrmBaseUrl,
   isValidWebhookPath,
   normalizeSystemConfig,
   parseOutboundAllowlist,
@@ -472,24 +473,55 @@ describe('systemSettingsHelpers', () => {
     }
   });
 
-  it('validates system settings draft across sections and bounds', () => {
+  it('validates system settings draft across sections and backend-aligned bounds', () => {
     const valid = normalizeSystemConfig(makeConfig());
     expect(validateSystemSettingsDraft(valid).firstError).toBeNull();
 
-    const invalidNumericAndCron = normalizeSystemConfig(
+    expect(isValidStrmBaseUrl('')).toBe(true);
+    expect(isValidStrmBaseUrl('smb://nas.local/media')).toBe(true);
+    expect(isValidStrmBaseUrl('/mnt/media')).toBe(true);
+    expect(isValidStrmBaseUrl('https://cdn.example.com/\r\n')).toBe(false);
+    expect(isValidStrmBaseUrl('https://cdn.example.com/\0bad')).toBe(false);
+
+    const validBackendEdgeConfig = normalizeSystemConfig(
       makeConfig({
-        google: { ...makeConfig().google, qps_limit: 99, list_delay_ms: 99999 },
+        google: { ...makeConfig().google, qps_limit: 0.1, list_delay_ms: 60000 },
         server: {
           ...makeConfig().server,
-          gd_webhook_path: '../bad',
           debounce_seconds: 0,
-          rclone_wait_seconds: 999,
+          rclone_wait_seconds: 3600,
           fallback_poll_minutes: 0,
         },
         strm_defaults: {
           ...DEFAULT_STRM_DEFS,
+          default_strm_mode: 'cloud',
+          default_cloud_base_url: 'smb://nas.local/media',
+        },
+        logging: {
+          ...makeConfig().logging,
+          log_save_enabled: false,
+          log_max_size_mb: 0,
+          cleanup_enabled: false,
+          retention_days: 0,
+        },
+      })
+    );
+    expect(validateSystemSettingsDraft(validBackendEdgeConfig).firstError).toBeNull();
+
+    const invalidNumericAndCron = normalizeSystemConfig(
+      makeConfig({
+        google: { ...makeConfig().google, qps_limit: 1001, list_delay_ms: 99999 },
+        server: {
+          ...makeConfig().server,
+          gd_webhook_path: '../bad',
+          debounce_seconds: 86401,
+          rclone_wait_seconds: 3601,
+          fallback_poll_minutes: 43201,
+        },
+        strm_defaults: {
+          ...DEFAULT_STRM_DEFS,
           default_strm_output_root: '',
-          default_cloud_base_url: 'javascript:alert(1)',
+          default_cloud_base_url: 'https://cdn.example.com/\r\n',
           default_min_video_size_mb: -1,
           cross_drive_stash_ttl_minutes: 0,
         },
@@ -528,6 +560,21 @@ describe('systemSettingsHelpers', () => {
     expect(result.errors['logging.cleanup_cron']).toBeDefined();
     expect(result.errors['update.check_interval_hours']).toBeDefined();
     expect(result.errors['update.watchtower_url']).toBeDefined();
+
+    const overCapLogging = normalizeSystemConfig(
+      makeConfig({
+        logging: {
+          ...makeConfig().logging,
+          log_save_enabled: false,
+          log_max_size_mb: 10241,
+          cleanup_enabled: false,
+          retention_days: 3651,
+        },
+      })
+    );
+    const overCapResult = validateSystemSettingsDraft(overCapLogging);
+    expect(overCapResult.errors['logging.log_max_size_mb']).toBeDefined();
+    expect(overCapResult.errors['logging.retention_days']).toBeDefined();
   });
 
   it('strips embedded URL credentials and resets clear_* flags during backup export', () => {

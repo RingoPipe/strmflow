@@ -303,4 +303,57 @@ describe('useSystemUpdateActions', () => {
     });
     expect(startRestartPolling).not.toHaveBeenCalled();
   });
+
+  it('still starts restart polling if channel changes while applyUpdate is in flight', async () => {
+    let resolveApply!: (res: {
+      started: boolean;
+      will_restart: boolean;
+      capability: 'docker_socket';
+      target_version: string;
+      message: string;
+    }) => void;
+    vi.spyOn(authApi, 'applyUpdate').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveApply = resolve;
+        })
+    );
+    const startRestartPolling = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ channel }: { channel: 'stable' | 'dev' }) =>
+        useSystemUpdateActions({
+          channel,
+          status: makeSnapshot({ boot_id: 'boot-2' }),
+          setStatus: vi.fn(),
+          loadStatus: vi.fn().mockResolvedValue(undefined),
+          startRestartPolling,
+        }),
+      { initialProps: { channel: 'stable' as 'stable' | 'dev' } }
+    );
+
+    let applyPromise!: Promise<void>;
+    act(() => {
+      applyPromise = result.current.handleApply(true);
+    });
+
+    // Change channel while applyUpdate is still in flight
+    rerender({ channel: 'dev' });
+
+    await act(async () => {
+      resolveApply({
+        started: true,
+        will_restart: true,
+        capability: 'docker_socket',
+        target_version: 'v0.3.4',
+        message: '已触发重启更新',
+      });
+      await applyPromise;
+    });
+
+    expect(startRestartPolling).toHaveBeenCalledWith('boot-2');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已触发重启更新' })
+    );
+  });
 });

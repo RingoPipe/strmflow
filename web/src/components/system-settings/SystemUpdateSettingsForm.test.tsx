@@ -73,4 +73,17 @@ describe('SystemUpdateSettingsForm', () => {
     expect(wtInput).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByText(/Watchtower URL 必须是有效的/)).toBeInTheDocument();
   });
+
+  it('disables update channel selector while applying an update', () => {
+    render(
+      <SystemUpdateSettingsForm
+        updateCfg={{ ...DEFAULT_UPDATE_CONFIG }}
+        restarting={false}
+        applying={true}
+        onPatchUpdate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText('更新通道')).toBeDisabled();
+  });
 });

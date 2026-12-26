@@ -1,9 +1,11 @@
+import { notify } from '../../../stores/toastStore';
 import type { AppConfig } from '../../../types/config';
+import { getErrorMessage } from '../../../utils/error';
 import { AlertBanner } from '../../ui/AlertBanner';
 import { FieldInput, FormRow, Switch } from '../../ui/FormControls';
 import { SecretInput } from '../../ui/SecretInput';
 import { btnSecondaryCls, inputCls } from '../../ui/styles';
-import { generateSecureToken } from '../systemSettingsHelpers';
+import { generateSecureToken, sanitizeErrorMessage } from '../systemSettingsHelpers';
 
 interface AuthCredentialsFieldsProps {
   draft: AppConfig;
@@ -55,12 +57,16 @@ export function AuthCredentialsFields({ draft, onChange }: AuthCredentialsFields
           </div>
           <button
             type="button"
-            onClick={() =>
-              onChange({
-                ...draft,
-                auth: { ...draft.auth, api_token: generateSecureToken() },
-              })
-            }
+            onClick={() => {
+              try {
+                onChange({
+                  ...draft,
+                  auth: { ...draft.auth, api_token: generateSecureToken() },
+                });
+              } catch (err: unknown) {
+                notify('error', sanitizeErrorMessage(getErrorMessage(err)));
+              }
+            }}
             className={btnSecondaryCls}
           >
             重新生成

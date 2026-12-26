@@ -88,6 +88,11 @@ export function isValidProxyUrl(raw?: string | null): boolean {
   }
 }
 
+export function isValidStrmBaseUrl(raw?: string | null): boolean {
+  if (!raw || !raw.trim()) return true;
+  return !hasControlChar(raw);
+}
+
 export function isValidWebhookPath(raw?: string | null): boolean {
   const trimmed = raw?.trim();
   if (!trimmed || !trimmed.startsWith('/') || hasControlOrSpace(trimmed)) {
@@ -193,10 +198,10 @@ export function validateSystemSettingsDraft(draft: AppConfig): SystemSettingsVal
 
   if (
     !Number.isFinite(draft.google.qps_limit) ||
-    draft.google.qps_limit < 0.5 ||
-    draft.google.qps_limit > 10
+    draft.google.qps_limit < 0.1 ||
+    draft.google.qps_limit > 1000
   ) {
-    record('network', 'google.qps_limit', 'Google API 速率 (QPS) 需在 0.5–10 之间');
+    record('network', 'google.qps_limit', 'Google API 速率 (QPS) 需在 0.1–1000 之间');
   }
 
   const listDelayMs = draft.google.list_delay_ms ?? 250;
@@ -224,23 +229,23 @@ export function validateSystemSettingsDraft(draft: AppConfig): SystemSettingsVal
 
   if (
     !Number.isFinite(draft.server.debounce_seconds) ||
-    draft.server.debounce_seconds < 1 ||
-    draft.server.debounce_seconds > 3600
+    draft.server.debounce_seconds < 0 ||
+    draft.server.debounce_seconds > 86400
   ) {
-    record('webhook', 'server.debounce_seconds', '聚批防抖窗口需在 1–3600 秒之间');
+    record('webhook', 'server.debounce_seconds', '聚批防抖窗口需在 0–86400 秒之间');
   }
 
   const rcloneWait = draft.server.rclone_wait_seconds ?? 5;
-  if (!Number.isFinite(rcloneWait) || rcloneWait < 0 || rcloneWait > 300) {
-    record('webhook', 'server.rclone_wait_seconds', 'Rclone 刷新后等待需在 0–300 秒之间');
+  if (!Number.isFinite(rcloneWait) || rcloneWait < 0 || rcloneWait > 3600) {
+    record('webhook', 'server.rclone_wait_seconds', 'Rclone 刷新后等待需在 0–3600 秒之间');
   }
 
   if (
     !Number.isFinite(draft.server.fallback_poll_minutes) ||
-    draft.server.fallback_poll_minutes < 1 ||
-    draft.server.fallback_poll_minutes > 1440
+    draft.server.fallback_poll_minutes < 0 ||
+    draft.server.fallback_poll_minutes > 43200
   ) {
-    record('webhook', 'server.fallback_poll_minutes', '定时轮询间隔需在 1–1440 分钟之间');
+    record('webhook', 'server.fallback_poll_minutes', '定时轮询间隔需在 0–43200 分钟之间');
   }
 
   const defs = draft.strm_defaults || DEFAULT_STRM_DEFS;
@@ -253,12 +258,11 @@ export function validateSystemSettingsDraft(draft: AppConfig): SystemSettingsVal
     );
   }
 
-  const cloudBaseUrl = defs.default_cloud_base_url?.trim() || '';
-  if (defs.default_strm_mode === 'cloud' && cloudBaseUrl && !isSafeHttpUrl(cloudBaseUrl)) {
+  if (!isValidStrmBaseUrl(defs.default_cloud_base_url)) {
     record(
       'defaults',
       'strm_defaults.default_cloud_base_url',
-      '默认直链 Base URL 必须是有效的 http:// 或 https:// URL'
+      '默认直链 Base URL 不能包含非法控制字符'
     );
   }
 
@@ -285,12 +289,34 @@ export function validateSystemSettingsDraft(draft: AppConfig): SystemSettingsVal
     record('logging', 'logging.log_dir', '开启写入磁盘日志时，日志存储目录不能为空');
   }
 
-  if (!Number.isFinite(draft.logging.log_max_size_mb) || draft.logging.log_max_size_mb < 1) {
-    record('logging', 'logging.log_max_size_mb', '单文件上限必须大于或等于 1 MB');
+  const minLogMaxSizeMb = draft.logging.log_save_enabled ? 1 : 0;
+  if (
+    !Number.isFinite(draft.logging.log_max_size_mb) ||
+    draft.logging.log_max_size_mb < minLogMaxSizeMb ||
+    draft.logging.log_max_size_mb > 10240
+  ) {
+    record(
+      'logging',
+      'logging.log_max_size_mb',
+      draft.logging.log_save_enabled
+        ? '启用日志保存时，单文件上限需在 1–10240 MB 之间'
+        : '单文件上限需在 0–10240 MB 之间'
+    );
   }
 
-  if (!Number.isFinite(draft.logging.retention_days) || draft.logging.retention_days < 1) {
-    record('logging', 'logging.retention_days', '保留天数必须大于或等于 1 天');
+  const minRetentionDays = draft.logging.cleanup_enabled ? 1 : 0;
+  if (
+    !Number.isFinite(draft.logging.retention_days) ||
+    draft.logging.retention_days < minRetentionDays ||
+    draft.logging.retention_days > 3650
+  ) {
+    record(
+      'logging',
+      'logging.retention_days',
+      draft.logging.cleanup_enabled
+        ? '启用日志清理时，保留天数需在 1–3650 天之间'
+        : '保留天数需在 0–3650 天之间'
+    );
   }
 
   if (draft.logging.cleanup_enabled && !isValidCronExpression(draft.logging.cleanup_cron)) {
