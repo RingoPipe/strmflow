@@ -19,6 +19,8 @@ pub(in crate::engine::incremental) async fn reconcile_bulk_shared_drive_mutation
             drive.drive_name, mutated_count
         ),
     );
+    let sd_guard = coord.shutdown_linked_control();
+    let sd_ctrl = Some(sd_guard.control());
     let outcome = coord
         .pull_drive_full_tree_two_phase_with_control(
             &drive.drive_id,
@@ -26,7 +28,7 @@ pub(in crate::engine::incremental) async fn reconcile_bulk_shared_drive_mutation
             false,
             true,
             false,
-            None,
+            sd_ctrl,
         )
         .await?
         .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
@@ -39,7 +41,7 @@ pub(in crate::engine::incremental) async fn reconcile_bulk_shared_drive_mutation
         .filter(|t| t.enabled && t.drive_id == drive.drive_id)
         .collect();
     let (reconcile_all_ok, reports, pending_downstream) = coord
-        .reconcile_tasks_after_tree_rebuild(&drive.drive_id, outcome, tasks.clone(), &cfg, None)
+        .reconcile_tasks_after_tree_rebuild(&drive.drive_id, outcome, tasks.clone(), &cfg, sd_ctrl)
         .await?;
     if !pending_downstream.is_empty() {
         dispatch_pending_downstream(coord, pending_downstream).await;

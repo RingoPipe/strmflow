@@ -338,4 +338,43 @@ mod tests {
         assert!(guard_after.control().is_cancelled());
         release.notify_one();
     }
+
+    #[test]
+    fn test_shutdown_linked_control_outside_tokio_runtime_does_not_panic() {
+        let (_dir, coord) = make_coord();
+        let guard = coord.shutdown_linked_control();
+        assert!(!guard.control().is_cancelled());
+        drop(guard);
+
+        coord.request_graceful_shutdown();
+        let guard_shut = coord.shutdown_linked_control();
+        assert!(guard_shut.control().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn test_try_begin_unique_job_concurrent_contention_allows_single_winner() {
+        let (_dir, coord) = make_coord();
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let mut handles = Vec::with_capacity(8);
+        for _ in 0..8 {
+            let c = coord.clone();
+            let b = Arc::clone(&barrier);
+            handles.push(tokio::spawn(async move {
+                b.wait().await;
+                let guard = c.try_begin_unique_job("task_sync", "t-race", "Race", "Sync", "Run");
+                let won = guard.is_some();
+                b.wait().await;
+                drop(guard);
+                won
+            }));
+        }
+        let mut winners = 0usize;
+        for h in handles {
+            if h.await.expect("worker should join") {
+                winners += 1;
+            }
+        }
+        assert_eq!(winners, 1);
+        assert!(!coord.has_active_job("task_sync", "t-race"));
+    }
 }

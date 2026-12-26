@@ -13,7 +13,7 @@ impl StagedTreeOverlay {
         name: &str,
         excluded_id: &str,
     ) -> Result<bool> {
-        if parent_id.is_empty() || name.is_empty() {
+        if parent_id.is_empty() || name.is_empty() || self.deleted_id_set.contains(parent_id) {
             return Ok(false);
         }
         // Check newly upserted/moved-in alive siblings first via O(1) secondary index
@@ -67,7 +67,7 @@ impl StagedTreeOverlay {
             if out.contains_key(&result_key) {
                 continue;
             }
-            if parent_id.is_empty() || name.is_empty() {
+            if parent_id.is_empty() || name.is_empty() || self.deleted_id_set.contains(parent_id) {
                 out.insert(result_key, false);
                 continue;
             }
@@ -205,6 +205,37 @@ mod tests {
         );
         assert_eq!(
             res.get(&("p3".to_string(), "ep3.mkv".to_string(), "other".to_string())),
+            Some(&false)
+        );
+
+        // Files staged under a deleted parent directory must not count as surviving siblings.
+        ov.upsert(make_file(
+            "alive_under_del_parent",
+            "p_del",
+            "ep4.mkv",
+            false,
+        ));
+        ov.mark_deleted_dir("p_del".to_string());
+        assert!(!ov
+            .find_surviving_sibling(&bdb, "drv1", "p_del", "ep4.mkv", "other")
+            .unwrap());
+        let batch_del = ov
+            .find_surviving_siblings_batch(
+                &bdb,
+                "drv1",
+                &[(
+                    "p_del".to_string(),
+                    "ep4.mkv".to_string(),
+                    "other".to_string(),
+                )],
+            )
+            .unwrap();
+        assert_eq!(
+            batch_del.get(&(
+                "p_del".to_string(),
+                "ep4.mkv".to_string(),
+                "other".to_string()
+            )),
             Some(&false)
         );
     }

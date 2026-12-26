@@ -51,9 +51,24 @@ impl StrmDirLockManager {
         if a == b {
             return true;
         }
+        let is_drive_prefix = |s: &str| -> bool {
+            let bytes = s.as_bytes();
+            bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+        };
         let is_ancestor = |parent: &str, child: &str| -> bool {
             if parent == "/" {
                 child.starts_with('/')
+            } else if parent == "." {
+                !child.starts_with('/')
+                    && !is_drive_prefix(child)
+                    && child != ".."
+                    && !child.starts_with("../")
+            } else if parent.len() == 2 && is_drive_prefix(parent) {
+                child.len() > 2
+                    && child.starts_with(parent)
+                    && child.as_bytes()[2] != b'/'
+                    && &child[2..] != ".."
+                    && !child[2..].starts_with("../")
             } else if parent.ends_with('/') {
                 child.starts_with(parent)
             } else {
@@ -192,6 +207,17 @@ mod tests {
         ));
         assert!(StrmDirLockManager::paths_overlap("rel/a", "rel/a/b"));
         assert!(!StrmDirLockManager::paths_overlap("rel/a", "rel/ab"));
+        assert!(StrmDirLockManager::paths_overlap(".", "rel/a"));
+        assert!(StrmDirLockManager::paths_overlap("rel/a", "."));
+        assert!(!StrmDirLockManager::paths_overlap(".", ".."));
+        assert!(!StrmDirLockManager::paths_overlap(".", "../escape"));
+        assert!(!StrmDirLockManager::paths_overlap(".", "/media/a"));
+        assert!(!StrmDirLockManager::paths_overlap(".", "c:/media"));
+        assert!(StrmDirLockManager::paths_overlap("c:", "c:foo"));
+        assert!(StrmDirLockManager::paths_overlap("c:foo", "c:"));
+        assert!(!StrmDirLockManager::paths_overlap("c:", "c:/foo"));
+        assert!(!StrmDirLockManager::paths_overlap("c:", "c:.."));
+        assert!(!StrmDirLockManager::paths_overlap("c:", "c:../foo"));
     }
 
     #[test]

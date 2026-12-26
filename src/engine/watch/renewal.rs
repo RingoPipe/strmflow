@@ -129,7 +129,8 @@ pub async fn renew_expiring_watch_channels(coord: &SyncCoordinator) -> usize {
             return 0;
         }
     };
-    if !cfg.server.public_url.starts_with("https://") {
+    let public_url = cfg.server.public_url.trim();
+    if !public_url.starts_with("https://") {
         return 0;
     }
     let drives = match coord.db.list_drives().await {
@@ -157,7 +158,7 @@ pub async fn renew_expiring_watch_channels(coord: &SyncCoordinator) -> usize {
         .collect();
     prune_watch_renewal_throttles(coord, active_watch_ids.iter().map(String::as_str));
     coord.prune_watch_failures(&active_watch_ids);
-    let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
+    let now_epoch_ms = chrono::Utc::now().timestamp_millis();
     let mut renewed = 0usize;
     for d in drives {
         if coord.is_shutting_down() {
@@ -167,7 +168,7 @@ pub async fn renew_expiring_watch_channels(coord: &SyncCoordinator) -> usize {
             && renew_drive_watch_channel_scheduled(
                 coord,
                 &d.drive_id,
-                &cfg.server.public_url,
+                public_url,
                 &cfg.server.gd_webhook_path,
                 &cfg.server.gd_webhook_secret,
             )

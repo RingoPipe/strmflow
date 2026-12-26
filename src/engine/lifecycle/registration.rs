@@ -76,18 +76,19 @@ impl SyncCoordinator {
     ) -> ActiveJobGuard {
         let (id, mut job, control) =
             Self::build_active_job(kind, target_id, target_name, action_label, phase);
-        let shutting_down = self.is_shutting_down();
-        if shutting_down {
-            job.state = "cancelling".to_string();
-            job.phase = "正在安全停止...".to_string();
-            control.cancel();
-        }
-        {
+        let shutting_down = {
             let mut state = self.active_jobs.lock();
+            let sd = self.is_shutting_down();
+            if sd {
+                job.state = "cancelling".to_string();
+                job.phase = "正在安全停止...".to_string();
+            }
             state.jobs.push(job);
             state.controls.insert(id.clone(), control.clone());
-        }
+            sd
+        };
         let shutdown_watcher = if shutting_down {
+            control.cancel();
             None
         } else {
             self.link_job_control_to_shutdown(&control)
@@ -144,16 +145,7 @@ impl SyncCoordinator {
     /// transitions to `true`, without registering an `ActiveJob` banner in `/api/jobs/active`.
     pub fn shutdown_linked_control(&self) -> ShutdownControlGuard {
         let control = Arc::new(JobControl::new());
-        if self.is_shutting_down() {
-            control.cancel();
-            return ShutdownControlGuard::new(control, None);
-        }
-        let mut rx = self.shutdown_rx();
-        let ctrl_bg = Arc::clone(&control);
-        let watcher = tokio::spawn(async move {
-            wait_for_shutdown(&mut rx).await;
-            ctrl_bg.cancel();
-        });
-        ShutdownControlGuard::new(control, Some(watcher))
+        let watcher = self.link_job_control_to_shutdown(&control);
+        ShutdownControlGuard::new(control, watcher)
     }
 }

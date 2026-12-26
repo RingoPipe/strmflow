@@ -1,4 +1,4 @@
-use crate::engine::lifecycle::ActiveJobGuard;
+use crate::engine::lifecycle::{ActiveJobGuard, ShutdownControlGuard};
 use crate::engine::SyncCoordinator;
 use crate::job_control::JobControl;
 use crate::models::*;
@@ -72,6 +72,7 @@ pub(in crate::engine::incremental) fn setup_incremental_job(
     parent_ctrl: Option<&JobControl>,
 ) -> (
     Option<ActiveJobGuard>,
+    Option<ShutdownControlGuard>,
     Option<String>,
     Option<Arc<JobControl>>,
 ) {
@@ -104,6 +105,7 @@ pub(in crate::engine::incremental) fn setup_incremental_job(
     let inc_job_id: Option<String> = existing_job_id
         .map(ToString::to_string)
         .or_else(|| inc_job.as_ref().map(|g| g.id().to_string()));
+    let mut sd_guard: Option<ShutdownControlGuard> = None;
     let effective_ctrl: Option<Arc<JobControl>> = if let Some(ref g) = inc_job {
         Some(g.control())
     } else if let Some(ctrl) = existing_job_id.and_then(|jid| coord.get_job_control(jid)) {
@@ -111,17 +113,19 @@ pub(in crate::engine::incremental) fn setup_incremental_job(
             p.link_child(&ctrl);
         }
         Some(ctrl)
-    } else if let Some(p) = parent_ctrl {
-        let child = Arc::new(JobControl::new());
-        p.link_child(&child);
-        Some(child)
     } else {
-        None
+        let guard = coord.shutdown_linked_control();
+        let ctrl = guard.control_arc();
+        if let Some(p) = parent_ctrl {
+            p.link_child(&ctrl);
+        }
+        sd_guard = Some(guard);
+        Some(ctrl)
     };
     if let Some(ref jid) = inc_job_id {
         coord.update_job_progress(jid, "正在拉取云端增量变更...".to_string(), 0, None);
     }
-    (inc_job, inc_job_id, effective_ctrl)
+    (inc_job, sd_guard, inc_job_id, effective_ctrl)
 }
 
 pub(super) async fn load_drive_and_watch_accounts(

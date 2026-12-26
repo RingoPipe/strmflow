@@ -91,11 +91,12 @@ pub(super) fn prepare_watch_renewal_target(
     loaded: LoadedWatchTarget,
 ) -> Result<PreparedWatchRenewal> {
     let enforce_throttle = mode.enforce_throttle();
-    let fresh_now_ms = chrono::Utc::now().timestamp() * 1000;
+    let fresh_now_ms = chrono::Utc::now().timestamp_millis();
     let (fresh_drive, acc) = match loaded {
         LoadedWatchTarget::Found(pair) => *pair,
         LoadedWatchTarget::MissingDrive => {
             clear_throttle(coord, drive_id);
+            coord.clear_watch_health(drive_id);
             tracing::warn!(
                 drive_id = %drive_id,
                 "Watch channel renewal aborted: drive record not found"

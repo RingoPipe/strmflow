@@ -78,6 +78,27 @@ pub(super) async fn reconcile_drive_after_cloud_mutation(
 #[cfg(test)]
 mod tests {
     use super::ReconcileOutcome;
+    use crate::db::Database;
+    use crate::engine::SyncCoordinator;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+    use crate::models::DriveRecord;
+    use tempfile::TempDir;
+
+    fn make_coord() -> (TempDir, SyncCoordinator) {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Database::open(&dir.path().join("reconcile.db")).expect("open db");
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).expect("hub"),
+            IntegrationDispatcher::new().expect("dispatcher"),
+        )
+        .with_shutdown_rx(rx)
+        .with_shutdown_tx(tx)
+        .with_disk_logging_disabled();
+        (dir, coord)
+    }
 
     #[test]
     fn reconcile_outcome_only_writes_sqlite_fallback_when_untokenized() {
@@ -85,5 +106,78 @@ mod tests {
         assert!(!ReconcileOutcome::Committed.should_write_sqlite_fallback());
         assert!(!ReconcileOutcome::Deferred.should_write_sqlite_fallback());
         assert!(!ReconcileOutcome::FallbackRequired.should_write_sqlite_fallback());
+    }
+
+    #[tokio::test]
+    async fn reconcile_drive_handles_blank_missing_untokenized_zero_mutations_and_shutdown() {
+        let (_dir, coord) = make_coord();
+
+        // Blank or missing drive returns Untokenized.
+        assert_eq!(
+            coord
+                .reconcile_drive_after_cloud_mutation("   ", "FileManager", 3)
+                .await
+                .unwrap(),
+            ReconcileOutcome::Untokenized
+        );
+        assert_eq!(
+            coord
+                .reconcile_drive_after_cloud_mutation("missing-drv", "FileManager", 3)
+                .await
+                .unwrap(),
+            ReconcileOutcome::Untokenized
+        );
+
+        let mut drive = DriveRecord {
+            drive_id: "drv-1".to_string(),
+            account_id: "acc-1".to_string(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            drive_name: "Movies".to_string(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "  ".to_string(),
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            pull_concurrency_mode: "auto".to_string(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
+        };
+        coord.db.upsert_drive(&drive).await.unwrap();
+
+        // Whitespace-only token is treated as Untokenized.
+        assert_eq!(
+            coord
+                .reconcile_drive_after_cloud_mutation("drv-1", "FileManager", 2)
+                .await
+                .unwrap(),
+            ReconcileOutcome::Untokenized
+        );
+
+        // Tokenized drive with mutated_count == 0 short-circuits to Committed.
+        drive.start_page_token = "tok-10".to_string();
+        coord.db.upsert_drive(&drive).await.unwrap();
+        assert_eq!(
+            coord
+                .reconcile_drive_after_cloud_mutation("drv-1", "FileManager", 0)
+                .await
+                .unwrap(),
+            ReconcileOutcome::Committed
+        );
+
+        // Background incremental sync aborts promptly when coordinator is shutting down.
+        coord.request_graceful_shutdown();
+        let err = coord
+            .run_drive_incremental_sync("drv-1", "RealtimeWebhook", false)
+            .await
+            .expect_err("background incremental sync must abort when shutting down");
+        assert!(err.to_string().contains("任务已取消"));
     }
 }
