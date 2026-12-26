@@ -2,7 +2,7 @@
 
 `StrmFlow` 是一款用于 **Google Drive / OpenList 云盘目录树监控** 与 **STRM / 元数据同步** 的单体工具软件。采用 `Rust + SQLite + Web 管理面板` 编译为独立单文件二进制，无需外部运行时依赖。
 
-> **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.3.3`，与 `web/package.json` 保持同步）作为权威版本号来源；Web 侧边栏版本徽章（`web/src/components/shell/AppNavigation.tsx`）会通过 `GET /api/system/update/status` 动态获取当前运行版本与可用更新状态（请求未就绪时回退显示 `0.3.3`）。
+> **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.3.3`，与 `web/package.json` 保持同步）作为权威版本号来源；Web 侧边栏版本徽章（`web/src/components/shell/navigation/SidebarHeader.tsx` 中的 `SidebarVersionBadge`）会通过 `GET /api/system/update/status` 动态获取当前运行版本与可用更新状态（请求未就绪时回退显示 `0.3.3`）。
 
 ---
 
@@ -44,7 +44,7 @@ chmod +x ./strmflow
 | :--- | :--- | :--- | :--- |
 | `--listen` | `STRMFLOW_LISTEN` | `127.0.0.1:8686`（Docker 镜像默认 `0.0.0.0:8686`） | Web 面板、REST API 与 Webhook 监听地址（纯 HTTP） |
 | `--data-dir` | `STRMFLOW_DATA_DIR` | `./data` | SQLite 数据库 (`strmflow.db`) 存储目录 |
-| `--log-level` | `STRMFLOW_LOG_LEVEL` | *(留空，跟随 SQLite 配置，兜底 `info`)* | 控制台日志级别（支持 `off` / `error` / `warn` / `quiet` / `info` / `debug` / `trace` 及模块级 `EnvFilter` 指令，如 `strmflow=debug`、`info,strmflow::engine=debug`）；优先级：`RUST_LOG` > `STRMFLOW_LOG_LEVEL` / `--log-level` > SQLite `LoggingConfig.log_level` > `info` |
+| `--log-level` | `STRMFLOW_LOG_LEVEL` | *(留空，跟随 SQLite 配置，兜底 `info`)* | 控制台日志级别（支持 `off` / `error` / `warn` / `warning` / `quiet` / `info` / `debug` / `trace` 及模块级 `EnvFilter` 指令，如 `strmflow=debug`、`info,strmflow::engine=debug`）；优先级：`RUST_LOG` > `STRMFLOW_LOG_LEVEL` / `--log-level` > SQLite `LoggingConfig.log_level` > `info` |
 | `--log-format` | `STRMFLOW_LOG_FORMAT` | `text` | 控制台日志输出格式（`text` 人类可读 / `json` 结构化 JSON） |
 | `--healthcheck` | *(无)* | `false` | 探测本地 `/readyz` 就绪端点，健康退出 `0`，否则退出 `1`（供 Docker `HEALTHCHECK` 使用） |
 | `--metrics-enabled` | `STRMFLOW_METRICS_ENABLED` | `true`（未设置时跟随配置） | 是否启用 Prometheus `GET /metrics` 指标采集端点 |
@@ -71,6 +71,7 @@ chmod +x ./strmflow
 ```yaml
 services:
   strmflow:
+    # 默认从当前目录源码构建；若直接使用官方预构建镜像，可注释 `build: .` 并改用 ghcr.io/ringopipe/strmflow:latest
     build: .
     image: strmflow:latest
     container_name: strmflow
@@ -92,13 +93,14 @@ services:
       retries: 3
       start_period: 10s
     ports:
+      # 若前置 Nginx / Caddy / Traefik 反代，建议改为 "127.0.0.1:8686:8686" 避免公网直接暴露纯 HTTP 端口
       - "8686:8686"
     environment:
       - TZ=Asia/Shanghai
       - STRMFLOW_LISTEN=0.0.0.0:8686
       - STRMFLOW_DATA_DIR=/app/data
       - STRMFLOW_LOG_FORMAT=text
-      # （可选）首次初始化数据库时指定管理员 admin 初始密码；留空则自动生成随机密码并打印一次
+      # （可选）首次初始化数据库时指定管理员 admin 初始密码；留空则自动生成随机密码并打印一次（初始化完成后建议移除或轮换）
       # - STRMFLOW_ADMIN_PASSWORD=change-me
       # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info）
       # - STRMFLOW_LOG_LEVEL=info
@@ -111,7 +113,7 @@ services:
       # - STRMFLOW_OUTBOUND_ALLOWLIST=192.168.1.0/24,emby.local
       # （可选）显式限制文件管理、同步任务、挂载检测及自定义日志目录可访问的本地根目录白名单（逗号分隔）
       # - STRMFLOW_ALLOWED_LOCAL_ROOTS=/Media,/mnt/rclone
-      # （可选）指定运行进程的 UID/GID（未设置时：挂载目录可写则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载）
+      # （可选）指定运行进程的 UID/GID/UMASK（未设置时：挂载目录可写则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载）
       # - PUID=1000
       # - PGID=1000
       # - UMASK=002
@@ -124,9 +126,11 @@ services:
     volumes:
       # SQLite 目录树与配置文件持久化目录
       - ./data:/app/data
+      # （可选）持久化按天落盘的应用运行日志
+      # - ./logs:/app/logs
       # 本地生成的 STRM 与元数据媒体库目录
       - /path/to/local/Media:/Media
-      # （可选）挂载 Docker Socket 以开启面板一键更新与空闲自动更新（含失败自动回滚）
+      # （可选）挂载 Docker Socket 以开启面板一键更新与空闲自动更新（含失败自动回滚；授予宿主机容器管理高权限，按需启用）
       # - /var/run/docker.sock:/var/run/docker.sock
       # （可选）仅在使用本地挂载路径模式或常规本地目录扫描时挂载
       # - /mnt/rclone:/mnt/rclone:rslave
@@ -248,7 +252,7 @@ services:
   2. **Cron 定时触发**：在定时触发节点配置 5 段 Cron 表达式（`分 时 日 月 周`，按容器/宿主机本地时区执行，如 `0 3 * * *`）。
   3. **外部 Webhook 触发**：通过 `POST /api/workflows/<工作流ID>/trigger` 触发执行，支持查询参数 `?token=<密钥>` 或请求头 `X-Workflow-Token: <密钥>` 鉴权，并支持附加 `?async=true` 立即返回并转入后台异步执行；创建工作流或点击 **「重置 Webhook 密钥」** 时密钥仅展示一次，请及时复制保存（重置后旧地址立即失效）。
   4. **内部事件触发**：监听系统内部事件（如 `drive_push_completed`）自动串联后续联动作业。
-- **动作、条件与执行历史**：画布支持全量拉树（`drive_pull_tree`）、增量拉取变更（`drive_incremental`）、按目录树同步（`task_sync`）、重名与空项预览/整合（`drive_dedupe`）、延时等待（`delay`）、条件分支（`condition`，如判断是否存在变更、是否发现重名、Webhook 入参包含关键词）、分支汇合（`merge`）、刷新 Rclone 缓存（`rclone_refresh`）、Emby 刷新（`emby_refresh`）、消息通知（`notify_message`）与自定义 HTTP 请求（`http_request`）节点；每次运行结果与摘要均可在工作流执行记录中回溯。
+- **动作、条件与执行历史**：画布支持全量拉树（`drive_pull_tree`）、增量拉取变更（`drive_incremental`）、按目录树同步（`task_sync`）、媒体迁移（`media_migrate`）、重名与空项预览/整合（`drive_dedupe`）、延时等待（`delay`）、条件分支（`condition`，如判断是否存在变更、是否发现重名、Webhook 入参包含关键词）、分支汇合（`merge`）、刷新 Rclone 缓存（`rclone_refresh`）、Emby 刷新（`emby_refresh`）、消息通知（`notify_message`）与自定义 HTTP 请求（`http_request`）节点；每次运行结果与摘要均可在工作流执行记录中回溯。
 
 ---
 
@@ -258,16 +262,16 @@ services:
   - **Alist 实例**：变更后自动刷新 Alist 目录缓存。
   - **掉盘检测**：配置本地挂载标志文件 (`sign_file`) 或远程 URL；绑定到同步任务后，每次运行前先探活，掉盘时立即熔断中止同步。
 - **媒体服务器 (Emby / Jellyfin)**：
-  - **服务器列表**：支持多台 Emby 与 Jellyfin 实例，可独立开启 `STRM 增删`、`元数据变更`、`同名洗版` 局部扫库触发，内置「按任务生成路径映射」、「测试连接获取媒体库」与 **媒体库 STRM 巡检工作台**。
-  - **手动指定路径刷新**：无需发生网盘变更，随时输入或点选任意目录/单文件强制通知 Emby 刷新元数据与图片。
+  - **服务器列表**：支持多台 Emby 与 Jellyfin 实例（Jellyfin 自动使用无 `/emby` 前缀的标准路由与 `X-Emby-Token` 鉴权，并保留反向代理子路径如 `/jellyfin`），可独立开启 `STRM 增删`、`元数据变更`、`同名洗版` 局部扫库触发，内置「按任务生成路径映射」、「测试连接获取媒体库」与 **媒体库 STRM 巡检工作台**。注：神医助手（StrmAssistant）外挂字幕单集同步仅适用于 Emby，Jellyfin 节点会自动跳过该接口。
+  - **手动指定路径刷新**：无需发生网盘变更，随时输入或点选任意目录/单文件强制通知 Emby / Jellyfin 刷新元数据与图片。
   - **Webhook 回调与同步删除**：将回调 URL 配置到 Emby Webhooks 中，可实现新媒体入库消息转发，以及在 Emby 客户端删除影片时反向清理本地对应的 `.strm`。
 - **消息与 Webhook**：
   - **Telegram / 企业微信 / 自定义推送**：推送增量目录树汇总、全量任务统计、异常告警与 Emby 入库消息。
     - **Telegram Rich Message 工作台与 16:9 封面管线**：支持 Bot API 10.1+ Rich HTML 富卡片（双列紧凑表、折叠 `<details>`、`language-diff` 变更块、`tg-time` 与内联封面图）、自定义模板库（新建/保存/复制/删除/切换）、全事件底部按钮可视化编辑器（含 Bot API 9.4 按钮配色与变量插值）、桌面与手机 360px 双端实时预览以及标准 HTML 一键转译 Rich HTML；Emby 封面支持在「横版背景图 (16:9)」与「竖版海报 (2:3)」间切换，按「本地 STRM 根目录邻近图 → 可选 TMDB API → Emby `Backdrop/Thumb/Primary` → Webhook 附件」四级降级获取。
   - **下游业务 Webhook**：面向外部自动化工具分发标准化事件，支持：
-    1. `native_json`：批量 JSON 数组，附带 `X-StrmFlow-Signature: sha256=...` HMAC 签名；
+    1. `native_json`：标准化 JSON 对象（含 `event`、`timestamp`、`task_name`、`drive_id` 与 `changes` 变更数组），配置密钥时附带 `X-StrmFlow-Signature: sha256=...` HMAC 签名；
     2. `clouddrive2_compat`：兼容 CloudDrive2 0.9.8 `file_notify` 报文结构；
-    3. `custom_template`：自定义 JSON 模板，支持 `{{ACTION}}`、`{{FILE_PATH}}`、`{{SOURCE_PATH}}`、`{{IS_DIR}}`、`{{MEDIA_KIND}}`、`{{FILE_SIZE}}`、`{{TASK_NAME}}`、`{{DRIVE_ID}}`、`{{TIMESTAMP}}` 变量替换。
+    3. `custom_template`：自定义 JSON 模板，按单条变更渲染，支持 `{{ACTION}}`（别名 `{{action}}`）、`{{FILE_PATH}}`（别名 `{{path}}`）、`{{LOCAL_PATH}}`、`{{IS_DIR}}`、`{{FILE_SIZE}}`、`{{TASK_NAME}}` 变量替换（字符串变量自动 JSON 转义）。
 
 ---
 
@@ -311,9 +315,11 @@ pnpm --dir web run test:e2e:fullstack
 # 仓库一致性、规范与测试卫生检查脚本（均含自测）
 sh scripts/check-docs-drift.sh --self-test
 sh scripts/check-docs-drift.sh
+docker compose -f docker-compose.yml config -q
 sh scripts/check-conventional-commit.sh --self-test
 sh scripts/check-comment-style.sh --self-test
 sh scripts/check-comment-style.sh --prod
+sh scripts/check-comment-style.sh --all --max-violations 686
 sh scripts/check-test-timing-hygiene.sh --self-test
 sh scripts/check-test-timing-hygiene.sh
 ```

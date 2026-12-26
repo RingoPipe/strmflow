@@ -43,7 +43,7 @@
 | **多云源底座与号池调度** | 统一维护 **Google Drive / 共享盘** 与 **OpenList** 云源的本地 SQLite WAL 目录树（OpenList 支持单盘 QPS/抖动限流、429 重试、连通性测试与直连元数据下载）；支持任意深层子文件夹分流监控与**四象限出入边界**（移入级联展开、移出整目录清理、改名与洗版刷新）；Google Drive 支持 OAuth / SA 并发号池、最小并发/故障转移调度、自动并发探顶与 GCP 全自动 SA 签发。 |
 | **三模式同步与双阶段元数据** | 支持全量拉树对齐 / 扫本地挂载（均支持 **Dry-Run 演练预览**）、API 游标增量追赶（`Changes.List`）与 **GD Push Webhook 实时推送**（通道自动续期 + 防抖聚合）。视频存活期解耦缺失下载、冲突策略与本地单边策略；消亡期按文件名茎边界执行 5 层级多版本配对孤儿清理。 |
 | **企业级防误删安全护栏** | 整目录快速删除前校验同名兄弟目录、本地受保护字幕与**删除阈值安全熔断**（按数量/比例触发人工审批队列）；内置基于本地索引的云盘重名检测与合并整合（全部移入 Google Drive 回收站，30 天可恢复）。 |
-| **下游媒体联动与可视化编排** | **Emby / Jellyfin** 双触发刷新与媒体库 STRM 巡检工作台 + **神医助手（StrmAssistant）**单集/目录外挂字幕精准同步（**0 `ffprobe`**）及可选单集缺失媒体信息补提；**Rclone VFS** 与 **Alist** 缓存联动；Telegram / 企业微信 / 自定义 Webhook 通知；拖拽式 **DAG 工作流画布**与多介质**文件管理**。 |
+| **下游媒体联动与可视化编排** | **Emby / Jellyfin** 双触发刷新与媒体库 STRM 巡检工作台 + **神医助手（StrmAssistant）**单集/目录外挂字幕精准同步（**0 `ffprobe`**，仅 Emby）及可选单集缺失媒体信息补提；**Rclone VFS** 与 **Alist** 缓存联动；Telegram / 企业微信 / 自定义 Webhook 通知；拖拽式 **DAG 工作流画布**与多介质**文件管理**。 |
 
 ---
 
@@ -169,7 +169,7 @@ docker run -d \
   ghcr.io/ringopipe/strmflow:latest
 ```
 
-启动后访问 `http://<服务器IP>:8686` 即可进入控制台。更多环境变量（`PUID`/`PGID`、`STRMFLOW_ADMIN_PASSWORD`、`STRMFLOW_METRICS_*`、`STRMFLOW_BLOCK_PRIVATE_OUTBOUND` 等）请参阅 [USAGE.md](USAGE.md)。
+启动后访问 `http://<服务器IP>:8686` 即可进入控制台。完整编排模板（含内置 `--healthcheck` 探针与可选挂载项）请参阅 [docker-compose.yml](docker-compose.yml)，更多环境变量（`PUID`/`PGID`、`UMASK`、`STRMFLOW_ADMIN_PASSWORD`、`STRMFLOW_METRICS_*`、`STRMFLOW_BLOCK_PRIVATE_OUTBOUND` 等）请参阅 [USAGE.md](USAGE.md)。
 
 ### 方式二：单文件二进制直接运行（Linux / Windows / macOS）
 
@@ -207,7 +207,7 @@ cargo build --release --locked
 ## 可观测性与安全加固
 
 - **健康探针、链路追踪与状态**：`GET /healthz`（存活）与 `GET /readyz`（SQLite 状态与优雅停机排空），容器内置 `strmflow --healthcheck` 自动健康检查；所有响应均校验并回传 `X-Request-Id`，`GET /api/system/status` 暴露异步磁盘日志健康字段 `dropped_log_events` 与 `disk_log_write_errors`。
-- **Prometheus 指标**：`GET /metrics`（默认仅限本机回环抓取，可配置 `STRMFLOW_METRICS_TOKEN`），涵盖 HTTP（`strmflow_http_*`）、Google Drive API（`strmflow_gdrive_*`）、同步与工作流（`strmflow_sync_*`、`strmflow_workflow_*`）、后台任务与 Push 续期（`strmflow_background_*`、`strmflow_watch_renewals_total`）、异步磁盘日志（`strmflow_log_*`：`strmflow_log_dropped_events_total`、`strmflow_log_write_errors_total`）、下游集成（`strmflow_integration_*`）、熔断器（`strmflow_circuit_breaker_triggers_total`）、SSE（`strmflow_sse_*`）、通知队列（`strmflow_notify_*`）、自更新（`strmflow_updater_*`）、归档下载（`strmflow_archive_*`）与 SQLite WAL 体积（`strmflow_sqlite_*`）。
+- **Prometheus 指标**：`GET /metrics`（默认仅限本机回环抓取，可配置 `STRMFLOW_METRICS_TOKEN`），涵盖 HTTP（`strmflow_http_*`）、Google Drive API（`strmflow_gdrive_*`）、同步与工作流（`strmflow_sync_*`、`strmflow_workflow_*`）、后台任务与 Push 续期（`strmflow_background_*`、`strmflow_watch_renewals_total`）、异步磁盘日志（`strmflow_log_*`：`strmflow_log_dropped_events_total`、`strmflow_log_write_errors_total`）、下游集成（`strmflow_integration_*`）、活跃任务、熔断器与超大元数据护栏（`strmflow_active_jobs`、`strmflow_pending_*`、`strmflow_circuit_breaker_triggers_total`、`strmflow_oversized_meta_*`）、SSE（`strmflow_sse_*`）、通知队列（`strmflow_notify_*`）、自更新（`strmflow_updater_*`）、归档下载（`strmflow_archive_*`）、SQLite WAL 与数据库健康（`strmflow_sqlite_*`、`strmflow_db_*`）以及进程运行时长（`strmflow_process_uptime_seconds`）。
 - **纵深安全防御**：
   - PBKDF2-HMAC-SHA256 密码哈希、`HttpOnly; SameSite=Lax` 会话 Cookie、CSRF 同源拦截与按 IP 登录限流。
   - 常量时间令牌校验、配置接口敏感字段脱敏 + 同源密文回填、出站 SSRF 防护（`STRMFLOW_BLOCK_PRIVATE_OUTBOUND` + 白名单）。

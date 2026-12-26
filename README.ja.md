@@ -43,7 +43,7 @@
 | **クラウドソース ＆ SA プール** | **Google Drive / 共有ドライブ**と **OpenList** クラウドソースのローカル SQLite WAL ディレクトリツリーを統合管理（OpenList はドライブ単位の QPS/ジッター制御・429 リトライ・接続テスト・メタデータ直接取得に対応）。深いサブフォルダ単位のタスク分割や 4 象限の移動・リネーム・差し替えを正確に処理し、Google Drive では OAuth / Service Account プールによる最小並列スケジューリング、自動並列度キャリブレーション、GCP SA 自動プロビジョニングに対応。 |
 | **3 モード同期 ＆ メタデータ管理** | フルツリー同期・ローカルマウント走査（ともに **Dry-Run プレビュー**対応）、API カーソル増分取得（`Changes.List`）、**Google Drive Push Webhook**（自動更新・デバウンス集約）をサポート。欠損メタデータ取得・競合解決・ローカル専用ファイルのアップロード/GC を分離し、ファイル名ステム境界に基づく安全な孤児クリーンアップを実行。 |
 | **誤削除防止ガードレール** | フォルダ一括削除時の同名兄弟ディレクトリ検証、保護対象字幕ガード、削除件数・比率の**サーキットブレーカー（手動承認キュー）**を搭載。ローカル SQLite 索引を用いた高速な重複ファイル検出・統合（Google Drive ゴミ箱へ移動するため 30 日間復元可能）。 |
-| **メディア連携 ＆ DAG ワークフロー** | **Emby / Jellyfin** リアルタイム更新およびライブラリ STRM 監査ワークベンチに加え、**StrmAssistant** 連携による単話/フォルダ単位の外部字幕同期（**0 `ffprobe`**）および欠損メディア情報の選択的抽出に対応。**Rclone VFS** / **Alist** キャッシュ更新、Telegram / WeCom / カスタム Webhook 通知、ドラッグ＆ドロップ対応の **DAG ワークフローエディタ**と**ファイルマネージャー**を内蔵。 |
+| **メディア連携 ＆ DAG ワークフロー** | **Emby / Jellyfin** リアルタイム更新およびライブラリ STRM 監査ワークベンチに加え、**StrmAssistant** 連携による単話/フォルダ単位の外部字幕同期（**0 `ffprobe`**、Emby 専用）および欠損メディア情報の選択的抽出に対応。**Rclone VFS** / **Alist** キャッシュ更新、Telegram / WeCom / カスタム Webhook 通知、ドラッグ＆ドロップ対応の **DAG ワークフローエディタ**と**ファイルマネージャー**を内蔵。 |
 
 ---
 
@@ -169,7 +169,7 @@ docker run -d \
   ghcr.io/ringopipe/strmflow:latest
 ```
 
-起動後、ブラウザで `http://<サーバーIP>:8686` にアクセスしてください。環境変数の詳細は [USAGE.md](USAGE.md) を参照してください。
+起動後、ブラウザで `http://<サーバーIP>:8686` にアクセスしてください。組み込みの `--healthcheck` プローブや任意マウントを含む完全な構成は [docker-compose.yml](docker-compose.yml) を、環境変数の一覧（`PUID`/`PGID`、`UMASK`、`STRMFLOW_ADMIN_PASSWORD`、`STRMFLOW_METRICS_*`、`STRMFLOW_BLOCK_PRIVATE_OUTBOUND` など）は [USAGE.md](USAGE.md) を参照してください。
 
 ### 方法 2: ビルド済み単一バイナリ（Linux / Windows / macOS）
 
@@ -207,7 +207,7 @@ cargo build --release --locked
 ## オブザーバビリティ ＆ セキュリティ
 
 - **ヘルスチェック ＆ トレース**：`GET /healthz`（Liveness）および `GET /readyz`（SQLite 状態・グレースフルシャットダウン対応）。コンテナでは `strmflow --healthcheck` が標準で動作し、全レスポンスで `X-Request-Id` を検証・エコーします。`GET /api/system/status` では非同期ディスクログ健全性（`dropped_log_events`、`disk_log_write_errors`）も取得できます。
-- **Prometheus メトリクス**：`GET /metrics`（デフォルトはループバック限定、`STRMFLOW_METRICS_TOKEN` でトークン認証可）。HTTP（`strmflow_http_*`）、Drive API（`strmflow_gdrive_*`）、同期・ワークフロー（`strmflow_sync_*`, `strmflow_workflow_*`）、バックグラウンド・Watch 更新（`strmflow_background_*`, `strmflow_watch_renewals_total`）、非同期ログ（`strmflow_log_*`: `strmflow_log_dropped_events_total`, `strmflow_log_write_errors_total`）、連携（`strmflow_integration_*`）、サーキットブレーカー（`strmflow_circuit_breaker_triggers_total`）、SSE（`strmflow_sse_*`）、通知（`strmflow_notify_*`）、自己更新（`strmflow_updater_*`）、アーカイブ配信（`strmflow_archive_*`）、SQLite WAL サイズ（`strmflow_sqlite_*`）を出力します。
+- **Prometheus メトリクス**：`GET /metrics`（デフォルトはループバック限定、`STRMFLOW_METRICS_TOKEN` でトークン認証可）。HTTP（`strmflow_http_*`）、Drive API（`strmflow_gdrive_*`）、同期・ワークフロー（`strmflow_sync_*`, `strmflow_workflow_*`）、バックグラウンド・Watch 更新（`strmflow_background_*`, `strmflow_watch_renewals_total`）、非同期ログ（`strmflow_log_*`: `strmflow_log_dropped_events_total`, `strmflow_log_write_errors_total`）、連携（`strmflow_integration_*`）、アクティブジョブ・サーキットブレーカー・大容量メタデータ保護（`strmflow_active_jobs`, `strmflow_pending_*`, `strmflow_circuit_breaker_triggers_total`, `strmflow_oversized_meta_*`）、SSE（`strmflow_sse_*`）、通知（`strmflow_notify_*`）、自己更新（`strmflow_updater_*`）、アーカイブ配信（`strmflow_archive_*`）、SQLite WAL・DB 健全性（`strmflow_sqlite_*`, `strmflow_db_*`）、プロセス稼働時間（`strmflow_process_uptime_seconds`）を出力します。
 - **セキュリティ設計**：
   - PBKDF2-HMAC-SHA256 ハッシュ、`HttpOnly; SameSite=Lax` Cookie、CSRF 検証、IP 単位のログインレート制限。
   - 定数時間トークン検証（`subtle`）、設定 API のシークレットマスキング＋同一オリジン保持、SSRF アウトバウンド保護（`STRMFLOW_BLOCK_PRIVATE_OUTBOUND` + 許可リスト）。

@@ -73,6 +73,33 @@ sh scripts/check-conventional-commit.sh --strict --message "feat(ci): gate relea
 sh scripts/check-conventional-commit.sh --self-test
 ```
 
+### Development Toolchain & Local Verification
+
+To match `.github/workflows/ci-checks.yml` and `Dockerfile`, install:
+
+- **Rust**: `1.100.1` (pinned in `rust-toolchain.toml`, with `rustfmt` and `clippy` components; optional `llvm-tools-preview` + `cargo-llvm-cov` for local coverage)
+- **Node.js & pnpm**: Node.js `22` + `pnpm@10.12.1` (activated via Corepack)
+
+```sh
+# Rust backend format, lint, tests, coverage (CI floor: 76% lines), and build
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo llvm-cov --locked --lcov --output-path lcov.info --fail-under-lines 76
+cargo build --locked
+
+# React frontend install, lint, format, typecheck, build, coverage, and E2E
+corepack enable && corepack prepare pnpm@10.12.1 --activate
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web run lint
+pnpm --dir web run format:check
+pnpm --dir web run typecheck
+pnpm --dir web run build
+pnpm --dir web run test:coverage
+pnpm --dir web run test:e2e
+STRMFLOW_BIN=../target/debug/strmflow pnpm --dir web run test:e2e:fullstack
+```
+
 ### Cross-Platform Build Scripts
 
 Local hook setup works alongside the existing cross-platform build scripts without changing build outputs. Both scripts activate pinned `pnpm@10.12.1` via Corepack and run full CI parity checks (frontend lint, format check, build, `typecheck:test`, `typecheck:e2e`, and `test:coverage`; `check-docs-drift.sh`, `check-conventional-commit.sh`, `check-comment-style.sh`, and `check-test-timing-hygiene.sh` checks/self-tests; `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`) before building the release binary:
@@ -84,14 +111,22 @@ Make sure Git preserves LF line endings for shell scripts and hooks (enforced au
 
 ### Local CI Quality Gate Scripts
 
-You can run the same zero-dependency POSIX shell guards used in GitHub Actions locally:
+You can run the same zero-dependency POSIX shell guards and Compose validation used in GitHub Actions locally:
 
 ```sh
 sh scripts/check-docs-drift.sh --self-test && sh scripts/check-docs-drift.sh
+docker compose -f docker-compose.yml config -q
 sh scripts/check-conventional-commit.sh --self-test
 sh scripts/check-comment-style.sh --self-test && sh scripts/check-comment-style.sh --prod
+sh scripts/check-comment-style.sh --all --max-violations 686
 sh scripts/check-test-timing-hygiene.sh --self-test && sh scripts/check-test-timing-hygiene.sh
 sh scripts/smoke-test-binary.sh ./target/release/strmflow
+```
+
+To check only newly added comment lines in your branch diff (matching `.github/workflows/comment-style.yml`):
+
+```sh
+sh scripts/check-comment-style.sh --range origin/dev...HEAD
 ```
 
 ### Ignoring Formatting Sweeps in `git blame`
@@ -130,4 +165,5 @@ In **Settings → Branches → Branch protection rules** (or **Rulesets**) for `
    - `CI Checks / rust-check-windows`
    - `CI Checks / rust-check-macos`
    - `CI Checks / rust-check-linux-arm64`
+   *(Note: for pull requests targeting `dev`, `.github/workflows/ci.yml` runs `rust-check-windows` in `clippy` mode only when Rust, Cargo, or CI workflow files change, and reserves `rust-check-macos` for `main` PRs, `main` pushes, and `workflow_dispatch`.)*
 3. If the repository uses **Squash and merge**, keep `Validate PR Title` as the strict required check; `Validate PR Commits` is optional because the squash commit header on `main` is taken from the PR title.

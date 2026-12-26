@@ -43,7 +43,7 @@
 | **Cloud Sources & Multi-SA Pools** | Unified SQLite WAL directory tree for **Google Drive / Shared Drives** and **OpenList** cloud sources (per-drive QPS/jitter rate limiting & 429 retry, connection test, direct metadata download); arbitrary deep subfolder tasks; 4-quadrant move/rename/wash boundary handling; Google OAuth & Service Account pools with least-inflight/failover scheduling, auto concurrency calibration, and GCP SA auto-provisioning. |
 | **3-Mode Sync & Metadata Engine** | Full tree alignment & local-mount scan (both with **Dry-Run**), API cursor incremental catch-up (`Changes.List`), and **Google Drive Push Webhooks** with auto-renewal & debouncing. Decoupled 2-phase metadata policies (missing download, conflict resolution, local-only upload/GC) + 5-tier stem-safe orphan cleanup. |
 | **Safety Guardrails** | Whole-folder fast delete with sibling-name duplicate checks, delete-threshold circuit breaker (count & ratio) with manual approval queue, protected subtitle guards, and SQLite-backed cloud duplicate detection & merge (trash-recoverable). |
-| **Downstream & Visual DAG** | Native **Emby / Jellyfin** dual-trigger refresh & library STRM audit + **StrmAssistant** single-episode/directory external subtitle sync (`0 ffprobe`) + optional targeted missing-MediaInfo extraction; **Rclone VFS** & **Alist** cache refresh; Telegram / WeCom / custom Webhooks; drag-and-drop **DAG workflow canvas** (Cron, Webhook, Event triggers) and dual-pane **File Manager**. |
+| **Downstream & Visual DAG** | Native **Emby / Jellyfin** dual-trigger refresh & library STRM audit + **StrmAssistant** single-episode/directory external subtitle sync (`0 ffprobe`, Emby only) & optional targeted missing-MediaInfo extraction; **Rclone VFS** & **Alist** cache refresh; Telegram / WeCom / custom Webhooks; drag-and-drop **DAG workflow canvas** (Cron, Webhook, Event triggers) and dual-pane **File Manager**. |
 
 ---
 
@@ -169,7 +169,7 @@ docker run -d \
   ghcr.io/ringopipe/strmflow:latest
 ```
 
-Then open `http://<server-ip>:8686` in your browser. See [USAGE.md](USAGE.md) for the complete environment variable matrix (`PUID`/`PGID`, `STRMFLOW_ADMIN_PASSWORD`, `STRMFLOW_METRICS_*`, `STRMFLOW_BLOCK_PRIVATE_OUTBOUND`, etc.).
+Then open `http://<server-ip>:8686` in your browser. See [docker-compose.yml](docker-compose.yml) (which includes the built-in `--healthcheck` probe and optional mounts) and [USAGE.md](USAGE.md) for the complete environment variable matrix (`PUID`/`PGID`, `UMASK`, `STRMFLOW_ADMIN_PASSWORD`, `STRMFLOW_METRICS_*`, `STRMFLOW_BLOCK_PRIVATE_OUTBOUND`, etc.).
 
 ### Option 2: Prebuilt Single Binary (Linux / Windows / macOS)
 
@@ -207,7 +207,7 @@ Helper scripts are also provided: `./build.sh` (Linux / macOS) and `.\build.ps1`
 ## Observability & Security
 
 - **Health, Request Tracing & Status**: `GET /healthz` (liveness) and `GET /readyz` (SQLite health & graceful shutdown draining); containers run `strmflow --healthcheck` out of the box. Every HTTP response validates and echoes `X-Request-Id`, and `GET /api/system/status` reports async disk log health via `dropped_log_events` and `disk_log_write_errors`.
-- **Prometheus Metrics**: `GET /metrics` (loopback-restricted by default, optional `STRMFLOW_METRICS_TOKEN`) covering HTTP (`strmflow_http_*`), Google Drive API (`strmflow_gdrive_*`), sync & workflow runs (`strmflow_sync_*`, `strmflow_workflow_*`), background reliability & watch renewals (`strmflow_background_*`, `strmflow_watch_renewals_total`), async disk logs (`strmflow_log_*`: `strmflow_log_dropped_events_total`, `strmflow_log_write_errors_total`), integrations (`strmflow_integration_*`), circuit breaker (`strmflow_circuit_breaker_triggers_total`), SSE (`strmflow_sse_*`), notifications (`strmflow_notify_*`), self-updater (`strmflow_updater_*`), archive streaming (`strmflow_archive_*`), and SQLite WAL size (`strmflow_sqlite_*`).
+- **Prometheus Metrics**: `GET /metrics` (loopback-restricted by default, optional `STRMFLOW_METRICS_TOKEN`) covering HTTP (`strmflow_http_*`), Google Drive API (`strmflow_gdrive_*`), sync & workflow runs (`strmflow_sync_*`, `strmflow_workflow_*`), background reliability & watch renewals (`strmflow_background_*`, `strmflow_watch_renewals_total`), async disk logs (`strmflow_log_*`: `strmflow_log_dropped_events_total`, `strmflow_log_write_errors_total`), integrations (`strmflow_integration_*`), active jobs, circuit breaker & oversized-metadata guardrails (`strmflow_active_jobs`, `strmflow_pending_*`, `strmflow_circuit_breaker_triggers_total`, `strmflow_oversized_meta_*`), SSE (`strmflow_sse_*`), notifications (`strmflow_notify_*`), self-updater (`strmflow_updater_*`), archive streaming (`strmflow_archive_*`), SQLite WAL & DB health (`strmflow_sqlite_*`, `strmflow_db_*`), and process uptime (`strmflow_process_uptime_seconds`).
 - **Security Hardening**:
   - PBKDF2-HMAC-SHA256 password hashing, `HttpOnly; SameSite=Lax` session cookies, CSRF origin enforcement, and per-IP login rate limiting.
   - Constant-time token verification (`subtle`), redacted secret API responses with origin-bound secret preservation, and outbound SSRF protection (`STRMFLOW_BLOCK_PRIVATE_OUTBOUND` + allowlist).

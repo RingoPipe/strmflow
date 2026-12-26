@@ -1,5 +1,7 @@
 services:
   strmflow:
+    # 默认从当前目录源码构建；若直接使用官方预构建多架构镜像，可注释 `build: .` 并改用：
+    # image: ghcr.io/ringopipe/strmflow:latest  # 或 ringopipe/strmflow:latest
     build: .
     image: strmflow:latest
     container_name: strmflow
@@ -13,7 +15,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    # 使用内置 --healthcheck 探针检测 /readyz 就绪端点（无需额外安装 curl）
+    # 使用内置 --healthcheck 探针检测 /readyz 就绪端点（无需额外安装 curl，与 Dockerfile 保持一致）
     healthcheck:
       test: ["CMD", "/usr/local/bin/strmflow", "--healthcheck"]
       interval: 30s
@@ -21,6 +23,7 @@ services:
       retries: 3
       start_period: 10s
     ports:
+      # 若前置 Nginx / Caddy / Traefik 反代提供 HTTPS，建议改为 "127.0.0.1:8686:8686" 避免公网直接暴露纯 HTTP 端口
       - "8686:8686"
     environment:
       - TZ=Asia/Shanghai
@@ -28,8 +31,9 @@ services:
       - STRMFLOW_DATA_DIR=/app/data
       - STRMFLOW_LOG_FORMAT=text
       # （可选）首次初始化数据库时指定管理员 admin 初始密码；留空则自动生成随机密码并打印一次
+      # 安全建议：仅在首次初始化时生效，建议设置强密码并在初始化完成后移除或轮换
       # - STRMFLOW_ADMIN_PASSWORD=change-me
-      # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info；支持 off / error / warn / quiet / info / debug / trace 及模块级 EnvFilter 语法，如 strmflow=debug 或 info,strmflow::engine=debug）
+      # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info；支持 off / error / warn / warning / quiet / info / debug / trace 及模块级 EnvFilter 语法，如 strmflow=debug 或 info,strmflow::engine=debug）
       # - STRMFLOW_LOG_LEVEL=info
       # （可选）Prometheus /metrics 端点运行时覆盖配置（未设置时跟随系统配置）
       # - STRMFLOW_METRICS_ENABLED=true
@@ -53,9 +57,12 @@ services:
     volumes:
       # SQLite 目录树与配置文件持久化目录
       - ./data:/app/data
+      # （可选）持久化按天落盘的应用运行日志（镜像内置 /app/logs 归属 1000:1000，配置 PUID/PGID 时入口脚本自动对齐属主）
+      # - ./logs:/app/logs
       # 本地生成的 STRM 与元数据媒体库目录
       - /path/to/local/Media:/Media
       # （可选）挂载 Docker Socket 以开启面板一键更新与空闲自动更新（含失败自动回滚；非 root 模式下自动附加非零组可写 socket GID，或通过上方 group_add 指定）
+      # 安全提示：挂载 Docker Socket 意味着授予容器管理宿主机容器的高权限，仅在需要面板内热自更新时启用
       # - /var/run/docker.sock:/var/run/docker.sock
       # （可选）仅在使用本地目录扫描或本地路径 STRM 模式时挂载 Rclone/CD2 目录
       # - /mnt/rclone:/mnt/rclone:rslave
