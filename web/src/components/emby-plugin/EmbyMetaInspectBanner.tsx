@@ -14,7 +14,10 @@ export function EmbyMetaInspectBanner({
 }) {
   if (loading) {
     return (
-      <div className="flex items-center gap-1.5 rounded-md border border-border-default bg-surface-subtle/60 px-2.5 py-1.5 text-xs text-ink-muted">
+      <div
+        role="status"
+        className="flex items-center gap-1.5 rounded-md border border-border-default bg-surface-subtle/60 px-2.5 py-1.5 text-xs text-ink-muted"
+      >
         <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
         <span>正在探测网盘与本地元数据状态...</span>
       </div>
@@ -23,7 +26,10 @@ export function EmbyMetaInspectBanner({
 
   if (error) {
     return (
-      <div className="rounded-md border border-border-danger/40 bg-surface-danger/40 px-2.5 py-1.5 text-xs text-ink-danger">
+      <div
+        role="alert"
+        className="rounded-md border border-border-danger/40 bg-surface-danger/40 px-2.5 py-1.5 text-xs text-ink-danger"
+      >
         元数据状态探测失败：{error}
       </div>
     );

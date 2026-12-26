@@ -64,11 +64,18 @@ export function EmbyForceRefreshOptionsSection({
         extra={resolveCloudMetaSyncDescription(inspectResult, cloudMetaSync)}
       >
         <div className="space-y-2 pt-0.5">
-          <div className={pullUnavailable ? 'opacity-60 pointer-events-none' : undefined}>
+          <div
+            aria-disabled={pullUnavailable || undefined}
+            className={pullUnavailable ? 'opacity-60 pointer-events-none' : undefined}
+          >
             <SegmentedControl
               ariaLabel="网盘元数据预拉取策略"
               value={pullUnavailable ? 'none' : cloudMetaSync}
-              onChange={onChangeCloudMetaSync}
+              onChange={(next) => {
+                if (!pullUnavailable) {
+                  onChangeCloudMetaSync(next);
+                }
+              }}
               options={cloudMetaOptions}
               className="flex-wrap"
             />

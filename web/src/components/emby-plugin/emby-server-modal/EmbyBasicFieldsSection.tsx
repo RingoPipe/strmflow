@@ -36,7 +36,9 @@ export function EmbyBasicFieldsSection({
       >
         <FieldSelect
           value={serverType}
-          onChange={(e) => handleServerTypeChange(e.target.value as MediaServerType)}
+          onChange={(e) =>
+            handleServerTypeChange(e.target.value === 'jellyfin' ? 'jellyfin' : 'emby')
+          }
           className={`${inputCls} w-48`}
         >
           <option value="emby">Emby</option>
@@ -54,9 +56,7 @@ export function EmbyBasicFieldsSection({
         <FieldInput
           value={item.host}
           onChange={(e) => onChangeItem({ ...item, host: e.target.value })}
-          placeholder={
-            serverType === 'jellyfin' ? 'http://192.168.1.10:8096' : 'http://192.168.1.10:8096'
-          }
+          placeholder="http://192.168.1.10:8096"
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>

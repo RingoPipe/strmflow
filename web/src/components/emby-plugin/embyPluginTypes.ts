@@ -1,9 +1,4 @@
-import type {
-  AppConfig,
-  EmbyServerConfig,
-  MediaServerType,
-  MoviePilotConfig,
-} from '../../types/config';
+import type { AppConfig, EmbyServerConfig, MediaServerType } from '../../types/config';
 
 export type EmbyPluginTab = 'servers' | 'refresh' | 'audit' | 'webhook' | 'moviepilot';
 
@@ -26,5 +21,3 @@ export interface EmbyWebhookUrlInfo {
 export type EmbyPathMapping = EmbyServerConfig['path_mappings'][number];
 
 export type EmbyWebhookConfig = AppConfig['emby_webhook'];
-
-export type EmbyMoviePilotConfig = MoviePilotConfig;

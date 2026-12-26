@@ -350,4 +350,65 @@ describe('EmbyPluginPanel', () => {
     expect(screen.getByText('媒体库与本地 STRM 一致性体检')).toBeInTheDocument();
     expect(onClearPresetAuditTaskId).toHaveBeenCalledTimes(1);
   });
+
+  it('returns null when config is not loaded and wires MoviePilot tab actions and header save button', async () => {
+    const user = userEvent.setup();
+    setAppDomainsStateForTest({ config: null, tasks: [] });
+    const { container, unmount } = render(
+      <ConfirmProvider>
+        <EmbyPluginPanel />
+      </ConfirmProvider>
+    );
+    expect(container).toBeEmptyDOMElement();
+    unmount();
+
+    const calls = installFetchRouter({
+      'POST /api/moviepilot/test': () => ({
+        connected: true,
+        message: 'MP 连接成功',
+      }),
+      'POST /api/moviepilot/sync-templates': () => ({
+        connected: true,
+        message: '模板已同步',
+        movie_rename_format: '{{title}} ({{year}})',
+        tv_rename_format: '{{title}} {{season_episode}}',
+      }),
+      'POST /api/moviepilot/test-parse': () => ({
+        matched_by: 'tv_template',
+        title: '药屋少女的呢喃',
+        year: '2025',
+        season_episode: 'S01E59',
+        quality: '1080p',
+        media_specs: '简日双语',
+        specs: { release_group: '喵萌奶茶屋', language: '简日双语' },
+      }),
+    });
+
+    const { onSaveConfig } = renderEmbyPanel({
+      config: makeConfig({ emby_servers: [makeEmbyServer()] }),
+    });
+
+    await user.click(screen.getByRole('tab', { name: '识别与 MP 联动' }));
+    await user.type(screen.getByPlaceholderText('http://127.0.0.1:3000'), 'http://mp.lan:3000');
+
+    await user.click(screen.getByRole('button', { name: '测试连接' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === '/api/moviepilot/test')).toBe(true);
+    });
+
+    await user.click(screen.getByRole('button', { name: '一键同步模板' }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === '/api/moviepilot/sync-templates')).toBe(true);
+    });
+
+    await user.click(screen.getByRole('button', { name: '测试解析' }));
+    expect(await screen.findByText('剧集模板反解')).toBeInTheDocument();
+
+    // Save via PageHeader primary save button
+    const saveButtons = screen.getAllByRole('button', { name: /保存配置/ });
+    await user.click(saveButtons[0]);
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+  });
 });

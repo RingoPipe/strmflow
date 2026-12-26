@@ -14,7 +14,16 @@ import { EmbyServerModal } from './emby-plugin/EmbyServerModal';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
 import { EmbyWebhookTab } from './emby-plugin/EmbyWebhookTab';
 import { MoviePilotTab } from './emby-plugin/MoviePilotTab';
+import type { EmbyPluginTab } from './emby-plugin/embyPluginTypes';
 import { useEmbyPluginState } from './emby-plugin/useEmbyPluginState';
+
+const TAB_LABELS: Record<EmbyPluginTab, string> = {
+  servers: '服务器列表',
+  refresh: '手动指定路径刷新',
+  audit: '媒体库体检',
+  webhook: 'Webhook 回调与同步删除',
+  moviepilot: '识别与 MP 联动',
+};
 
 interface EmbyPluginPanelProps {
   presetAuditTaskId?: string;
@@ -59,14 +68,7 @@ function EmbyPluginPanelContent({
   }, [presetAuditTaskId, setTab]);
 
   const tabsPrefix = useId();
-  const tabLabels: Record<string, string> = {
-    servers: '服务器列表',
-    refresh: '手动指定路径刷新',
-    audit: '媒体库体检',
-    webhook: 'Webhook 回调与同步删除',
-    moviepilot: '识别与 MP 联动',
-  };
-  useSubPageTitle(tabLabels[state.tab] ?? null);
+  useSubPageTitle(TAB_LABELS[state.tab]);
 
   return (
     <div className="space-y-5">
