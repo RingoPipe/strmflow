@@ -5,8 +5,8 @@ function applyInert(node: HTMLElement, inert: boolean): void {
   if (inert) {
     node.setAttribute('inert', '');
     const active = document.activeElement;
-    if (active && node.contains(active) && typeof (active as HTMLElement).blur === 'function') {
-      (active as HTMLElement).blur();
+    if (active && node.contains(active) && 'blur' in active && typeof active.blur === 'function') {
+      active.blur();
     }
   } else {
     node.removeAttribute('inert');

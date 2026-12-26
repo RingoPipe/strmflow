@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { useFieldErrors } from './useFieldErrors';
+import { focusFirstInvalidControl, useFieldErrors } from './useFieldErrors';
 
 function ValidationHarness({ onValidSubmit }: { onValidSubmit: () => void }) {
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -104,5 +104,76 @@ describe('useFieldErrors', () => {
 
     await user.click(screen.getByRole('button', { name: '清空错误' }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('supports setErrors, plain-object validate, clearErrors, and no-op branches', () => {
+    const { result } = renderHook(() => useFieldErrors<'a' | 'b' | 'c'>());
+
+    expect(result.current.hasErrors).toBe(false);
+
+    // No-op calls when empty
+    act(() => {
+      result.current.clearAll();
+      result.current.clearError('a');
+      result.current.clearErrors();
+      result.current.pruneChanged({ a: 1 }, { a: 2 });
+    });
+    expect(result.current.errors).toEqual({});
+
+    // setErrors normalizes empty/null/false values out
+    act(() => {
+      const normalized = result.current.setErrors({ a: 'err-a', b: '', c: false }, { focus: true });
+      expect(normalized).toEqual({ a: 'err-a' });
+    });
+    expect(result.current.hasErrors).toBe(true);
+    expect(result.current.errors).toEqual({ a: 'err-a' });
+
+    // validate accepts a plain object directly
+    let ok = true;
+    act(() => {
+      ok = result.current.validate({ a: 'err-a', b: 'err-b', c: 'err-c' });
+    });
+    expect(ok).toBe(false);
+    expect(result.current.errors).toEqual({ a: 'err-a', b: 'err-b', c: 'err-c' });
+
+    // pruneChanged keeps unchanged keys and returns prev when nothing changed
+    act(() => {
+      result.current.pruneChanged({ a: 1, b: 2, c: 3 }, { a: 1, b: 2, c: 3 });
+    });
+    expect(result.current.errors).toEqual({ a: 'err-a', b: 'err-b', c: 'err-c' });
+
+    act(() => {
+      result.current.pruneChanged({ a: 1, b: 2, c: 3 }, { a: 99, b: 2, c: 3 });
+    });
+    expect(result.current.errors).toEqual({ b: 'err-b', c: 'err-c' });
+
+    // clearErrors clears multiple keys and ignores absent keys
+    act(() => {
+      result.current.clearErrors('a');
+    });
+    expect(result.current.errors).toEqual({ b: 'err-b', c: 'err-c' });
+
+    act(() => {
+      result.current.clearErrors('b', 'c');
+    });
+    expect(result.current.errors).toEqual({});
+    expect(result.current.hasErrors).toBe(false);
+  });
+
+  it('focusFirstInvalidControl skips disabled inputs, prefers open dialog, and returns false when none match', () => {
+    expect(focusFirstInvalidControl()).toBe(false);
+
+    render(
+      <div>
+        <input aria-label="page-invalid" aria-invalid="true" />
+        <div role="dialog">
+          <input aria-label="disabled-invalid" aria-invalid="true" disabled />
+          <input aria-label="dialog-invalid" aria-invalid="true" />
+        </div>
+      </div>
+    );
+
+    expect(focusFirstInvalidControl()).toBe(true);
+    expect(document.activeElement).toBe(screen.getByLabelText('dialog-invalid'));
   });
 });

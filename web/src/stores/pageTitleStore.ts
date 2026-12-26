@@ -61,7 +61,7 @@ export function usePageSubTitle(): string | null {
 }
 
 export function useSubPageTitle(subTitle?: string | null): void {
-  const ownerRef = useRef<symbol>();
+  const ownerRef = useRef<symbol | undefined>(undefined);
   if (!ownerRef.current) {
     ownerRef.current = Symbol('page-sub-title');
   }

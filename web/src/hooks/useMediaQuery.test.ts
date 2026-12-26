@@ -66,4 +66,14 @@ describe('useMediaQuery', () => {
     const { result } = renderHook(() => useIsMobile());
     expect(result.current).toBe(false);
   });
+
+  it('handles MediaQueryList objects without event listener methods', () => {
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      media: '(min-width: 1024px)',
+    });
+    const { result, unmount } = renderHook(() => useMediaQuery('(min-width: 1024px)'));
+    expect(result.current).toBe(true);
+    expect(() => unmount()).not.toThrow();
+  });
 });

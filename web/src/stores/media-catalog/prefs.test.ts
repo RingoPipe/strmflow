@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearStoredPrefs, PREFS_STORAGE_KEY, readStoredPrefs, writeStoredPrefs } from './prefs';
 import type { MediaCatalogStoreState } from './types';
 
@@ -65,5 +65,24 @@ describe('media-catalog prefs', () => {
 
     window.localStorage.setItem(PREFS_STORAGE_KEY, '{not-json');
     expect(readStoredPrefs()).toEqual({});
+  });
+
+  it('tolerates localStorage exceptions during write and clear', () => {
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    const removeItemSpy = vi.spyOn(window.localStorage, 'removeItem').mockImplementation(() => {
+      throw new Error('SecurityError');
+    });
+
+    try {
+      expect(() => writeStoredPrefs(makeState())).not.toThrow();
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      expect(() => clearStoredPrefs()).not.toThrow();
+      expect(removeItemSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      setItemSpy.mockRestore();
+      removeItemSpy.mockRestore();
+    }
   });
 });

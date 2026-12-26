@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { useConfigDraft } from './useConfigDraft';
+import { serializeNormalized, useConfigDraft } from './useConfigDraft';
 
 interface SampleConfig {
   auth: { username: string; password: string };
@@ -147,5 +147,83 @@ describe('useConfigDraft', () => {
     expect(result.current.draft).toEqual(restored);
     expect(result.current.isDirty).toBe(false);
     expect(onSync).toHaveBeenLastCalledWith(restored);
+  });
+
+  it('supports select and normalize options and canonicalizes nested values with undefined stripped', () => {
+    expect(
+      serializeNormalized({
+        b: [2, { y: undefined, x: 1 }],
+        a: null,
+        c: undefined,
+      })
+    ).toBe('{"a":null,"b":[2,{"x":1}]}');
+
+    const { result } = renderHook(
+      ({ source }) =>
+        useConfigDraft(source, {
+          select: (src) => ({ name: src.auth.username }),
+          normalize: (draft) => ({ name: draft.name.trim() }),
+        }),
+      { initialProps: { source: baseConfig } }
+    );
+
+    expect(result.current.draft).toEqual({ name: 'admin' });
+    expect(result.current.isDirty).toBe(false);
+
+    // Trailing whitespace normalizes to same value so isDirty stays false
+    act(() => {
+      result.current.setDraft({ name: '  admin  ' });
+    });
+    expect(result.current.isDirty).toBe(false);
+
+    act(() => {
+      result.current.setDraft({ name: 'changed' });
+    });
+    expect(result.current.isDirty).toBe(true);
+  });
+
+  it('syncs cleanly without duplicate onSync when source updates mid-flight during runSave', async () => {
+    const onSync = vi.fn();
+    let resolveSave!: () => void;
+    const { result, rerender } = renderHook(({ source }) => useConfigDraft(source, { onSync }), {
+      initialProps: { source: baseConfig },
+    });
+
+    act(() => {
+      result.current.setDraft((prev) => ({
+        ...prev,
+        auth: { ...prev.auth, username: 'pending-edit' },
+      }));
+    });
+    expect(result.current.isDirty).toBe(true);
+
+    let savePromise!: Promise<void>;
+    act(() => {
+      savePromise = result.current.runSave(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSave = resolve;
+          })
+      );
+    });
+
+    const serverUpdated: SampleConfig = {
+      auth: { username: 'server-confirmed', password: '' },
+      allowlist: ['127.0.0.1'],
+    };
+
+    // Parent updates source while runSave is still awaiting completion
+    rerender({ source: serverUpdated });
+    expect(result.current.draft).toEqual(serverUpdated);
+    expect(onSync).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSave();
+      await savePromise;
+    });
+
+    // Since effect already synced during save, runSave does not emit a duplicate onSync
+    expect(onSync).toHaveBeenCalledTimes(1);
+    expect(result.current.isDirty).toBe(false);
   });
 });
