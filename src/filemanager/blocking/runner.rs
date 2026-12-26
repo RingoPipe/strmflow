@@ -7,6 +7,9 @@ use crate::engine::SyncCoordinator;
 use anyhow::{bail, Result};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Duration;
+
+const MAX_SAFE_DEADLINE_BUDGET: Duration = Duration::from_secs(86_400);
 
 pub async fn run_blocking_fs<T, F>(
     coord: &SyncCoordinator,
@@ -32,7 +35,10 @@ where
     F: FnOnce(Arc<AtomicBool>) -> Result<T> + Send + 'static,
 {
     let timeout_dur = tier.timeout_for(coord);
-    let deadline = tokio::time::Instant::now() + timeout_dur;
+    let now = tokio::time::Instant::now();
+    let deadline = now
+        .checked_add(timeout_dur)
+        .unwrap_or_else(|| now + MAX_SAFE_DEADLINE_BUDGET);
     let sem = coord.blocking_fs_semaphore();
 
     let permit = match tokio::time::timeout_at(deadline, sem.acquire_owned()).await {

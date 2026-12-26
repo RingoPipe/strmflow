@@ -2233,3 +2233,58 @@ fn test_apply_sync_overrides_preserves_mount_root_when_blank_and_trims() {
     assert_eq!(task.conflict_policy, MetaConflictPolicy::CloudOverwrite);
     assert_eq!(task.upload_meta_whitelist, ".nfo");
 }
+
+#[tokio::test]
+async fn test_local_organize_rejects_ancestor_of_data_dir() {
+    use crate::db::Database;
+    use crate::engine::SyncCoordinator;
+    use crate::filemanager::types::FmLocalOrganizeReq;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+    use crate::models::FileManagerRoot;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let media_dir = tmp.path().join("media");
+    let nested_data_dir = media_dir.join(".strmflow-data");
+    let data_empty_dir = nested_data_dir.join("empty_internal");
+    std::fs::create_dir_all(&data_empty_dir).unwrap();
+    let data_zero_file = nested_data_dir.join("sentinel.zero");
+    std::fs::write(&data_zero_file, b"").unwrap();
+    let media_zero_file = media_dir.join("junk.zero");
+    std::fs::write(&media_zero_file, b"").unwrap();
+
+    let db = Database::open(&nested_data_dir.join("strmflow.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r1".into(),
+        name: "Media".into(),
+        path: media_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_disk_logging_disabled();
+
+    // End-to-end organize must refuse a root that is an ancestor of data_dir.
+    let err = organize_local_dir(
+        &coord,
+        &FmLocalOrganizeReq {
+            root_path: media_dir.to_string_lossy().to_string(),
+            dry_run: false,
+            clean_empty_dirs: true,
+            clean_orphan_metas: true,
+            clean_zero_files: true,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(crate::filemanager::security::is_access_denied_error(
+        &err.to_string()
+    ));
+    assert!(data_zero_file.exists());
+    assert!(data_empty_dir.exists());
+}

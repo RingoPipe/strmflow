@@ -373,3 +373,110 @@ fn test_search_local_files_blocking_kind_filters_limit_truncation_and_non_dir() 
     .unwrap_err();
     assert!(file_err.to_string().contains("不是目录"));
 }
+
+#[test]
+fn test_list_local_directory_blocking_empty_and_large_sorted_listings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let empty_dir = tmp.path().join("empty");
+    let large_dir = tmp.path().join("large");
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    std::fs::create_dir_all(&large_dir).unwrap();
+
+    let canon_root = crate::filemanager::security::canonicalize_clean(tmp.path()).unwrap();
+    let roots = vec![canon_root];
+    let no_cancel = AtomicBool::new(false);
+
+    let empty_resp = list_local_directory_blocking(
+        None,
+        &empty_dir.to_string_lossy(),
+        roots.clone(),
+        &no_cancel,
+    )
+    .unwrap();
+    assert!(empty_resp.entries.is_empty());
+    assert!(!empty_resp.breadcrumbs.is_empty());
+
+    for idx in 0..120 {
+        std::fs::create_dir_all(large_dir.join(format!("Dir_{idx:03}"))).unwrap();
+        std::fs::write(large_dir.join(format!("file_{idx:03}.mkv")), b"x").unwrap();
+    }
+    std::fs::create_dir_all(large_dir.join("alpha_dir")).unwrap();
+    std::fs::write(large_dir.join("Alpha_file.strm"), b"https://example.com/a").unwrap();
+
+    let large_resp =
+        list_local_directory_blocking(None, &large_dir.to_string_lossy(), roots, &no_cancel)
+            .unwrap();
+    assert_eq!(large_resp.entries.len(), 242);
+
+    let first_file_idx = large_resp
+        .entries
+        .iter()
+        .position(|e| !e.is_dir)
+        .expect("should contain files");
+    assert_eq!(first_file_idx, 121);
+    assert!(large_resp.entries[..first_file_idx]
+        .iter()
+        .all(|e| e.is_dir));
+    assert!(large_resp.entries[first_file_idx..]
+        .iter()
+        .all(|e| !e.is_dir));
+    assert_eq!(large_resp.entries[0].name, "alpha_dir");
+    assert_eq!(large_resp.entries[first_file_idx].name, "Alpha_file.strm");
+    assert_eq!(
+        large_resp.entries[first_file_idx].strm_target.as_deref(),
+        Some("https://example.com/a")
+    );
+}
+
+#[tokio::test]
+async fn test_collect_local_storage_media_preserves_windows_drive_root_and_deduplicates() {
+    use super::media::collect_local_storage_media;
+    use crate::db::Database;
+    use crate::engine::SyncCoordinator;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+    use crate::models::{AppConfig, FileManagerRoot};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("media_test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_disk_logging_disabled();
+
+    let cfg = AppConfig {
+        file_manager_roots: vec![
+            FileManagerRoot {
+                id: "win-root".into(),
+                name: "WinRoot".into(),
+                path: r"C:\".into(),
+            },
+            FileManagerRoot {
+                id: "win-root-dup".into(),
+                name: "WinRootDup".into(),
+                path: r"C:\\\".into(),
+            },
+            FileManagerRoot {
+                id: "posix-sub".into(),
+                name: "PosixSub".into(),
+                path: "/srv/media///".into(),
+            },
+        ],
+        ..Default::default()
+    };
+
+    let media = collect_local_storage_media(&coord, cfg, Vec::new())
+        .await
+        .unwrap();
+    let win_items: Vec<_> = media
+        .iter()
+        .filter(|m| m.id.starts_with("win-root"))
+        .collect();
+    assert_eq!(win_items.len(), 1);
+    assert_eq!(win_items[0].root_path, r"C:\");
+
+    let posix_item = media.iter().find(|m| m.id == "posix-sub").unwrap();
+    assert_eq!(posix_item.root_path, "/srv/media");
+}

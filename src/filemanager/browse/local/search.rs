@@ -5,8 +5,8 @@ use crate::filemanager::blocking::{
 };
 use crate::filemanager::rename::classify_media_kind;
 use crate::filemanager::security::{
-    collect_allowed_local_roots, resolve_allowed_existing_path_with_roots_for_data_dir,
-    LocalConfinementContext,
+    collect_allowed_local_roots, path_to_display_slash,
+    resolve_allowed_existing_path_with_roots_for_data_dir, LocalConfinementContext,
 };
 use crate::filemanager::types::{FmEntry, FmSearchQuery, FmSearchResp};
 use anyhow::{bail, Result};
@@ -59,11 +59,8 @@ fn build_local_search_entry(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let full_s = p.to_string_lossy().replace('\\', "/");
-    let parent_s = p
-        .parent()
-        .map(|x| x.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_default();
+    let full_s = path_to_display_slash(p);
+    let parent_s = p.parent().map(path_to_display_slash).unwrap_or_default();
     let strm_target = if media_kind == "strm" {
         read_strm_first_line(p)
     } else {

@@ -1,5 +1,6 @@
 use crate::engine::SyncCoordinator;
 use crate::filemanager::blocking::{run_blocking_fs, BlockingFsTier};
+use crate::filemanager::security::strip_trailing_separators;
 use crate::filemanager::types::FmStorageMedium;
 use crate::models::{AppConfig, SyncTask};
 use anyhow::Result;
@@ -15,12 +16,13 @@ fn push_local_medium(
     path_s: &str,
     removable: bool,
 ) {
-    let norm = path_s.trim().trim_end_matches(['/', '\\']).to_string();
-    let norm = if norm.is_empty() && path_s.trim().starts_with('/') {
-        "/".to_string()
-    } else {
-        norm
-    };
+    let trimmed = path_s.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let norm = strip_trailing_separators(Path::new(trimmed))
+        .to_string_lossy()
+        .to_string();
     if norm.is_empty() || !seen_local.insert(norm.clone()) {
         return;
     }

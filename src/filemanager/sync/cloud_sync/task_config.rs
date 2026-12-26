@@ -3,7 +3,7 @@ use crate::filemanager::types::FmSyncSelectedReq;
 use crate::models::{
     AppConfig, DriveRecord, MetaConflictPolicy, MetaDownloadSource, MetaLocalOnlyPolicy, SyncTask,
 };
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use std::path::{Path, PathBuf};
 
 pub(in crate::filemanager::sync) fn apply_sync_overrides(
@@ -135,7 +135,8 @@ pub(in crate::filemanager::sync) fn resolve_sync_task_and_paths(
                     && (first_node_path == pfx || first_node_path.starts_with(&format!("{}/", pfx)))
             })
             .cloned()
-            .unwrap_or_else(|| mappings.into_iter().next().unwrap());
+            .or_else(|| mappings.into_iter().next())
+            .ok_or_else(|| anyhow!("同步任务缺少有效的目录映射"))?;
         let root = if !req.output_dir.trim().is_empty() {
             PathBuf::from(req.output_dir.trim())
         } else {

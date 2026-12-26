@@ -300,3 +300,64 @@ async fn test_blocking_fs_runner_sets_cancel_on_future_drop_and_formats_bulk_tim
     assert!(is_blocking_fs_unavailable_error(&bulk_msg));
     assert!(bulk_msg.contains("50ms"));
 }
+
+#[tokio::test]
+async fn test_blocking_fs_runner_handles_extreme_timeout_without_panic_and_bounds_concurrency() {
+    let sem = Arc::new(Semaphore::new(2));
+    let (_tmp, coord) = build_test_coord(Arc::clone(&sem), Duration::MAX, Duration::MAX);
+
+    let val = run_blocking_fs(
+        &coord,
+        BlockingFsTier::Interactive,
+        "测试超大超时",
+        || Ok("ok"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(val, "ok");
+
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (entered_tx, mut entered_rx) = tokio::sync::mpsc::channel::<()>(2);
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let coord_c = coord.clone();
+        let active_c = Arc::clone(&active);
+        let peak_c = Arc::clone(&peak);
+        let entered_c = entered_tx.clone();
+        let rx_c = Arc::clone(&release_rx);
+        handles.push(tokio::spawn(async move {
+            run_blocking_fs(
+                &coord_c,
+                BlockingFsTier::Bulk,
+                "并发槽位测试",
+                move || {
+                    let cur = active_c.fetch_add(1, Ordering::AcqRel) + 1;
+                    peak_c.fetch_max(cur, Ordering::AcqRel);
+                    let _ = entered_c.blocking_send(());
+                    let _ = rx_c.lock().expect("lock").recv();
+                    active_c.fetch_sub(1, Ordering::AcqRel);
+                    Ok(())
+                },
+            )
+            .await
+        }));
+    }
+
+    for _ in 0..2 {
+        entered_rx.recv().await.expect("worker must enter");
+    }
+    assert_eq!(sem.available_permits(), 0);
+    assert_eq!(peak.load(Ordering::Acquire), 2);
+
+    for _ in 0..2 {
+        release_tx.send(()).unwrap();
+    }
+    for h in handles {
+        h.await.unwrap().unwrap();
+    }
+    assert_eq!(sem.available_permits(), 2);
+}

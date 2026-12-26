@@ -335,3 +335,28 @@ async fn test_compare_cloud_vs_local_strm_validation_and_task_sub_dir() {
 
     coord.shutdown_log_writer().await;
 }
+
+#[test]
+fn test_scan_orphan_local_strms_skips_nested_data_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_root = crate::path_utils::canonicalize_clean(tmp.path()).unwrap();
+    let nested_data_dir = strm_root.join(".strmflow-data");
+    std::fs::create_dir_all(&nested_data_dir).unwrap();
+    std::fs::write(nested_data_dir.join("internal.strm"), b"/secret").unwrap();
+    std::fs::write(strm_root.join("visible_orphan.strm"), b"/mnt/a.mkv").unwrap();
+
+    let allowed_roots = vec![strm_root.clone()];
+    let expected = PathLookupSet::new();
+    let cancel = AtomicBool::new(false);
+
+    let orphans = scan_orphan_local_strms(
+        &strm_root,
+        Some(&nested_data_dir),
+        &allowed_roots,
+        &expected,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0].rel_path, "visible_orphan.strm");
+}
