@@ -51,16 +51,13 @@ impl ScopedRootValidator {
         leaf: &OsStr,
         candidate: &Path,
     ) -> Result<()> {
-        let mut resolved_candidate = match parent_resolved {
-            Some(rp) => rp,
-            None => {
-                let mut rp = self.resolved_base.clone();
-                for seg in parent_segments {
-                    rp.push(seg);
-                }
-                rp
+        let mut resolved_candidate = parent_resolved.unwrap_or_else(|| {
+            let mut rp = self.resolved_base.clone();
+            for seg in parent_segments {
+                rp.push(seg);
             }
-        };
+            rp
+        });
         resolved_candidate.push(leaf);
         self.check_guards(&resolved_candidate, candidate, false)
     }

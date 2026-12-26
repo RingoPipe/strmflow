@@ -1,6 +1,7 @@
 use super::{
-    has_parent_dir_component, is_access_denied_error, is_ancestor_of_data_dir_path,
-    is_in_data_dir_lexical, is_in_data_dir_path, is_protected_system_path_lexical,
+    default_log_dir_canonical, has_parent_dir_component, is_access_denied_error,
+    is_ancestor_of_data_dir_path, is_direct_symlink, is_in_data_dir_lexical, is_in_data_dir_path,
+    is_protected_canonical_path, is_protected_system_path, is_protected_system_path_lexical,
     lexical_normalize, overlaps_data_dir_path, path_to_display_slash, strip_trailing_separators,
     validate_single_name, ACCESS_DENIED_PREFIX,
 };
@@ -122,4 +123,150 @@ fn test_data_dir_containment_and_overlap_helpers() {
     assert!(overlaps_data_dir_path(Some(&data_dir), tmp.path()));
     assert!(overlaps_data_dir_path(Some(&data_dir), &nested));
     assert!(!overlaps_data_dir_path(Some(&data_dir), &sibling));
+}
+
+#[test]
+fn test_strip_trailing_separators_and_lexical_normalize_edge_cases() {
+    assert_eq!(strip_trailing_separators(Path::new("")), PathBuf::new());
+    assert_eq!(
+        strip_trailing_separators(Path::new(r"\\\")),
+        PathBuf::from(r"\")
+    );
+    assert_eq!(
+        strip_trailing_separators(Path::new("/a/b/././")),
+        PathBuf::from("/a/b")
+    );
+    assert_eq!(
+        strip_trailing_separators(Path::new("C:")),
+        PathBuf::from("C:")
+    );
+    assert_eq!(
+        strip_trailing_separators(Path::new(r"C:\dir\")),
+        PathBuf::from(r"C:\dir")
+    );
+    assert_eq!(
+        strip_trailing_separators(Path::new("//?/C:/")),
+        PathBuf::from("//?/C:/")
+    );
+
+    // Relative paths preserve leading parent-dir traversal; absolute paths clamp at root.
+    assert_eq!(
+        lexical_normalize(Path::new("../a/./b/../c")),
+        PathBuf::from("../a/c")
+    );
+    assert_eq!(
+        lexical_normalize(Path::new("/../../etc/passwd")),
+        PathBuf::from("/etc/passwd")
+    );
+    assert_eq!(lexical_normalize(Path::new("")), PathBuf::new());
+
+    // Whitespace-padded dot names are rejected; valid unicode names pass.
+    assert!(validate_single_name(" . ").is_err());
+    assert!(validate_single_name(" .. ").is_err());
+    assert_eq!(
+        validate_single_name("  动画 第01集.strm  ").unwrap(),
+        "动画 第01集.strm"
+    );
+
+    let default_logs =
+        default_log_dir_canonical().expect("default_log_dir_canonical should resolve");
+    assert!(default_logs.ends_with("logs"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_strip_trailing_separators_non_utf8_and_is_direct_symlink() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let non_utf8 = Path::new(OsStr::from_bytes(b"/tmp/bad\xffname///"));
+    assert_eq!(
+        strip_trailing_separators(non_utf8),
+        PathBuf::from(OsStr::from_bytes(b"/tmp/bad\xffname"))
+    );
+    let non_utf8_slashes = Path::new(OsStr::from_bytes(b"///"));
+    assert_eq!(
+        strip_trailing_separators(non_utf8_slashes),
+        PathBuf::from("/")
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("real_dir");
+    let file = tmp.path().join("real_file.txt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&file, b"ok").unwrap();
+
+    let dir_link = tmp.path().join("dir_link");
+    let file_link = tmp.path().join("file_link");
+    let dangling_link = tmp.path().join("dangling_link");
+    symlink(&dir, &dir_link).unwrap();
+    symlink(&file, &file_link).unwrap();
+    symlink(tmp.path().join("missing"), &dangling_link).unwrap();
+
+    assert!(!is_direct_symlink(&dir));
+    assert!(!is_direct_symlink(&file));
+    assert!(!is_direct_symlink(&tmp.path().join("nonexistent")));
+    assert!(is_direct_symlink(&dir_link));
+    assert!(is_direct_symlink(Path::new(&format!(
+        "{}/",
+        dir_link.display()
+    ))));
+    assert!(is_direct_symlink(&file_link));
+    assert!(is_direct_symlink(&dangling_link));
+}
+
+#[test]
+fn test_protected_system_paths_and_data_dir_edge_cases() {
+    for blocked in [
+        "/bin/sh",
+        "/proc/self",
+        "/sys/kernel",
+        "/tmp/../etc/passwd",
+        r"C:\Windows. \System32",
+        r"C:\Program Files (x86)\App",
+        r"C:\ProgramData\Secret",
+        r"C:\System Volume Information\data",
+        r"C:\$Recycle.Bin\item",
+        r"\\?\C:\Windows\System32",
+        "//server",
+        "//server/share/sub/..",
+    ] {
+        assert!(
+            is_protected_system_path_lexical(Path::new(blocked)),
+            "expected lexical check to block {:?}",
+            blocked
+        );
+        assert!(
+            is_protected_canonical_path(Path::new(blocked)),
+            "expected canonical check to block {:?}",
+            blocked
+        );
+    }
+
+    assert!(is_protected_system_path(Path::new("/etc")));
+    assert!(is_protected_system_path(Path::new("/")));
+    assert!(is_protected_system_path(Path::new("")));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let safe_dir = tmp.path().join("media");
+    std::fs::create_dir_all(&safe_dir).unwrap();
+    assert!(!is_protected_system_path(&safe_dir));
+
+    // Empty data_dir or empty target path must never falsely match.
+    assert!(!is_in_data_dir_lexical(None, &safe_dir));
+    assert!(!is_in_data_dir_lexical(Some(Path::new("")), &safe_dir));
+    assert!(!is_in_data_dir_path(Some(Path::new("")), &safe_dir));
+    assert!(!is_ancestor_of_data_dir_path(None, &safe_dir));
+    assert!(!is_ancestor_of_data_dir_path(
+        Some(Path::new("")),
+        &safe_dir
+    ));
+    assert!(!is_ancestor_of_data_dir_path(
+        Some(&safe_dir),
+        Path::new("")
+    ));
+    assert!(!overlaps_data_dir_path(None, &safe_dir));
+    assert!(!overlaps_data_dir_path(Some(Path::new("")), &safe_dir));
+    assert!(!overlaps_data_dir_path(Some(&safe_dir), Path::new("")));
 }

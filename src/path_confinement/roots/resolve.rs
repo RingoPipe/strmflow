@@ -18,25 +18,19 @@ pub fn resolve_allowed_existing_path_with_roots_for_data_dir(
         bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
     }
     let stripped = strip_trailing_separators(Path::new(trimmed));
-    let canon = match canonicalize_clean(&stripped) {
-        Ok(c) => c,
-        Err(_) => {
-            if std::fs::symlink_metadata(to_windows_io_path(&stripped)).is_ok() {
-                bail!(
-                    "{}符号链接 '{}' 指向无效或越界目标",
-                    ACCESS_DENIED_PREFIX,
-                    trimmed
-                );
-            }
-            // Check whether the non-existent path would even fall inside an allowed root
-            // so outside probes always receive an access-denied error instead of NotFound.
-            let _ = resolve_allowed_target_path_with_roots_for_data_dir(
-                data_dir,
-                trimmed,
-                allowed_roots,
-            )?;
-            bail!("本地路径 '{}' 不存在", trimmed);
+    let Ok(canon) = canonicalize_clean(&stripped) else {
+        if std::fs::symlink_metadata(to_windows_io_path(&stripped)).is_ok() {
+            bail!(
+                "{}符号链接 '{}' 指向无效或越界目标",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
         }
+        // Check whether the non-existent path would even fall inside an allowed root
+        // so outside probes always receive an access-denied error instead of NotFound.
+        let _ =
+            resolve_allowed_target_path_with_roots_for_data_dir(data_dir, trimmed, allowed_roots)?;
+        bail!("本地路径 '{}' 不存在", trimmed);
     };
     if is_protected_system_path(&canon) {
         bail!(
