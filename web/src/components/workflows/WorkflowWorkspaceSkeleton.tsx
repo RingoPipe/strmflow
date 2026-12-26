@@ -44,7 +44,7 @@ export function WorkflowWorkspaceSkeleton() {
               <path
                 d="M 184 80 C 208 80, 220 80, 244 80"
                 stroke="currentColor"
-                className="text-slate-300 dark:text-zinc-700"
+                className="text-border-strong"
                 strokeDasharray="6 6"
                 strokeLinecap="round"
                 strokeWidth="2"
@@ -52,7 +52,7 @@ export function WorkflowWorkspaceSkeleton() {
               <path
                 d="M 428 80 C 452 80, 464 80, 488 80"
                 stroke="currentColor"
-                className="text-slate-300 dark:text-zinc-700"
+                className="text-border-strong"
                 strokeDasharray="6 6"
                 strokeLinecap="round"
                 strokeWidth="2"

@@ -119,11 +119,14 @@ export function useWorkflowGraphActions({
 
   const deleteNodeById = useCallback(
     (id: string) => {
-      commitHistory((prev) => ({
-        ...prev,
-        nodes: prev.nodes.filter((n) => n.id !== id),
-        edges: prev.edges.filter((e) => e.source !== id && e.target !== id),
-      }));
+      commitHistory((prev) => {
+        if (!prev.nodes.some((n) => n.id === id)) return prev;
+        return {
+          ...prev,
+          nodes: prev.nodes.filter((n) => n.id !== id),
+          edges: prev.edges.filter((e) => e.source !== id && e.target !== id),
+        };
+      });
       if (selectedNodeId === id) setSelectedNodeId(null);
     },
     [commitHistory, selectedNodeId, setSelectedNodeId]
@@ -131,20 +134,26 @@ export function useWorkflowGraphActions({
 
   const deleteEdgeById = useCallback(
     (id: string) => {
-      commitHistory((prev) => ({
-        ...prev,
-        edges: prev.edges.filter((e) => e.id !== id),
-      }));
+      commitHistory((prev) => {
+        if (!prev.edges.some((e) => e.id === id)) return prev;
+        return {
+          ...prev,
+          edges: prev.edges.filter((e) => e.id !== id),
+        };
+      });
       if (selectedEdgeId === id) setSelectedEdgeId(null);
     },
     [commitHistory, selectedEdgeId, setSelectedEdgeId]
   );
 
   const handleAutoLayout = useCallback(() => {
-    commitHistory((prev) => ({
-      ...prev,
-      nodes: autoLayoutGraph(prev.nodes, prev.edges),
-    }));
+    commitHistory((prev) => {
+      if (prev.nodes.length === 0) return prev;
+      return {
+        ...prev,
+        nodes: autoLayoutGraph(prev.nodes, prev.edges),
+      };
+    });
   }, [commitHistory]);
 
   return {

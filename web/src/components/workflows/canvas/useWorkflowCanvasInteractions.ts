@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { WorkflowNode } from '../../../types/workflows';
 import type { UseWorkflowCanvasInteractionsOptions } from './interactions/types';
 import { useCanvasConnections, type PendingConnection } from './interactions/useCanvasConnections';
@@ -47,8 +47,22 @@ export function useWorkflowCanvasInteractions({
   displayNodeByIdRef.current = displayNodeById;
 
   const registerNodeRef = useCallback((id: string, el: HTMLElement | null) => {
-    nodeRefs.current[id] = el;
+    if (el) {
+      nodeRefs.current[id] = el;
+    } else {
+      delete nodeRefs.current[id];
+    }
   }, []);
+
+  const handleBlurEdge = useCallback((id: string) => {
+    setFocusedEdgeId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  useEffect(() => {
+    if (focusedEdgeId && !edges.some((e) => e.id === focusedEdgeId)) {
+      setFocusedEdgeId(null);
+    }
+  }, [edges, focusedEdgeId]);
 
   const {
     pendingConnection,
@@ -121,6 +135,7 @@ export function useWorkflowCanvasInteractions({
     edgeRefs,
     focusedEdgeId,
     setFocusedEdgeId,
+    handleBlurEdge,
     pendingConnection,
     pendingSourceNode,
     cancelPendingConnection,

@@ -31,9 +31,7 @@ export function CanvasNodeCardBody({
           >
             <Icon className="h-3 w-3" aria-hidden="true" />
           </span>
-          <span className="truncate text-xs font-semibold text-slate-900 dark:text-zinc-100">
-            {node.label}
-          </span>
+          <span className="truncate text-xs font-semibold text-ink-primary">{node.label}</span>
         </div>
         <div className="relative h-6 w-6 shrink-0">
           <button

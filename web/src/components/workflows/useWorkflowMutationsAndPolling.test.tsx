@@ -312,6 +312,58 @@ describe('useWorkflowLifecycleMutations', () => {
       deleteSpy.mockRestore();
     }
   });
+
+  it('prevents concurrent saveDraft re-entry while a save request is in flight', async () => {
+    let resolveSave!: (wf: ReturnType<typeof makeWorkflow>) => void;
+    const draft = makeWorkflow({ id: 'wf-1', name: 'Concurrent Save Flow' });
+    const updateSpy = vi.spyOn(workflowsApi, 'updateWorkflow').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+
+    try {
+      const mountedRef = { current: true };
+      const { result } = renderHook(
+        () =>
+          useWorkflowLifecycleMutations({
+            workflowsCount: 1,
+            draft,
+            dirty: true,
+            activeIdRef: { current: 'wf-1' },
+            mountedRef,
+            isSessionActive: () => true,
+            setWorkflows: vi.fn(),
+            markSaved: vi.fn(),
+            loadWorkflows: vi.fn().mockResolvedValue(undefined),
+            cancelRunPolling: vi.fn(),
+            onResetSelection: vi.fn(),
+            onWorkflowCreated: vi.fn(),
+            onRevealToken: vi.fn(),
+          }),
+        { wrapper: confirmWrapper }
+      );
+
+      let first!: Promise<boolean>;
+      let second!: Promise<boolean>;
+      act(() => {
+        first = result.current.saveDraft();
+        second = result.current.saveDraft();
+      });
+
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(await second).toBe(false);
+
+      await act(async () => {
+        resolveSave(draft);
+        expect(await first).toBe(true);
+      });
+      expect(result.current.saving).toBe(false);
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
 });
 
 describe('useWorkflowRunMutation', () => {
@@ -422,6 +474,61 @@ describe('useWorkflowRunMutation', () => {
     } finally {
       runSpy.mockRestore();
       listSpy.mockRestore();
+    }
+  });
+
+  it('prevents concurrent run re-entry during dirty save and aborts run if active workflow changes mid-save', async () => {
+    const runSpy = vi.spyOn(workflowsApi, 'runWorkflow');
+    try {
+      const mountedRef = { current: true };
+      const activeIdRef = { current: 'wf-1' };
+      let resolveSave!: (ok: boolean) => void;
+      const saveDraft = vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveSave = resolve;
+          })
+      );
+      const draft = makeWorkflow({ id: 'wf-1', name: 'Dirty Run Flow' });
+
+      const { result } = renderHook(() =>
+        useWorkflowRunMutation({
+          draft,
+          dirty: true,
+          activeIdRef,
+          mountedRef,
+          isSessionActive: () => true,
+          setWorkflows: vi.fn(),
+          saveDraft,
+          loadRuns: vi.fn().mockResolvedValue(undefined),
+          setActiveRunId: vi.fn(),
+          cancelRunPolling: vi.fn(),
+          startRunPolling: vi.fn(),
+          clearJobPollTimer: vi.fn(),
+          scheduleJobPoll: vi.fn(),
+          onShowRuns: vi.fn(),
+        })
+      );
+
+      let firstRun!: Promise<void>;
+      let secondRun!: Promise<void>;
+      act(() => {
+        firstRun = result.current.runCurrentWorkflow();
+        secondRun = result.current.runCurrentWorkflow();
+      });
+
+      expect(saveDraft).toHaveBeenCalledTimes(1);
+
+      activeIdRef.current = 'wf-other';
+      await act(async () => {
+        resolveSave(true);
+        await Promise.all([firstRun, secondRun]);
+      });
+
+      expect(runSpy).not.toHaveBeenCalled();
+      expect(result.current.running).toBe(false);
+    } finally {
+      runSpy.mockRestore();
     }
   });
 });

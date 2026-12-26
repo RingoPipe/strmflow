@@ -9,12 +9,12 @@ interface CanvasEdgeItemProps {
   pathData: string;
   isSelected: boolean;
   isFocused: boolean;
-  focusedEdgeId: string | null;
   hitStrokeWidth: number;
   edgeRefs: React.MutableRefObject<Record<string, SVGGElement | null>>;
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
   onFocusEdge: (id: string | null) => void;
+  onBlurEdge?: (id: string) => void;
   onDeleteEdge: (id: string) => void;
   announce: (msg: string) => void;
 }
@@ -26,12 +26,12 @@ export function CanvasEdgeItem({
   pathData,
   isSelected,
   isFocused,
-  focusedEdgeId,
   hitStrokeWidth,
   edgeRefs,
   onSelectNode,
   onSelectEdge,
   onFocusEdge,
+  onBlurEdge,
   onDeleteEdge,
   announce,
 }: CanvasEdgeItemProps) {
@@ -77,7 +77,13 @@ export function CanvasEdgeItem({
       aria-pressed={isSelected}
       aria-label={ariaLabel}
       onFocus={() => onFocusEdge(edge.id)}
-      onBlur={() => onFocusEdge(isFocused ? null : focusedEdgeId)}
+      onBlur={() => {
+        if (onBlurEdge) {
+          onBlurEdge(edge.id);
+        } else {
+          onFocusEdge(null);
+        }
+      }}
       onKeyDown={handleKeyDown}
       className="pointer-events-auto cursor-pointer"
     >

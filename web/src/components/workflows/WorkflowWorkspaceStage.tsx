@@ -17,7 +17,7 @@ interface WorkflowWorkspaceStageProps {
   rightCollapsed: boolean;
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
-  onMoveNode: (id: string, x: number, y: number, recordHistory?: boolean) => void;
+  onMoveNode: (id: string, x: number, y: number) => void;
   onConnect: (source: string, sourcePort: string, target: string) => void;
   onDeleteNode: (id: string) => void;
   onDeleteEdge: (id: string) => void;

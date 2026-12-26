@@ -57,6 +57,7 @@ export function useCanvasSurfaceHandlers({
 
   const handleCanvasPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (typeof e.button === 'number' && e.button !== 0) return;
       if (isCanvasBackgroundTarget(e.target, e.currentTarget)) {
         onSelectNode(null);
         onSelectEdge(null);

@@ -52,7 +52,7 @@ export function WorkflowOverviewSection({
           <FieldInput
             readOnly
             value={webhookUrl}
-            className={`${inputCls} font-mono text-[11px] bg-slate-50 dark:bg-surface-canvas`}
+            className={`${inputCls} font-mono text-[11px] bg-surface-subtle`}
           />
           {visibleWebhookToken && (
             <IconButton

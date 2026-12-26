@@ -1,4 +1,4 @@
-import { useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import type { WorkflowDefinition } from '../../types/workflows';
 import { workflowsApi } from '../../api/workflows';
 import { getActiveJobsSessionEpoch } from '../../stores/activeJobsStore';
@@ -40,23 +40,28 @@ export function useWorkflowLifecycleMutations({
   onRevealToken,
 }: UseWorkflowLifecycleMutationsOptions) {
   const [saving, setSaving] = useState(false);
+  const creatingRef = useRef(false);
+  const savingRef = useRef(false);
+  const deletingRef = useRef(false);
   const confirmDialog = useConfirm();
 
   const createNewWorkflow = async (template?: Partial<WorkflowDefinition>) => {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
     const sessionEpoch = getActiveJobsSessionEpoch();
-    if (
-      dirty &&
-      !(await confirmDialog({
-        title: '新建工作流',
-        message: '当前工作流有未保存修改，确认放弃修改并新建吗？',
-        confirmLabel: '放弃修改并新建',
-      }))
-    ) {
-      return;
-    }
-    if (!isSessionActive(sessionEpoch)) return;
-    cancelRunPolling();
     try {
+      if (
+        dirty &&
+        !(await confirmDialog({
+          title: '新建工作流',
+          message: '当前工作流有未保存修改，确认放弃修改并新建吗？',
+          confirmLabel: '放弃修改并新建',
+        }))
+      ) {
+        return;
+      }
+      if (!isSessionActive(sessionEpoch)) return;
+      cancelRunPolling();
       const created = await workflowsApi.createWorkflow(
         buildCreateWorkflowRequest(template, workflowsCount)
       );
@@ -76,11 +81,14 @@ export function useWorkflowLifecycleMutations({
     } catch (e: unknown) {
       if (!isSessionActive(sessionEpoch)) return;
       notify('error', getErrorMessage(e));
+    } finally {
+      creatingRef.current = false;
     }
   };
 
   const saveDraft = async (): Promise<boolean> => {
-    if (!draft) return false;
+    if (!draft || savingRef.current) return false;
+    savingRef.current = true;
     const sessionEpoch = getActiveJobsSessionEpoch();
     const targetId = draft.id;
     setSaving(true);
@@ -98,6 +106,7 @@ export function useWorkflowLifecycleMutations({
       notify('error', getErrorMessage(e));
       return false;
     } finally {
+      savingRef.current = false;
       if (mountedRef.current) {
         setSaving(false);
       }
@@ -105,34 +114,39 @@ export function useWorkflowLifecycleMutations({
   };
 
   const deleteCurrentWorkflow = async () => {
-    if (!draft) return;
+    if (!draft || deletingRef.current) return;
+    deletingRef.current = true;
     const sessionEpoch = getActiveJobsSessionEpoch();
     const targetId = draft.id;
-    if (
-      !(await confirmDialog({
-        title: '删除工作流',
-        message: `确认删除工作流「${draft.name}」？`,
-        confirmLabel: '确认删除',
-      }))
-    ) {
-      return;
-    }
-    if (!isSessionActive(sessionEpoch)) return;
-    cancelRunPolling();
-    await runMutation(
-      async () => {
-        await workflowsApi.deleteWorkflow(targetId);
-        if (!isSessionActive(sessionEpoch)) return;
-        onResetSelection();
-        notify('info', '已删除工作流');
-        await loadWorkflows();
-      },
-      (type, msg) => {
-        if (isSessionActive(sessionEpoch)) {
-          notify(type, msg);
-        }
+    try {
+      if (
+        !(await confirmDialog({
+          title: '删除工作流',
+          message: `确认删除工作流「${draft.name}」？`,
+          confirmLabel: '确认删除',
+        }))
+      ) {
+        return;
       }
-    );
+      if (!isSessionActive(sessionEpoch)) return;
+      cancelRunPolling();
+      await runMutation(
+        async () => {
+          await workflowsApi.deleteWorkflow(targetId);
+          if (!isSessionActive(sessionEpoch)) return;
+          onResetSelection();
+          notify('info', '已删除工作流');
+          await loadWorkflows();
+        },
+        (type, msg) => {
+          if (isSessionActive(sessionEpoch)) {
+            notify(type, msg);
+          }
+        }
+      );
+    } finally {
+      deletingRef.current = false;
+    }
   };
 
   return {
