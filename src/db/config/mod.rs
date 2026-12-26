@@ -6,5 +6,4 @@ mod kv;
 mod persistence;
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 mod tests;

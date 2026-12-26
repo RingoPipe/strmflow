@@ -4,7 +4,6 @@ use crate::models::{AccountDriveRole, AccountPool, GoogleAccount};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 
-#[allow(dead_code)]
 impl Database {
     pub async fn list_accounts(&self) -> Result<Vec<GoogleAccount>> {
         self.run_blocking(|db| db.list_accounts()).await

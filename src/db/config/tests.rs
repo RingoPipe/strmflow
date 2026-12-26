@@ -347,3 +347,150 @@ async fn test_reload_config_serializes_under_writer_lock_without_stale_overwrite
         persisted.server.debounce_seconds
     );
 }
+
+#[test]
+fn test_reload_config_missing_row_and_query_error_poison_cache_until_saved() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("missing_cfg.db");
+    let db_handle = Database::open(&db_path).unwrap();
+    let db = db_handle.blocking();
+
+    let saved_cfg = db.load_config().unwrap();
+
+    // Deleting the config row causes reload_config to fail closed and poison config_cache.
+    {
+        let conn = db_handle.lock_writer_raw();
+        conn.execute("DELETE FROM app_kv WHERE key = 'config'", [])
+            .unwrap();
+    }
+    let err = db
+        .reload_config()
+        .expect_err("reload_config must fail when config row is missing");
+    assert!(err
+        .to_string()
+        .contains("Persisted config entry missing from app_kv"));
+    assert!(db.load_config().is_err());
+    assert!(db_handle.load_config().is_err());
+
+    // Saving a valid config repairs both app_kv and config_cache.
+    db.save_config(&saved_cfg).unwrap();
+    assert_eq!(
+        db.load_config().unwrap().auth.username,
+        saved_cfg.auth.username
+    );
+
+    // Dropping app_kv exercises the SQLite query error path and poisons config_cache.
+    {
+        let conn = db_handle.lock_writer_raw();
+        conn.execute_batch("DROP TABLE app_kv;").unwrap();
+    }
+    let sql_err = db
+        .reload_config()
+        .expect_err("reload_config must fail when app_kv query fails");
+    assert!(sql_err
+        .to_string()
+        .contains("Failed to load config from database"));
+    assert!(db.load_config().is_err());
+}
+
+#[test]
+fn test_update_config_if_changed_missing_corrupt_and_normalization_only_persist() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("update_if_changed_edges.db");
+    let db_handle = Database::open(&db_path).unwrap();
+    let db = db_handle.blocking();
+
+    // Normalization-only path: mutate returns changed=false, but empty secrets still persist.
+    let mut broken = db.load_config().unwrap();
+    broken.auth.username = "   ".to_string();
+    broken.server.gd_webhook_secret.clear();
+    let broken_json = serde_json::to_string(&broken).unwrap();
+    db_handle
+        .corrupt_kv_row_without_cache_for_test("config", &broken_json)
+        .unwrap();
+
+    let (repaired, tag) = db
+        .update_config_if_changed(|_cfg| Ok((false, "normalized-only")))
+        .unwrap();
+    assert_eq!(tag, "normalized-only");
+    assert_eq!(repaired.auth.username, "admin");
+    assert!(!repaired.server.gd_webhook_secret.trim().is_empty());
+    assert_eq!(db.load_config().unwrap().auth.username, "admin");
+    let persisted: AppConfig =
+        serde_json::from_str(&db.get_kv("config").unwrap().unwrap()).unwrap();
+    assert_eq!(persisted.auth.username, "admin");
+    assert_eq!(
+        persisted.server.gd_webhook_secret,
+        repaired.server.gd_webhook_secret
+    );
+
+    // Corrupt JSON row causes update_config_if_changed to error.
+    db_handle
+        .corrupt_kv_row_without_cache_for_test("config", "{broken")
+        .unwrap();
+    let corrupt_err: Result<(AppConfig, ())> = db.update_config_if_changed(|_cfg| Ok((true, ())));
+    assert!(corrupt_err.is_err());
+
+    // Missing config row causes update_config_if_changed to error.
+    {
+        let conn = db_handle.lock_writer_raw();
+        conn.execute("DELETE FROM app_kv WHERE key = 'config'", [])
+            .unwrap();
+    }
+    let missing_err: Result<(AppConfig, ())> = db.update_config_if_changed(|_cfg| Ok((true, ())));
+    assert!(missing_err
+        .unwrap_err()
+        .to_string()
+        .contains("Persisted config entry missing from app_kv"));
+}
+
+#[tokio::test]
+async fn test_async_config_and_kv_operations_and_data_dir() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("async_cfg_kv.db");
+    let db = Database::open(&db_path).unwrap();
+
+    assert_eq!(db.blocking().data_dir(), db.data_dir());
+    assert!(db.blocking().data_dir().is_some());
+
+    // Arbitrary KV keys get, set, and overwrite without touching config_cache.
+    assert_eq!(db.get_kv("custom_key").await.unwrap(), None);
+    db.set_kv("custom_key", "v1").await.unwrap();
+    assert_eq!(
+        db.get_kv("custom_key").await.unwrap().as_deref(),
+        Some("v1")
+    );
+    db.set_kv("custom_key", "v2").await.unwrap();
+    assert_eq!(
+        db.get_kv("custom_key").await.unwrap().as_deref(),
+        Some("v2")
+    );
+
+    // Async save_config and update_config_if_changed round-trip cleanly.
+    let mut cfg = db.load_config().unwrap();
+    cfg.logging.retention_days = 14;
+    db.save_config(&cfg).await.unwrap();
+    assert_eq!(db.load_config().unwrap().logging.retention_days, 14);
+
+    let (after_noop, noop_tag) = db
+        .update_config_if_changed(|c| {
+            c.logging.retention_days = 99;
+            Ok((false, "noop"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(noop_tag, "noop");
+    assert_eq!(after_noop.logging.retention_days, 99);
+    assert_eq!(db.load_config().unwrap().logging.retention_days, 14);
+
+    let (after_change, change_tag) = db
+        .update_config_if_changed(|c| {
+            c.logging.retention_days = 21;
+            Ok((true, "changed"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(change_tag, "changed");
+    assert_eq!(after_change.logging.retention_days, 21);
+    assert_eq!(db.load_config().unwrap().logging.retention_days, 21);
+}

@@ -6,7 +6,6 @@ use crate::db::{Database, BULK_WAL_CHECKPOINT_TIMEOUT};
 use crate::models::{CloudNode, DriveRecord};
 use anyhow::Result;
 
-#[allow(dead_code)]
 impl Database {
     pub async fn list_drives(&self) -> Result<Vec<DriveRecord>> {
         self.run_blocking(|db| db.list_drives()).await
@@ -107,7 +106,6 @@ impl Database {
         Ok(cleared_watch)
     }
 
-    #[allow(dead_code)]
     pub async fn replace_drive_tree(&self, drive: &DriveRecord, nodes: &[CloudNode]) -> Result<()> {
         let drive = drive.clone();
         let nodes = nodes.to_vec();
