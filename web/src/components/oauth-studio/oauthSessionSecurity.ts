@@ -37,18 +37,29 @@ function stripControlChars(value: string): string {
   return out;
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function sanitizeOAuthState(state: string): string {
   return stripControlChars(state).trim();
 }
 
 function parseSafeUrl(raw: string, allowedProtocols: ReadonlySet<string>): string {
-  const trimmed = stripControlChars(raw).trim();
-  if (!trimmed) return '';
+  if (hasControlChar(raw)) return '';
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed) || !/^https?:\/\/[^/\\]/i.test(trimmed)) return '';
   try {
     const parsed = new URL(trimmed);
     if (!allowedProtocols.has(parsed.protocol)) return '';
-    if (parsed.username || parsed.password) return '';
-    return trimmed;
+    if (!parsed.hostname || parsed.username || parsed.password) return '';
+    return parsed.href;
   } catch {
     return '';
   }

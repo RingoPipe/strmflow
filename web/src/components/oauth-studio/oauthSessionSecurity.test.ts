@@ -51,6 +51,31 @@ describe('oauthSessionSecurity', () => {
     expect(sanitizeOAuthRedirectUri('   ')).toBe('');
   });
 
+  it('fails closed on control chars, internal whitespace, and malformed authorities, and returns canonical href', () => {
+    expect(sanitizeOAuthRedirectUri('https://example.com/cb\r\nfoo')).toBe('');
+    expect(sanitizeOAuthRedirectUri('https://example.com/cb\x00')).toBe('');
+    expect(sanitizeOAuthRedirectUri('https://example.com/cb\x7f')).toBe('');
+    expect(sanitizeOAuthRedirectUri('\nhttps://example.com/cb')).toBe('');
+    expect(sanitizeOAuthRedirectUri('https://example.com/a b')).toBe('');
+    expect(sanitizeOAuthRedirectUri('https:///evil.com')).toBe('');
+    expect(sanitizeOAuthRedirectUri('https://\\evil.com')).toBe('');
+    expect(sanitizeOAuthRedirectUri('https:\\\\evil.com')).toBe('');
+    expect(sanitizeOAuthRedirectUri('https:/evil.com')).toBe('');
+    expect(sanitizeOAuthRedirectUri('https://')).toBe('');
+
+    expect(sanitizeOAuthAuthUrl('https://accounts.google.com/auth\r\nX-Injected: 1')).toBe('');
+    expect(sanitizeOAuthAuthUrl('https://accounts.google.com/auth path')).toBe('');
+    expect(sanitizeOAuthAuthUrl('https:///evil.com/auth')).toBe('');
+    expect(sanitizeOAuthAuthUrl('https://\\evil.com/auth')).toBe('');
+
+    expect(sanitizeOAuthRedirectUri('HTTPS://Example.COM:443/api/oauth/callback')).toBe(
+      'https://example.com/api/oauth/callback'
+    );
+    expect(sanitizeOAuthAuthUrl('HTTPS://Accounts.Google.COM')).toBe(
+      'https://accounts.google.com/'
+    );
+  });
+
   it('sanitizes lifted AddOAuthSessionState and EditReauthSessionState objects', () => {
     const addSession: AddOAuthSessionState = {
       account_remark: 'Studio',
