@@ -1,4 +1,8 @@
-use super::matcher::has_surviving_main_strm_excluding;
+use super::gc::parse_season_number;
+use super::matcher::{
+    has_surviving_main_strm_excluding, has_surviving_main_strm_excluding_set,
+    matches_any_paired_stem,
+};
 use super::*;
 use md5::{Digest, Md5};
 use std::collections::{BTreeSet, HashSet};
@@ -314,7 +318,7 @@ fn test_gc_after_strm_deleted_regression_multiversion_subtitles_dry_run_and_show
     std::fs::write(s2.join("CascadeShow - S02E01.nfo"), b"n3").unwrap();
     assert!(has_any_surviving_main_strm(&show));
 
-    // 1. dry_run = true on 1080p: reports paired files without deleting anything on disk
+    // dry_run = true on 1080p: reports paired files without deleting anything on disk
     let dry_list = gc_after_strm_deleted(root, &e01_1080, true, true, true).unwrap();
     assert!(dry_list
         .iter()
@@ -327,7 +331,7 @@ fn test_gc_after_strm_deleted_regression_multiversion_subtitles_dry_run_and_show
         .any(|p| p.ends_with("CascadeShow - S01E01-thumb.jpg")));
     assert!(s1.join("CascadeShow - S01E01 - 1080p.nfo").exists());
 
-    // 2. Delete 1080p with protect_subtitles = true -> subtitle kept, 2160p & shared thumb kept
+    // Delete 1080p with protect_subtitles = true -> subtitle kept, 2160p & shared thumb kept
     std::fs::remove_file(&e01_1080).unwrap();
     gc_after_strm_deleted(root, &e01_1080, true, true, false).unwrap();
     assert!(!s1.join("CascadeShow - S01E01 - 1080p.nfo").exists());
@@ -335,8 +339,8 @@ fn test_gc_after_strm_deleted_regression_multiversion_subtitles_dry_run_and_show
     assert!(s1.join("CascadeShow - S01E01 - 2160p.nfo").exists());
     assert!(s1.join("CascadeShow - S01E01-thumb.jpg").exists());
 
-    // 3. Delete 2160p with protect_subtitles = true -> Season 1 empties, shared thumb + season.nfo +
-    //    season01-poster.jpg removed, protected subtitle preserved (so s1 dir stays), and
+    // Delete 2160p with protect_subtitles = true -> Season 1 empties, shared thumb + season.nfo +
+    // season01-poster.jpg removed, protected subtitle preserved (so s1 dir stays), and
     // Show tvshow.nfo and Season 2 stay intact.
     std::fs::remove_file(&e01_2160).unwrap();
     gc_after_strm_deleted(root, &e01_2160, true, true, false).unwrap();
@@ -349,8 +353,8 @@ fn test_gc_after_strm_deleted_regression_multiversion_subtitles_dry_run_and_show
     assert!(show.join("season02-poster.jpg").exists());
     assert!(s2.join("CascadeShow - S02E01.nfo").exists());
 
-    // 4. Delete Season 2 episode -> show_root cascades (tvshow.nfo & season02-poster removed,
-    //    s2 removed, show stays only because protected subtitle inside s1 remains)
+    // Delete Season 2 episode -> show_root cascades (tvshow.nfo & season02-poster removed,
+    // s2 removed, show stays only because protected subtitle inside s1 remains)
     std::fs::remove_file(&s2_e01).unwrap();
     gc_after_strm_deleted(root, &s2_e01, true, true, false).unwrap();
     assert!(!s2.exists());
@@ -365,14 +369,14 @@ async fn test_metadata_async_wrappers_match_sync_behavior() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
 
-    // 1. compute_file_md5_async
+    // Verify compute_file_md5_async matches synchronous digest
     let sample = root.join("sample.nfo");
     std::fs::write(&sample, b"<movie><title>Async</title></movie>").unwrap();
     let sync_md5 = compute_file_md5(&sample).unwrap();
     let async_md5 = compute_file_md5_async(sample.clone()).await.unwrap();
     assert_eq!(async_md5, sync_md5);
 
-    // 2. smart_delete_local_folder_subtree_async
+    // Verify smart_delete_local_folder_subtree_async removes pure STRM subtree
     let show = root.join("ShowAsync");
     std::fs::create_dir_all(show.join("Season 1")).unwrap();
     std::fs::write(show.join("tvshow.nfo"), b"<tvshow/>").unwrap();
@@ -393,7 +397,7 @@ async fn test_metadata_async_wrappers_match_sync_behavior() {
     assert_eq!(del_res.deleted_strm_count, 1);
     assert!(!show.exists());
 
-    // 3. gc_after_strms_deleted_batch_async
+    // Verify gc_after_strms_deleted_batch_async removes paired metadata
     let show2 = root.join("ShowGc");
     let s1 = show2.join("Season 1");
     std::fs::create_dir_all(&s1).unwrap();
@@ -809,4 +813,252 @@ fn test_evaluate_cloud_alive_metadata_matches_truth_table_exhaustively() {
             }
         }
     }
+}
+
+#[test]
+fn test_matches_any_paired_stem_edge_cases() {
+    let empty: HashSet<String> = HashSet::new();
+    assert!(!matches_any_paired_stem("Show.S01E01.nfo", &empty));
+
+    let stems: HashSet<String> = [
+        "Show.2024 - S01E01".to_string(),
+        "Movie-One".to_string(),
+        "E01".to_string(),
+    ]
+    .into_iter()
+    .collect();
+
+    assert!(matches_any_paired_stem("Show.2024 - S01E01.nfo", &stems));
+    assert!(matches_any_paired_stem(
+        "Show.2024 - S01E01-thumb.jpg",
+        &stems
+    ));
+    assert!(matches_any_paired_stem("Movie-One-320-10.bif", &stems));
+    assert!(matches_any_paired_stem("E01.zh-CN.ass", &stems));
+
+    // Leading dot/dash and non-boundary suffixes must not match.
+    assert!(!matches_any_paired_stem(".hidden.nfo", &stems));
+    assert!(!matches_any_paired_stem("-leading.nfo", &stems));
+    assert!(!matches_any_paired_stem("E010.nfo", &stems));
+    assert!(!matches_any_paired_stem("E01.strm", &stems));
+    assert!(!matches_any_paired_stem("Movie-One-director.nfo", &stems));
+}
+
+#[test]
+fn test_has_surviving_main_strm_excluding_set_and_aux_case_insensitivity() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+
+    assert!(!has_surviving_main_strm_excluding_set(
+        &root.join("missing"),
+        &HashSet::new()
+    ));
+
+    // Case-insensitive auxiliary subdirectories are ignored.
+    let show = root.join("Show");
+    for aux in ["TRAILERS", "Extras", "SaMpLe"] {
+        let aux_dir = show.join(aux);
+        std::fs::create_dir_all(&aux_dir).unwrap();
+        std::fs::write(aux_dir.join("clip.STRM"), b"u").unwrap();
+    }
+    assert!(!has_surviving_main_strm_excluding_set(
+        &show,
+        &HashSet::new()
+    ));
+
+    // When the queried directory itself is named `trailers`, its direct .strm counts.
+    let trailers_dir = show.join("TRAILERS");
+    assert!(has_surviving_main_strm_excluding_set(
+        &trailers_dir,
+        &HashSet::new()
+    ));
+
+    let s1 = show.join("Season 1");
+    std::fs::create_dir_all(&s1).unwrap();
+    let ep1 = s1.join("E01.strm");
+    let ep2 = s1.join("E02.STRM");
+    std::fs::write(&ep1, b"u1").unwrap();
+    std::fs::write(&ep2, b"u2").unwrap();
+
+    let only_ep1: HashSet<&Path> = [ep1.as_path()].into_iter().collect();
+    assert!(has_surviving_main_strm_excluding_set(&show, &only_ep1));
+
+    let both: HashSet<&Path> = [ep1.as_path(), ep2.as_path()].into_iter().collect();
+    assert!(!has_surviving_main_strm_excluding_set(&show, &both));
+}
+
+#[test]
+fn test_parse_season_number_boundaries() {
+    assert_eq!(parse_season_number(Path::new("/show/Season 1")), Some(1));
+    assert_eq!(parse_season_number(Path::new("/show/Season 01")), Some(1));
+    assert_eq!(parse_season_number(Path::new("/show/season10")), Some(10));
+    assert_eq!(parse_season_number(Path::new("/show/SEASON   00")), Some(0));
+    assert_eq!(parse_season_number(Path::new("/show/S1")), Some(1));
+    assert_eq!(parse_season_number(Path::new("/show/s02")), Some(2));
+    assert_eq!(parse_season_number(Path::new("/show/S00")), Some(0));
+
+    for non_season in [
+        "/show/Specials",
+        "/show/Season",
+        "/show/Season 1a",
+        "/show/S",
+        "/show/Extras",
+        "/show/Season 1 - Arc",
+    ] {
+        assert_eq!(
+            parse_season_number(Path::new(non_season)),
+            None,
+            "unexpected season match for {non_season}"
+        );
+    }
+}
+
+#[test]
+fn test_gc_single_safety_boundaries_and_public_subdirs() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("strm_root");
+    let outside = tmp.path().join("outside_root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    // Missing parent directory returns empty without error.
+    let missing_ep = root.join("NoSuchShow").join("E01.strm");
+    assert!(
+        gc_after_strm_deleted(&root, &missing_ep, false, true, false)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Deleted .strm directly inside strm_root cleans paired files but preserves root public assets.
+    let root_ep = root.join("RootMovie.strm");
+    let root_ep_nfo = root.join("RootMovie.nfo");
+    let root_poster = root.join("poster.jpg");
+    std::fs::write(&root_ep_nfo, b"nfo").unwrap();
+    std::fs::write(&root_poster, b"poster").unwrap();
+    let removed_root = gc_after_strm_deleted(&root, &root_ep, false, true, false).unwrap();
+    assert!(removed_root.contains(&root_ep_nfo));
+    assert!(!root_ep_nfo.exists());
+    assert!(root_poster.exists());
+    assert!(root.exists());
+
+    // Deleted .strm outside strm_root must never trigger Tier 4 folder cleanup.
+    let out_ep = outside.join("OutMovie.strm");
+    let out_ep_nfo = outside.join("OutMovie.nfo");
+    let out_poster = outside.join("poster.jpg");
+    std::fs::write(&out_ep_nfo, b"nfo").unwrap();
+    std::fs::write(&out_poster, b"poster").unwrap();
+    let removed_out = gc_after_strm_deleted(&root, &out_ep, false, true, false).unwrap();
+    assert!(removed_out.contains(&out_ep_nfo));
+    assert!(!out_ep_nfo.exists());
+    assert!(out_poster.exists());
+    assert!(outside.exists());
+
+    // Short S01 dir, unpadded season1-poster.jpg, public subdirs, tech cache, and clean_empty_folders = false.
+    let show = root.join("ShortSeasonShow");
+    let s1 = show.join("S01");
+    let extrafanart = s1.join("extrafanart");
+    let trailers = s1.join("trailers");
+    std::fs::create_dir_all(&extrafanart).unwrap();
+    std::fs::create_dir_all(&trailers).unwrap();
+    std::fs::write(show.join("tvshow.nfo"), b"<tvshow/>").unwrap();
+    std::fs::write(show.join("season1-poster.jpg"), b"unpadded").unwrap();
+    std::fs::write(extrafanart.join("bg.jpg"), b"bg").unwrap();
+    std::fs::write(trailers.join("t1.strm"), b"trailer").unwrap();
+    std::fs::write(s1.join("orphan-320-10.bif"), b"bif").unwrap();
+    std::fs::write(s1.join("orphan-mediainfo.json"), b"{}").unwrap();
+    let ep = s1.join("E01.strm");
+    std::fs::write(&ep, b"u").unwrap();
+    std::fs::remove_file(&ep).unwrap();
+
+    let removed = gc_after_strm_deleted(&root, &ep, false, false, false).unwrap();
+    assert!(removed.contains(&extrafanart));
+    assert!(removed.contains(&trailers));
+    assert!(!extrafanart.exists());
+    assert!(!trailers.exists());
+    assert!(!s1.join("orphan-320-10.bif").exists());
+    assert!(!s1.join("orphan-mediainfo.json").exists());
+    assert!(!show.join("season1-poster.jpg").exists());
+    assert!(!show.join("tvshow.nfo").exists());
+    // Directories are retained when clean_empty_folders = false.
+    assert!(s1.exists());
+    assert!(show.exists());
+}
+
+#[tokio::test]
+async fn test_gc_batch_empty_missing_and_multi_season_dry_run_with_subtitles() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+
+    // Empty input slices short-circuit cleanly in both sync and async APIs.
+    assert!(gc_after_strms_deleted_batch(root, &[], false, true, false)
+        .unwrap()
+        .is_empty());
+    assert!(
+        gc_after_strms_deleted_batch_async(root.to_path_buf(), vec![], false, true, false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Non-existent parent directory in batch is skipped cleanly.
+    let missing_dir_ep = root.join("GhostShow").join("Season 1").join("E01.strm");
+    assert!(
+        gc_after_strms_deleted_batch(root, &[missing_dir_ep], false, true, false)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Multi-season batch dry-run with subtitle protection across Season 1 and Season 2.
+    let show = root.join("MultiSeasonShow");
+    let s1 = show.join("Season 1");
+    let s2 = show.join("Season 2");
+    std::fs::create_dir_all(&s1).unwrap();
+    std::fs::create_dir_all(&s2).unwrap();
+
+    std::fs::write(show.join("tvshow.nfo"), b"<tvshow/>").unwrap();
+    std::fs::write(show.join("season01-poster.jpg"), b"p1").unwrap();
+    std::fs::write(show.join("season2-poster.jpg"), b"p2").unwrap();
+    std::fs::write(s1.join("season.nfo"), b"<s1/>").unwrap();
+    std::fs::write(s2.join("season.nfo"), b"<s2/>").unwrap();
+
+    let s1_ep = s1.join("MultiSeasonShow - S01E01 - 1080p.strm");
+    let s1_nfo = s1.join("MultiSeasonShow - S01E01 - 1080p.nfo");
+    let s1_shared_sub = s1.join("MultiSeasonShow - S01E01.zh.srt");
+    let s1_shared_thumb = s1.join("MultiSeasonShow - S01E01-thumb.jpg");
+    let s2_ep = s2.join("MultiSeasonShow - S02E01.strm");
+    let s2_nfo = s2.join("MultiSeasonShow - S02E01.nfo");
+    for (p, data) in [
+        (&s1_ep, b"u1".as_slice()),
+        (&s1_nfo, b"n1"),
+        (&s1_shared_sub, b"sub"),
+        (&s1_shared_thumb, b"thumb"),
+        (&s2_ep, b"u2"),
+        (&s2_nfo, b"n2"),
+    ] {
+        std::fs::write(p, data).unwrap();
+    }
+
+    let dry_removed =
+        gc_after_strms_deleted_batch(root, &[s1_ep.clone(), s2_ep.clone()], true, true, true)
+            .unwrap();
+    assert!(dry_removed.contains(&s1_nfo));
+    assert!(dry_removed.contains(&s1_shared_thumb));
+    assert!(dry_removed.contains(&s2_nfo));
+    assert!(dry_removed.contains(&show.join("season01-poster.jpg")));
+    assert!(dry_removed.contains(&show.join("season2-poster.jpg")));
+    assert!(dry_removed.contains(&show.join("tvshow.nfo")));
+    assert!(!dry_removed.contains(&s1_shared_sub));
+    // Dry-run must not mutate anything on disk.
+    assert!(s1_nfo.exists());
+    assert!(show.join("tvshow.nfo").exists());
+
+    // Actual batch deletion after removing .strm files preserves protected shared subtitle.
+    std::fs::remove_file(&s1_ep).unwrap();
+    std::fs::remove_file(&s2_ep).unwrap();
+    gc_after_strms_deleted_batch(root, &[s1_ep, s2_ep], true, true, false).unwrap();
+    assert!(!s1_nfo.exists());
+    assert!(!s1_shared_thumb.exists());
+    assert!(!s2.exists());
+    assert!(!show.join("tvshow.nfo").exists());
+    assert!(s1_shared_sub.exists());
 }

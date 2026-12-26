@@ -33,7 +33,7 @@ fn re_tmdbid_tag() -> &'static Regex {
 }
 
 fn re_simple_tag(tag: &str) -> Option<Regex> {
-    Regex::new(&format!(r"(?is)<{0}>(.*?)</{0}>", tag)).ok()
+    Regex::new(&format!(r"(?is)<{tag}>(.*?)</{tag}>")).ok()
 }
 
 fn extract_tag_value(xml: &str, tag: &str) -> String {
@@ -61,6 +61,7 @@ fn unescape_xml_entities(raw: &str) -> String {
         .replace("&#39;", "'")
 }
 
+#[must_use]
 pub fn parse_nfo_str(xml: &str) -> ParsedNfoMetadata {
     let tmdb_id = re_uniqueid_tmdb()
         .captures(xml)
@@ -102,6 +103,7 @@ pub fn parse_nfo_str(xml: &str) -> ParsedNfoMetadata {
     }
 }
 
+#[must_use]
 pub fn parse_nfo_file(path: &Path) -> Option<ParsedNfoMetadata> {
     let io_path = to_windows_io_path(path);
     let file = std::fs::File::open(io_path.as_ref()).ok()?;

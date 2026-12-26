@@ -60,8 +60,7 @@ pub fn smart_delete_local_folder_subtree(
                 a != target_folder
                     && a.file_name()
                         .and_then(|n| n.to_str())
-                        .map(|n| FOLDER_PUBLIC_SUBDIRS.contains(&n.to_lowercase().as_str()))
-                        .unwrap_or(false)
+                        .is_some_and(|n| FOLDER_PUBLIC_SUBDIRS.contains(&n.to_lowercase().as_str()))
             })
         {
             managed_meta_files.push(p.to_path_buf());
@@ -124,7 +123,7 @@ pub fn smart_delete_local_folder_subtree(
     Ok(res)
 }
 
-/// Async wrapper around [`smart_delete_local_folder_subtree`] that offloads WalkDir subtree
+/// Async wrapper around [`smart_delete_local_folder_subtree`] that offloads `WalkDir` subtree
 /// inspection and deletion onto Tokio's blocking thread pool.
 pub async fn smart_delete_local_folder_subtree_async(
     strm_root: PathBuf,
@@ -145,5 +144,5 @@ pub async fn smart_delete_local_folder_subtree_async(
         )
     })
     .await
-    .map_err(|e| anyhow::anyhow!("本地目录智能删除异步任务异常: {}", e))?
+    .map_err(|e| anyhow::anyhow!("本地目录智能删除异步任务异常: {e}"))?
 }

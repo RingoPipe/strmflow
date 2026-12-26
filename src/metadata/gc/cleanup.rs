@@ -70,7 +70,7 @@ pub(super) fn clean_folder_public_assets_dedup(
     for entry in tracked_read_dir(folder)? {
         let entry = entry?;
         let p = entry.path();
-        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
         let fname = entry.file_name().to_string_lossy().to_string();
         entries.push((p, fname, is_dir));
     }
@@ -103,9 +103,11 @@ pub(in crate::metadata) fn clean_folder_public_assets(
     )
 }
 
-pub(super) fn parse_season_number(dir: &Path) -> Option<u32> {
+pub(in crate::metadata) fn parse_season_number(dir: &Path) -> Option<u32> {
     static S_RE: OnceLock<Regex> = OnceLock::new();
-    let re = S_RE.get_or_init(|| Regex::new(r"(?i)^season\s*(\d+)$|^s(\d+)$").unwrap());
+    let re = S_RE.get_or_init(|| {
+        Regex::new(r"(?i)^season\s*(\d+)$|^s(\d+)$").expect("valid season directory regex")
+    });
     let name = dir.file_name()?.to_str()?;
     let caps = re.captures(name.trim())?;
     caps.get(1)

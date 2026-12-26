@@ -24,6 +24,7 @@ pub struct AliveMetaInput {
 }
 
 /// Evaluates the exhaustive 5-state Phase 1 Truth Table (`Cloud × Local`)
+#[must_use]
 pub fn evaluate_alive_metadata(task: &SyncTask, input: AliveMetaInput) -> AliveMetaDecision {
     let AliveMetaInput {
         cloud_exists,
@@ -61,19 +62,17 @@ pub fn evaluate_alive_metadata(task: &SyncTask, input: AliveMetaInput) -> AliveM
                     AliveMetaDecision::NoOp
                 }
             }
-            MetaConflictPolicy::NewerWins => {
-                if local_mtime > cloud_mtime {
+            MetaConflictPolicy::NewerWins => match local_mtime.cmp(&cloud_mtime) {
+                std::cmp::Ordering::Greater => {
                     if allowed_for_upload {
                         AliveMetaDecision::UploadOverwriteToCloud
                     } else {
                         AliveMetaDecision::NoOp
                     }
-                } else if cloud_mtime > local_mtime {
-                    AliveMetaDecision::OverwriteLocalFromCloud
-                } else {
-                    AliveMetaDecision::NoOp
                 }
-            }
+                std::cmp::Ordering::Less => AliveMetaDecision::OverwriteLocalFromCloud,
+                std::cmp::Ordering::Equal => AliveMetaDecision::NoOp,
+            },
         },
 
         // State 5: Cloud=No, Local=Yes (Local-Only -> Policy C1..C4)

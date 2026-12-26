@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Directory-grouped batch 5-tier paired orphan metadata GC for bulk `.strm` deletions.
+///
 /// Reads each affected `parent_dir` once and evaluates Tier 1 through Tier 5 per unique
 /// directory and `show_root`, avoiding repeated directory scans and recursive walks.
 pub fn gc_after_strms_deleted_batch(
@@ -143,5 +144,5 @@ pub async fn gc_after_strms_deleted_batch_async(
         )
     })
     .await
-    .map_err(|e| anyhow::anyhow!("批量孤儿元数据 GC 异步任务异常: {}", e))?
+    .map_err(|e| anyhow::anyhow!("批量孤儿元数据 GC 异步任务异常: {e}"))?
 }
