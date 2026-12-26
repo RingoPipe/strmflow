@@ -111,6 +111,34 @@ pub(in crate::media_catalog) fn resolve_task_root_cloud_and_local(
     }
 }
 
+fn is_node_under_root(
+    db: &crate::db::BlockingReadDb,
+    drive_id: &str,
+    root_id: &str,
+    child: &CloudNode,
+) -> Result<bool> {
+    let mut cur_parent = child.parent_id.clone();
+    for _ in 0..32 {
+        if cur_parent == root_id {
+            return Ok(true);
+        }
+        if cur_parent.is_empty() || cur_parent == drive_id {
+            return Ok(false);
+        }
+        let Some(parent_node) = db.get_node(&cur_parent)? else {
+            return Ok(false);
+        };
+        if parent_node.drive_id != drive_id
+            || parent_node.trashed
+            || parent_node.parent_id == cur_parent
+        {
+            return Ok(false);
+        }
+        cur_parent = parent_node.parent_id;
+    }
+    Ok(false)
+}
+
 pub(super) async fn load_raw_entries(
     coord: &SyncCoordinator,
     drive: &DriveRecord,
@@ -139,7 +167,11 @@ pub(super) async fn load_raw_entries(
                 let Some(child) = db.get_node(want)? else {
                     return Ok(Vec::new());
                 };
-                if !child.is_dir || child.trashed || child.drive_id != drive_id {
+                if !child.is_dir
+                    || child.trashed
+                    || child.drive_id != drive_id
+                    || !is_node_under_root(&db, &drive_id, &root_id, &child)?
+                {
                     return Ok(Vec::new());
                 }
                 let direct_children = db.list_children(&drive_id, &child.id)?;

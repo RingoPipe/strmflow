@@ -6,7 +6,7 @@ use crate::media_catalog::types::{
     EpisodeCellState, MediaCatalogCard, SeasonBriefSummary, SeasonCatalogDetail,
     VersionEpisodeCell, VersionProgressRow,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
 pub(in crate::media_catalog) struct CardAssemblyContext<'a> {
@@ -67,15 +67,16 @@ pub(in crate::media_catalog) fn build_movie_version_rows(
     for (vkey, files) in grouped {
         let first = files[0];
         let mut file_ids = Vec::new();
+        let mut seen_file_ids = HashSet::new();
         let mut latest_modified_at = 0i64;
-        let mut cells = Vec::new();
+        let mut cells = Vec::with_capacity(files.len());
         for (idx, f) in files.iter().enumerate() {
-            if !f.file_id.is_empty() && !file_ids.contains(&f.file_id) {
+            if !f.file_id.is_empty() && seen_file_ids.insert(f.file_id.as_str()) {
                 file_ids.push(f.file_id.clone());
             }
             latest_modified_at = latest_modified_at.max(f.modified_time);
             cells.push(VersionEpisodeCell {
-                episode: (idx as u32) + 1,
+                episode: u32::try_from(idx).unwrap_or(u32::MAX - 1).saturating_add(1),
                 state: EpisodeCellState::Present,
                 file_id: f.file_id.clone(),
                 file_name: f.file_name.clone(),
@@ -133,18 +134,21 @@ pub(in crate::media_catalog) fn assemble_catalog_card(
     } else {
         non_special_seasons
     };
-    let expected_episodes: u32 = active_seasons.iter().map(|s| s.expected_episodes).sum();
-    let aired_episodes: u32 = active_seasons.iter().map(|s| s.aired_episodes).sum();
-    let present_episodes: usize = active_seasons
+    let expected_episodes: u32 = active_seasons
         .iter()
-        .map(|s| {
+        .fold(0u32, |acc, s| acc.saturating_add(s.expected_episodes));
+    let aired_episodes: u32 = active_seasons
+        .iter()
+        .fold(0u32, |acc, s| acc.saturating_add(s.aired_episodes));
+    let present_episodes: usize = active_seasons.iter().fold(0usize, |acc, s| {
+        acc.saturating_add(
             s.versions
                 .iter()
                 .map(|v| v.present_count)
                 .max()
-                .unwrap_or(0)
-        })
-        .sum();
+                .unwrap_or(0),
+        )
+    });
     let version_count = active_seasons
         .iter()
         .map(|s| s.versions.len())

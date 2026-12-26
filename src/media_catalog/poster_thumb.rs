@@ -292,3 +292,20 @@ pub(super) async fn thumbnail_poster_with_cache(
         .insert_slice(cache_key, &result.0, result.1);
     result
 }
+
+pub(super) async fn thumbnail_remote_poster_with_cache(
+    raw: Vec<u8>,
+    mime: &'static str,
+    target_width: u32,
+) -> (Vec<u8>, &'static str) {
+    let (raw, cache_key) = match tokio::task::spawn_blocking(move || {
+        let key = build_remote_thumb_cache_key(&raw, target_width);
+        (raw, key)
+    })
+    .await
+    {
+        Ok(pair) => pair,
+        Err(_) => return (Vec::new(), mime),
+    };
+    thumbnail_poster_with_cache(raw, mime, cache_key, target_width).await
+}

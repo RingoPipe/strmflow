@@ -1,11 +1,30 @@
 use super::super::types::MediaCatalogMigrateReq;
+use crate::db::Database;
 use crate::engine::media_migrate::{FmMoveMigrationOpts, LocalMoveConflictPolicy, NonTaskStrmMode};
 use crate::engine::SyncCoordinator;
-use crate::filemanager::{mkdir, FmMkdirReq};
+use crate::filemanager::{mkdir, validate_single_name, FmMkdirReq};
 use crate::models::{DriveRecord, SyncTask};
 use crate::path_utils::norm_slash_path;
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
+
+pub(in crate::media_catalog) fn join_confined_child(
+    base: &Path,
+    child_name: &str,
+) -> Option<PathBuf> {
+    let trimmed = child_name.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    if let Ok(joined) = SyncCoordinator::join_rel(base, trimmed) {
+        return Some(joined);
+    }
+    if trimmed.contains("..") {
+        return None;
+    }
+    let sanitized = Database::sanitize_drive_segment(trimmed);
+    SyncCoordinator::join_rel(base, &sanitized).ok()
+}
 
 pub(super) struct MigrationContext<'a> {
     pub(super) coord: &'a SyncCoordinator,
@@ -144,13 +163,16 @@ pub(super) async fn prepare_migration_context<'a>(
 
     let mut base_dst_cloud_path = dst_root_cloud;
     let mut base_dst_local_dir = dst_local_root;
-    for seg in req
-        .dst_subpath
-        .replace('\\', "/")
-        .split('/')
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-    {
+    for raw_seg in req.dst_subpath.replace('\\', "/").split('/') {
+        let seg = raw_seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." || validate_single_name(seg).is_err() {
+            anyhow::bail!("目标子路径包含非法片段: {}", seg);
+        }
+        let next_local = SyncCoordinator::join_rel(&base_dst_local_dir, seg)
+            .map_err(|_| anyhow!("目标子路径越界: {}", seg))?;
         let (next_id, next_path) = ensure_cloud_child_folder(
             coord,
             &dst_drive,
@@ -161,7 +183,7 @@ pub(super) async fn prepare_migration_context<'a>(
         .await?;
         base_dst_folder_id = next_id;
         base_dst_cloud_path = next_path;
-        base_dst_local_dir = base_dst_local_dir.join(seg);
+        base_dst_local_dir = next_local;
     }
 
     let policy = LocalMoveConflictPolicy::from_str_lossy(&req.conflict_policy);

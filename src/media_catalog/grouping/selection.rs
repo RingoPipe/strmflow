@@ -144,15 +144,15 @@ pub(crate) fn select_best_tmdb_grouping(
         let gmap: HashMap<u32, u32> = gd
             .groups
             .iter()
-            .map(|g| (g.order, g.episodes.len() as u32))
+            .map(|g| (g.order, u32::try_from(g.episodes.len()).unwrap_or(u32::MAX)))
             .collect();
         let mut matched_seasons = 0i64;
         let mut fit_seasons = 0i64;
         for (sn, max_ep) in &non_zero_local {
             if let Some(&cnt) = gmap.get(sn) {
-                matched_seasons += 1;
+                matched_seasons = matched_seasons.saturating_add(1);
                 if cnt > 0 && *max_ep <= cnt {
-                    fit_seasons += 1;
+                    fit_seasons = fit_seasons.saturating_add(1);
                 }
             }
         }
@@ -166,7 +166,10 @@ pub(crate) fn select_best_tmdb_grouping(
             2 => 10, // Absolute
             _ => 5,
         };
-        let score = fit_seasons * 100 + matched_seasons * 25 + type_bonus;
+        let score = fit_seasons
+            .saturating_mul(100)
+            .saturating_add(matched_seasons.saturating_mul(25))
+            .saturating_add(type_bonus);
         if score > best_score {
             best_score = score;
             best_group = Some((&gd.id, &gd.name));

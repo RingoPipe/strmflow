@@ -92,7 +92,7 @@ fn season_matches_strict(
                 .any(|v| v.complete && version_matches_preferred_groups(v, &rule.preferred_groups))
         }
         MediaMigrationVersionPolicy::AnyVersionQuietDays => {
-            let quiet_secs = i64::from(rule.quiet_days) * 86_400;
+            let quiet_secs = i64::from(rule.quiet_days).saturating_mul(86_400);
             let latest_mod = season
                 .versions
                 .iter()
@@ -146,7 +146,7 @@ fn evaluate_season_version_match<'a>(
             .find(|c| cluster_matches_preferred_groups(c, &rule.preferred_groups))
             .map(Some),
         MediaMigrationVersionPolicy::AnyVersionQuietDays => {
-            let quiet_secs = i64::from(rule.quiet_days) * 86_400;
+            let quiet_secs = i64::from(rule.quiet_days).saturating_mul(86_400);
             let latest_mod = season
                 .versions
                 .iter()
@@ -170,7 +170,7 @@ fn version_matches_policy(v: &VersionProgressRow, rule: &MediaMigrationRule, now
             version_matches_preferred_groups(v, &rule.preferred_groups)
         }
         MediaMigrationVersionPolicy::AnyVersionQuietDays => {
-            let quiet_secs = i64::from(rule.quiet_days) * 86_400;
+            let quiet_secs = i64::from(rule.quiet_days).saturating_mul(86_400);
             v.latest_modified_at == 0 || now_ts.saturating_sub(v.latest_modified_at) >= quiet_secs
         }
     }
@@ -188,7 +188,7 @@ fn cluster_matches_version_granularity_policy(
             cluster_matches_preferred_groups(cluster, &rule.preferred_groups)
         }
         MediaMigrationVersionPolicy::AnyVersionQuietDays => {
-            let quiet_secs = i64::from(rule.quiet_days) * 86_400;
+            let quiet_secs = i64::from(rule.quiet_days).saturating_mul(86_400);
             let latest_mod = cluster_latest_modified_at(season, cluster);
             latest_mod == 0 || now_ts.saturating_sub(latest_mod) >= quiet_secs
         }
