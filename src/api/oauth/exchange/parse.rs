@@ -111,5 +111,25 @@ mod unit_tests {
             parse_manual_oauth_code_and_state("state=st-bare&code=bare-123#section").unwrap();
         assert_eq!(bare_code, "bare-123");
         assert_eq!(bare_state.as_deref(), Some("st-bare"));
+
+        // Leading question-mark query string parses code and state.
+        let (q_code, q_state) =
+            parse_manual_oauth_code_and_state("?code=q-code&state=q-state").unwrap();
+        assert_eq!(q_code, "q-code");
+        assert_eq!(q_state.as_deref(), Some("q-state"));
+
+        // Callback URL carrying only error without code returns 400.
+        assert_eq!(
+            parse_manual_oauth_code_and_state("https://example.com/cb?error=access_denied")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Plain authorization code passes through with no state.
+        let (raw_code, raw_state) =
+            parse_manual_oauth_code_and_state("  4/0Araw-token-xyz  ").unwrap();
+        assert_eq!(raw_code, "4/0Araw-token-xyz");
+        assert_eq!(raw_state, None);
     }
 }

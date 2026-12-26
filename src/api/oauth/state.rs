@@ -104,4 +104,53 @@ mod unit_tests {
         prune_oauth_states(&mut states, ts, 0);
         assert!(states.is_empty());
     }
+
+    #[test]
+    fn pending_oauth_state_expiry_handles_exact_boundary_and_future_clock_skew() {
+        let base = Utc::now();
+        let entry = PendingOAuthState {
+            draft: OAuthAppDraft::default(),
+            created_at: base,
+        };
+        assert!(!entry.is_expired(base - chrono::Duration::seconds(5)));
+        assert!(!entry.is_expired(base + chrono::Duration::seconds(OAUTH_STATE_TTL_SECS - 1)));
+        assert!(entry.is_expired(base + chrono::Duration::seconds(OAUTH_STATE_TTL_SECS)));
+    }
+
+    #[test]
+    fn insert_oauth_state_prunes_expired_entries_before_evicting_active_peers() {
+        let mut states = HashMap::new();
+        let now = Utc::now();
+        let expired_ts = now - chrono::Duration::seconds(OAUTH_STATE_TTL_SECS + 1);
+        let active_ts = now - chrono::Duration::seconds(30);
+
+        states.insert(
+            "expired-slot".to_string(),
+            PendingOAuthState {
+                draft: OAuthAppDraft::default(),
+                created_at: expired_ts,
+            },
+        );
+        for i in 1..MAX_OAUTH_STATES {
+            states.insert(
+                format!("active-{i:03}"),
+                PendingOAuthState {
+                    draft: OAuthAppDraft::default(),
+                    created_at: active_ts + chrono::Duration::milliseconds(i as i64),
+                },
+            );
+        }
+        assert_eq!(states.len(), MAX_OAUTH_STATES);
+
+        insert_oauth_state(
+            &mut states,
+            "fresh-state".to_string(),
+            OAuthAppDraft::default(),
+            now,
+        );
+        assert_eq!(states.len(), MAX_OAUTH_STATES);
+        assert!(!states.contains_key("expired-slot"));
+        assert!(states.contains_key("active-001"));
+        assert!(states.contains_key("fresh-state"));
+    }
 }

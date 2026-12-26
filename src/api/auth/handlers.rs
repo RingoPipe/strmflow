@@ -1,8 +1,8 @@
 use super::super::{err_resp, ApiResult, ApiState};
 use super::cookies::{
     auth_credentials_fingerprint, build_session_cookie, extract_session_cookie,
-    generate_session_token, is_https_request, verify_session_cookie, AuthSession,
-    MAX_ACTIVE_SESSIONS, SESSION_TTL_SECS,
+    generate_session_token, is_https_request, verify_bearer_token, verify_session_cookie,
+    AuthSession, MAX_ACTIVE_SESSIONS, SESSION_TTL_SECS,
 };
 use super::csrf::validate_csrf_same_origin;
 use super::rate_limit::{login_rate_limited_response, normalize_peer_ip};
@@ -39,13 +39,8 @@ pub(super) async fn auth_status(
     } else if cfg.auth.api_token.is_empty() {
         false
     } else {
-        let expected_token = cfg.auth.api_token.as_bytes();
-        let header_ok = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .is_some_and(|t| constant_time_eq(t.as_bytes(), expected_token));
-        header_ok || verify_session_cookie(&st, &headers, &cfg.auth)
+        verify_bearer_token(&headers, &cfg.auth.api_token)
+            || verify_session_cookie(&st, &headers, &cfg.auth)
     };
     let brand_icon = normalize_brand_icon(&cfg.server.brand_icon);
     if include_username {
@@ -111,6 +106,8 @@ pub(super) async fn auth_login(
     if username_ok && password_ok && !cfg.auth.api_token.is_empty() {
         st.login_rate_limiter.lock().record_success(peer_ip);
         let session_token = generate_session_token();
+        let secure = is_https_request(&headers, &uri);
+        let set_cookie = build_session_cookie(&session_token, SESSION_TTL_SECS, secure);
         let now = Utc::now();
         let session = AuthSession {
             auth_fingerprint: auth_credentials_fingerprint(&cfg.auth),
@@ -120,27 +117,26 @@ pub(super) async fn auth_login(
         {
             let mut sessions = st.auth_sessions.lock();
             sessions.retain(|_, existing| !existing.is_expired(now));
-            if sessions.len() >= MAX_ACTIVE_SESSIONS {
-                if let Some(oldest_key) = sessions
+            while sessions.len() >= MAX_ACTIVE_SESSIONS {
+                let Some(oldest_key) = sessions
                     .iter()
-                    .min_by_key(|(_, entry)| entry.created_at)
+                    .min_by(|(k1, v1), (k2, v2)| {
+                        v1.created_at.cmp(&v2.created_at).then_with(|| k1.cmp(k2))
+                    })
                     .map(|(k, _)| k.clone())
-                {
-                    sessions.remove(&oldest_key);
-                }
+                else {
+                    break;
+                };
+                sessions.remove(&oldest_key);
             }
-            sessions.insert(session_token.clone(), session);
+            sessions.insert(session_token, session);
         }
-        let secure = is_https_request(&headers, &uri);
         let mut resp = Json(json!({
             "ok": true,
             "username": cfg.auth.username
         }))
         .into_response();
-        resp.headers_mut().append(
-            header::SET_COOKIE,
-            build_session_cookie(&session_token, SESSION_TTL_SECS, secure),
-        );
+        resp.headers_mut().append(header::SET_COOKIE, set_cookie);
         resp
     } else {
         st.login_rate_limiter
@@ -159,7 +155,7 @@ pub(super) async fn auth_logout(
         if !validate_csrf_same_origin(&headers, &uri) {
             return err_resp(StatusCode::FORBIDDEN, "CSRF validation failed").into_response();
         }
-        st.auth_sessions.lock().remove(&token);
+        st.auth_sessions.lock().remove(token);
     }
     let secure = is_https_request(&headers, &uri);
     let mut resp = Json(json!({ "ok": true })).into_response();
@@ -371,5 +367,83 @@ mod unit_tests {
             .unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         assert!(!state.auth_sessions.lock().contains_key("logout-sess"));
+    }
+
+    #[tokio::test]
+    async fn auth_status_rejects_duplicate_authorization_headers() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".into();
+        cfg.auth.api_token = "tok-dup-check".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, "Bearer tok-dup-check")
+                    .header(header::AUTHORIZATION, "Bearer other")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_body(resp).await;
+        assert_eq!(body["auth_enabled"], true);
+        assert!(body.get("username").is_none());
+    }
+
+    #[tokio::test]
+    async fn auth_login_trims_over_capacity_sessions_deterministically() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".into();
+        cfg.auth.password = hash_password("pass-cap-test");
+        cfg.auth.api_token = "tok-cap".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Seed MAX_ACTIVE_SESSIONS + 2 active sessions sharing the same created_at timestamp.
+        let now = Utc::now();
+        let fp = auth_credentials_fingerprint(&cfg.auth);
+        {
+            let mut sessions = state.auth_sessions.lock();
+            for idx in 0..(MAX_ACTIVE_SESSIONS + 2) {
+                sessions.insert(
+                    format!("tied-sess-{idx:03}"),
+                    AuthSession {
+                        auth_fingerprint: fp,
+                        created_at: now,
+                        expires_at: now + chrono::Duration::seconds(300),
+                    },
+                );
+            }
+        }
+
+        let app = build_router(state.clone());
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "username": "admin", "password": "pass-cap-test" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let sessions = state.auth_sessions.lock();
+        assert_eq!(sessions.len(), MAX_ACTIVE_SESSIONS);
+        assert!(!sessions.contains_key("tied-sess-000"));
+        assert!(!sessions.contains_key("tied-sess-001"));
+        assert!(!sessions.contains_key("tied-sess-002"));
+        assert!(sessions.contains_key("tied-sess-003"));
     }
 }

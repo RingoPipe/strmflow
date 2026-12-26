@@ -80,8 +80,9 @@ pub(super) fn build_session_cookie(
     max_age_secs: i64,
     secure: bool,
 ) -> header::HeaderValue {
+    let clamped_max_age = max_age_secs.max(0);
     let mut cookie = format!(
-        "{SESSION_COOKIE_NAME}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age_secs}"
+        "{SESSION_COOKIE_NAME}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={clamped_max_age}"
     );
     if secure {
         cookie.push_str("; Secure");
@@ -89,7 +90,7 @@ pub(super) fn build_session_cookie(
     header::HeaderValue::from_str(&cookie).expect("valid Set-Cookie header value")
 }
 
-pub(super) fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+pub(super) fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
     for raw in headers.get_all(header::COOKIE) {
         let Ok(cookie_str) = raw.to_str() else {
             continue;
@@ -101,12 +102,30 @@ pub(super) fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
             if name.trim() == SESSION_COOKIE_NAME {
                 let token = val.trim();
                 if !token.is_empty() {
-                    return Some(token.to_string());
+                    return Some(token);
                 }
             }
         }
     }
     None
+}
+
+pub(super) fn verify_bearer_token(headers: &HeaderMap, api_token: &str) -> bool {
+    if api_token.is_empty() {
+        return false;
+    }
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let Some(first) = values.next() else {
+        return false;
+    };
+    if values.next().is_some() {
+        return false;
+    }
+    first
+        .to_str()
+        .ok()
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .is_some_and(|t| constant_time_eq(t.as_bytes(), api_token.as_bytes()))
 }
 
 pub(super) fn verify_session_cookie(
@@ -119,19 +138,16 @@ pub(super) fn verify_session_cookie(
     };
     let expected_fp = auth_credentials_fingerprint(auth_cfg);
     let now = Utc::now();
-    let valid = {
-        let mut sessions = st.auth_sessions.lock();
-        let Some(session) = sessions.get(&token) else {
-            return false;
-        };
-        if session.is_expired(now) || !constant_time_eq(&session.auth_fingerprint, &expected_fp) {
-            sessions.remove(&token);
-            false
-        } else {
-            true
-        }
+    let mut sessions = st.auth_sessions.lock();
+    let Some(session) = sessions.get(token) else {
+        return false;
     };
-    valid
+    if session.is_expired(now) || !constant_time_eq(&session.auth_fingerprint, &expected_fp) {
+        sessions.remove(token);
+        false
+    } else {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -187,6 +203,17 @@ mod unit_tests {
             ),
         );
         assert!(!is_https_request(&fwd_http_outer, &http_uri));
+
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.insert(
+            "x-forwarded-proto",
+            HeaderValue::from_bytes(b"\xff\xfe").unwrap(),
+        );
+        non_utf8.insert(
+            header::FORWARDED,
+            HeaderValue::from_bytes(b"proto=\xff").unwrap(),
+        );
+        assert!(!is_https_request(&non_utf8, &http_uri));
     }
 
     #[test]
@@ -205,9 +232,16 @@ mod unit_tests {
         assert!(secure_str.contains("Max-Age=0"));
         assert!(secure_str.ends_with("; Secure"));
 
+        let negative_max_age = build_session_cookie("", -42, false);
+        assert!(negative_max_age.to_str().unwrap().contains("Max-Age=0"));
+
         let mut headers = HeaderMap::new();
         assert_eq!(extract_session_cookie(&headers), None);
 
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_bytes(b"strmflow_session=\xff\xfe").unwrap(),
+        );
         headers.append(
             header::COOKIE,
             HeaderValue::from_static(
@@ -218,10 +252,42 @@ mod unit_tests {
             header::COOKIE,
             HeaderValue::from_static("foo=bar; strmflow_session=abc=def== ; baz=1"),
         );
-        assert_eq!(
-            extract_session_cookie(&headers),
-            Some("abc=def==".to_string())
+        assert_eq!(extract_session_cookie(&headers), Some("abc=def=="));
+    }
+
+    #[test]
+    fn verify_bearer_token_fails_closed_on_empty_duplicate_and_malformed_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer secret-tok"),
         );
+        assert!(verify_bearer_token(&headers, "secret-tok"));
+        assert!(!verify_bearer_token(&headers, ""));
+        assert!(!verify_bearer_token(&headers, "other-tok"));
+
+        // Duplicate Authorization headers must fail closed even when one matches.
+        headers.append(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer decoy-tok"),
+        );
+        assert!(!verify_bearer_token(&headers, "secret-tok"));
+
+        // Non-UTF-8 Authorization header fails closed.
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_bytes(b"Bearer \xff\xfe").unwrap(),
+        );
+        assert!(!verify_bearer_token(&non_utf8, "secret-tok"));
+
+        // Wrong scheme or extra leading space fails closed.
+        let mut wrong_scheme = HeaderMap::new();
+        wrong_scheme.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("bearer secret-tok"),
+        );
+        assert!(!verify_bearer_token(&wrong_scheme, "secret-tok"));
     }
 
     #[test]

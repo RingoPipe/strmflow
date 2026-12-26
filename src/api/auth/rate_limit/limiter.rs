@@ -36,11 +36,11 @@ impl LoginRateLimiter {
             global_locked_until: None,
             last_pruned: Instant::now(),
             per_ip_window: limits.per_ip_window,
-            per_ip_max_failures: limits.per_ip_max_failures,
+            per_ip_max_failures: limits.per_ip_max_failures.max(1),
             base_lockout_secs: limits.base_lockout_secs,
             max_lockout_secs: limits.max_lockout_secs,
             global_window: limits.global_window,
-            global_max_failures: limits.global_max_failures,
+            global_max_failures: limits.global_max_failures.max(1),
             global_lockout_secs: limits.global_lockout_secs,
             max_entries: limits.max_entries.max(1),
             prune_interval: limits.prune_interval,
@@ -109,12 +109,20 @@ impl LoginRateLimiter {
             .global_locked_until
             .and_then(|until| remaining_retry_after_secs(until, now));
 
+        let mut remove_expired_ip = false;
         let ip_wait = self.per_ip.get_mut(&ip).and_then(|state| {
             state.prune_failures(now, self.per_ip_window);
+            if state.is_expired(now, self.per_ip_window) {
+                remove_expired_ip = true;
+                return None;
+            }
             state
                 .locked_until
                 .and_then(|until| remaining_retry_after_secs(until, now))
         });
+        if remove_expired_ip {
+            self.per_ip.remove(&ip);
+        }
 
         match (global_wait, ip_wait) {
             (Some(g), Some(i)) => Some(g.max(i)),
@@ -141,7 +149,7 @@ impl LoginRateLimiter {
             .or_insert_with(|| LoginAttemptState::new(now));
         entry.prune_failures(now, per_ip_window);
         entry.failures.push_back(now);
-        entry.last_seen = now;
+        entry.last_seen = entry.last_seen.max(now);
 
         if entry.failures.len() >= per_ip_max_failures {
             let lockout_secs = compute_lockout_secs(
@@ -254,5 +262,62 @@ mod unit_tests {
             limiter.check_throttled(ip_a, t0 + Duration::from_secs(20)),
             Some(25)
         );
+    }
+
+    #[test]
+    fn check_throttled_removes_expired_ip_immediately_before_prune_interval() {
+        let t0 = Instant::now();
+        let limits = LoginRateLimits {
+            per_ip_window: Duration::from_secs(10),
+            per_ip_max_failures: 5,
+            base_lockout_secs: 15,
+            max_lockout_secs: 60,
+            global_window: Duration::from_secs(60),
+            global_max_failures: 100,
+            global_lockout_secs: 30,
+            max_entries: 16,
+            prune_interval: Duration::from_secs(600),
+        };
+        let mut limiter = LoginRateLimiter::with_limits(limits);
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 2, 0, 1));
+
+        limiter.record_failure(ip, t0);
+        assert!(limiter.per_ip.contains_key(&ip));
+
+        // Window elapsed (10s) well before prune_interval (600s); check_throttled evicts it.
+        assert_eq!(
+            limiter.check_throttled(ip, t0 + Duration::from_secs(10)),
+            None
+        );
+        assert!(!limiter.per_ip.contains_key(&ip));
+    }
+
+    #[test]
+    fn with_limits_clamps_zero_thresholds_and_evicts_oldest_locked_ip_deterministically() {
+        let t0 = Instant::now();
+        let limits = LoginRateLimits {
+            per_ip_window: Duration::from_secs(300),
+            per_ip_max_failures: 0,
+            base_lockout_secs: 60,
+            max_lockout_secs: 300,
+            global_window: Duration::from_secs(60),
+            global_max_failures: 0,
+            global_lockout_secs: 10,
+            max_entries: 0,
+            prune_interval: Duration::from_secs(600),
+        };
+        let mut limiter = LoginRateLimiter::with_limits(limits);
+        let ip_a = IpAddr::V4(Ipv4Addr::new(10, 3, 0, 1));
+        let ip_b = IpAddr::V4(Ipv4Addr::new(10, 3, 0, 2));
+
+        limiter.record_failure(ip_a, t0);
+        assert_eq!(limiter.per_ip.len(), 1);
+        assert_eq!(limiter.check_throttled(ip_a, t0), Some(60));
+
+        // Capacity clamped to 1 evicts ip_a when ip_b arrives.
+        limiter.record_failure(ip_b, t0 + Duration::from_secs(1));
+        assert_eq!(limiter.per_ip.len(), 1);
+        assert!(!limiter.per_ip.contains_key(&ip_a));
+        assert!(limiter.per_ip.contains_key(&ip_b));
     }
 }
