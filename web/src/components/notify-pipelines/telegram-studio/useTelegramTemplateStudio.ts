@@ -1,23 +1,11 @@
-import { useMemo } from 'react';
-import type { TelegramTemplateDiagnostic } from '../../../api/integrations';
-import {
-  TELEGRAM_EVENT_SCENARIOS,
-  TELEGRAM_EVENT_VARIABLES,
-  TELEGRAM_TEMPLATE_EVENTS,
-  getDefaultInlineButtons,
-  getPresetTemplate,
-  inlineButtonsEqual,
-  renderTelegramTemplatePreview,
-  resolveInlineButtonsPreview,
-} from '../telegramTemplateHelpers';
-import {
-  groupTemplateVariables,
-  sanitizeButtonsDraft,
-  type StudioTab,
-  type StudioViewMode,
-  type UseTelegramTemplateStudioParams,
+import type {
+  StudioTab,
+  StudioViewMode,
+  UseTelegramTemplateStudioParams,
 } from './studioDraftHelpers';
 import { useTelegramStudioActions } from './useTelegramStudioActions';
+import { useTelegramStudioDefaults } from './useTelegramStudioDefaults';
+import { useTelegramStudioDerivedState } from './useTelegramStudioDerivedState';
 import { useTelegramStudioDraftState } from './useTelegramStudioDraftState';
 import { useTelegramStudioEditor } from './useTelegramStudioEditor';
 import { useTelegramTemplateValidation } from './useTelegramTemplateValidation';
@@ -37,15 +25,9 @@ export function useTelegramTemplateStudio(params: UseTelegramTemplateStudioParam
     onSaveAsTemplate,
     onClose,
   } = params;
-  const preset = telegramConfig.template_preset || 'compact';
-  const eventMeta =
-    TELEGRAM_TEMPLATE_EVENTS.find((e) => e.key === event) ?? TELEGRAM_TEMPLATE_EVENTS[0];
-  const scenarios = TELEGRAM_EVENT_SCENARIOS[event];
-  const variables = TELEGRAM_EVENT_VARIABLES[event];
 
-  const defaultStd = useMemo(() => getPresetTemplate(preset, event, 'standard'), [preset, event]);
-  const defaultRich = useMemo(() => getPresetTemplate(preset, event, 'rich'), [preset, event]);
-  const defaultButtons = useMemo(() => getDefaultInlineButtons(event), [event]);
+  const { preset, eventMeta, scenarios, variables, defaultStd, defaultRich, defaultButtons } =
+    useTelegramStudioDefaults(event, telegramConfig);
 
   const draft = useTelegramStudioDraftState({
     open,
@@ -106,34 +88,23 @@ export function useTelegramTemplateStudio(params: UseTelegramTemplateStudioParam
     onClose,
   });
 
-  const groupedVariables = useMemo(() => groupTemplateVariables(variables), [variables]);
-  const activeScenario = useMemo(
-    () => scenarios.find((s) => s.key === draft.scenarioKey) ?? scenarios[0],
-    [scenarios, draft.scenarioKey]
-  );
-
-  const livePreviewHtml = useMemo(() => {
-    const remote = validation?.previews?.find((p) => p.scenario === activeScenario.key);
-    if (remote) return draft.previewCodeTab === 'rich' ? remote.rich_html : remote.standard_html;
-    return renderTelegramTemplatePreview(draft.currentCode, event, activeScenario.key);
-  }, [validation, activeScenario, draft.previewCodeTab, draft.currentCode, event]);
-
-  const activeErrors = useMemo<TelegramTemplateDiagnostic[]>(
-    () =>
-      !validation
-        ? []
-        : draft.activeTab === 'rich'
-          ? validation.rich_errors
-          : validation.standard_errors,
-    [validation, draft.activeTab]
-  );
-  const activeWarnings = useMemo<TelegramTemplateDiagnostic[]>(
-    () =>
-      !validation
-        ? []
-        : validation.warnings.filter((w) => !w.target || w.target === draft.activeTab),
-    [validation, draft.activeTab]
-  );
+  const derived = useTelegramStudioDerivedState({
+    open,
+    event,
+    scenarios,
+    variables,
+    scenarioKey: draft.scenarioKey,
+    activeTab: draft.activeTab,
+    previewCodeTab: draft.previewCodeTab,
+    currentCode: draft.currentCode,
+    stdDraft: draft.stdDraft,
+    richDraft: draft.richDraft,
+    buttonsDraft: draft.buttonsDraft,
+    defaultStd,
+    defaultRich,
+    defaultButtons,
+    validation,
+  });
 
   return {
     eventMeta,
@@ -161,22 +132,7 @@ export function useTelegramTemplateStudio(params: UseTelegramTemplateStudioParam
     testingScenario: actions.testingScenario,
     validating,
     validationError,
-    activeErrors,
-    activeWarnings,
-    groupedVariables,
-    activeScenario,
-    livePreviewHtml,
-    previewButtons: open
-      ? resolveInlineButtonsPreview(draft.buttonsDraft, event, activeScenario.key)
-      : [],
-    stdCustomized: draft.stdDraft.trim() !== defaultStd.trim(),
-    richCustomized: draft.richDraft.trim() !== defaultRich.trim(),
-    buttonsCustomized: !inlineButtonsEqual(
-      sanitizeButtonsDraft(draft.buttonsDraft),
-      defaultButtons
-    ),
-    totalButtonsCount: draft.buttonsDraft.reduce((acc, row) => acc + row.length, 0),
-    totalErrors: (validation?.standard_errors.length ?? 0) + (validation?.rich_errors.length ?? 0),
+    ...derived,
     isDirty: draft.isDirty,
     editorRef: editor.editorRef,
     restoreEditorFocusRef: editor.restoreEditorFocusRef,
