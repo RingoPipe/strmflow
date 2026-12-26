@@ -1,4 +1,4 @@
-import { useMemo, useReducer, useState } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { FmEntry } from '../../../types/filemanager';
 import type { SyncTask } from '../../../types/tasks';
 import { fileManagerApi } from '../../../api/filemanager';
@@ -43,6 +43,16 @@ export function useSyncCloudModal({
   const [baselineSnapshot, setBaselineSnapshot] = useState(() =>
     serializeSyncEditableFields(state)
   );
+  const mountedRef = useRef(true);
+  const runningRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const currentSnapshot = useMemo(() => serializeSyncEditableFields(state), [state]);
   const isDirty = currentSnapshot !== baselineSnapshot;
 
@@ -69,24 +79,32 @@ export function useSyncCloudModal({
   };
 
   const runSync = async (dryRun: boolean) => {
+    if (runningRef.current) return;
+    runningRef.current = true;
     const submittedSnapshot = currentSnapshot;
     dispatch({ type: 'SYNC_START' });
     try {
       const payload = buildSyncCloudPayload({ driveId, selectedItems, state, dryRun });
       const res = await fileManagerApi.fmSync(payload);
-      dispatch({ type: 'SYNC_SUCCESS', result: res });
+      if (mountedRef.current) {
+        dispatch({ type: 'SYNC_SUCCESS', result: res });
+      }
 
       const notification = formatSyncCloudResultNotification(res, dryRun);
-      if (notification.shouldResetBaseline) {
+      if (notification.shouldResetBaseline && mountedRef.current) {
         setBaselineSnapshot(submittedSnapshot);
       }
       notify(notification.type, notification.message);
-      if (!dryRun) {
+      if (!dryRun && mountedRef.current) {
         onDone?.();
       }
     } catch (e: unknown) {
       notify('error', getErrorMessage(e, '同步失败'));
-      dispatch({ type: 'SYNC_ERROR' });
+      if (mountedRef.current) {
+        dispatch({ type: 'SYNC_ERROR' });
+      }
+    } finally {
+      runningRef.current = false;
     }
   };
 

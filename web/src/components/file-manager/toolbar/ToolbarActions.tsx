@@ -9,8 +9,14 @@ import {
 export function ToolbarActions() {
   const { readOnly, isGdrive } = useFilePaneMeta();
   const { listing, handleNotifyRefresh } = useFilePaneNavigation();
-  const { busyAction, setMkdirName, setShowMkdir, setShowCompareStrm, setShowLocalOrganize } =
-    useFilePaneModalsContext();
+  const {
+    busyAction,
+    setMkdirName,
+    setMkdirError,
+    setShowMkdir,
+    setShowCompareStrm,
+    setShowLocalOrganize,
+  } = useFilePaneModalsContext();
   const hasListing = Boolean(listing);
 
   return (
@@ -18,8 +24,10 @@ export function ToolbarActions() {
       {!readOnly && (
         <button
           type="button"
+          disabled={!hasListing}
           onClick={() => {
             setMkdirName('');
+            setMkdirError?.('');
             setShowMkdir(true);
           }}
           className={`${btnGhostCls} whitespace-nowrap px-2.5`}

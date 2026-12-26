@@ -377,6 +377,30 @@ describe('FilePaneToolbar', () => {
       );
       expect(screen.queryByRole('button', { name: '跳转路径' })).not.toBeInTheDocument();
     });
+
+    it('exposes aria-expanded on path jump toggle and cancels editing on Escape while restoring focus', async () => {
+      const ctrl = createMockController({
+        editingPath: true,
+        pathDraft: '/data/strm/Custom',
+      });
+
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
+
+      const toggleBtn = screen.getByRole('button', { name: '跳转路径' });
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+
+      const pathInput = screen.getByLabelText('输入目录路径');
+      pathInput.focus();
+      fireEvent.keyDown(pathInput, { key: 'Escape' });
+
+      expect(ctrl.setEditingPath).toHaveBeenCalledWith(false);
+      expect(ctrl.setPathDraft).toHaveBeenCalledWith('/data/strm/Movies');
+      expect(toggleBtn).toHaveFocus();
+    });
   });
 
   describe('search, filter, and status banners', () => {
@@ -483,6 +507,33 @@ describe('FilePaneToolbar', () => {
       expect(ctrl.setGlobalResults).toHaveBeenCalledWith(null);
       expect(ctrl.setSearchInput).toHaveBeenCalledWith('');
       expect(ctrl.setSearchMode).toHaveBeenCalledWith('local');
+    });
+
+    it('invokes cancelGlobalSearch when switching to local mode, clearing search, or exiting global results', async () => {
+      const user = userEvent.setup();
+      const cancelGlobalSearch = vi.fn();
+      const ctrl = createMockController({
+        searchMode: 'global',
+        searchInput: 'Matrix',
+        searchingGlobal: true,
+        globalResults: {
+          query: 'Matrix',
+          truncated: false,
+          entries: [makeFmEntry({ id: 'm1', name: 'Matrix.mkv' })],
+        },
+        cancelGlobalSearch,
+      });
+
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
+
+      await user.click(screen.getByRole('button', { name: '当前筛选' }));
+      await user.click(screen.getByRole('button', { name: '清空搜索' }));
+      await user.click(screen.getByRole('button', { name: '返回目录浏览' }));
+      expect(cancelGlobalSearch).toHaveBeenCalledTimes(3);
     });
 
     it('announces local filter entry counts via pre-mounted LiveStatus without moving focus', async () => {
@@ -632,6 +683,37 @@ describe('FilePaneToolbar', () => {
 
       expect(screen.getByRole('button', { name: /对照 STRM/ })).toBeDisabled();
       expect(screen.getByRole('button', { name: /刷 Rclone/ })).toBeDisabled();
+    });
+
+    it('disables new folder button without listing and clears mkdirError when opening modal', async () => {
+      const user = userEvent.setup();
+      const setMkdirError = vi.fn();
+      const noListingCtrl = createMockController({
+        isGdrive: false,
+        readOnly: false,
+        listing: null,
+        setMkdirError,
+      });
+
+      const { rerender } = render(
+        <FilePaneProvider ctrl={noListingCtrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
+      expect(screen.getByRole('button', { name: /新建文件夹/ })).toBeDisabled();
+
+      const readyCtrl = createMockController({
+        isGdrive: false,
+        readOnly: false,
+        setMkdirError,
+      });
+      rerender(
+        <FilePaneProvider ctrl={readyCtrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
+      await user.click(screen.getByRole('button', { name: /新建文件夹/ }));
+      expect(setMkdirError).toHaveBeenCalledWith('');
     });
   });
 });

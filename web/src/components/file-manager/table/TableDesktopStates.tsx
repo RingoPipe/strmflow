@@ -23,8 +23,13 @@ export function TableDesktopStates({ displayState }: TableDesktopStatesProps) {
     return (
       <>
         {[0, 1, 2, 3, 4].map((idx) => (
-          <tr key={`skel-${idx}`}>
+          <tr key={`skel-${idx}`} aria-hidden={idx > 0 || undefined}>
             <td className="px-3 py-2.5">
+              {idx === 0 && (
+                <span className="sr-only" role="status" aria-live="polite">
+                  正在加载目录列表
+                </span>
+              )}
               <Skeleton className="h-3.5 w-3.5 rounded" />
             </td>
             <td className="px-2 py-2.5">

@@ -64,9 +64,10 @@ function makeController(overrides: Partial<FilePaneController> = {}): FilePaneCo
     searchingGlobal: false,
     pathDraft: '/data/strm',
     setPathDraft: vi.fn(),
-    loadDirectory: vi.fn().mockResolvedValue(undefined),
+    loadDirectory: vi.fn().mockResolvedValue(true),
     refreshCurrent: vi.fn().mockResolvedValue(undefined),
     handleInitMissingRoot: vi.fn().mockResolvedValue(undefined),
+    cancelGlobalSearch: vi.fn(),
     handleGlobalSearch: vi.fn().mockResolvedValue(undefined),
     kindFilter: 'all',
     setKindFilter: vi.fn(),
@@ -81,6 +82,7 @@ function makeController(overrides: Partial<FilePaneController> = {}): FilePaneCo
     setCtxMenu: vi.fn(),
     closeContextMenu: vi.fn(),
     ctxMenuRef: { current: null },
+    lastCtxMenuTriggerRef: { current: null },
     toggleSelectAll: vi.fn(),
     handleRowSelect: vi.fn(),
     openRowContextMenu: vi.fn(),
@@ -1183,10 +1185,47 @@ describe('FilePaneTable virtualization and memoized counts', () => {
     );
 
     expect(screen.getByRole('button', { name: '大小' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '大小' })).toHaveAttribute(
+      'aria-description',
+      '当前降序'
+    );
     expect(screen.getByRole('button', { name: '名称' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: '名称' })).not.toHaveAttribute('aria-description');
     expect(screen.getByRole('button', { name: '修改时间' })).toHaveAttribute(
       'aria-pressed',
       'false'
     );
+  });
+
+  it('announces loading skeleton and drag-drop banner via polite status regions', () => {
+    const { rerender } = render(
+      <FilePaneProvider ctrl={makeController({ loading: true, displayedEntries: [] })}>
+        <FilePaneTable />
+      </FilePaneProvider>
+    );
+
+    const loadingStatus = screen.getByRole('status');
+    expect(loadingStatus).toHaveAttribute('aria-live', 'polite');
+    expect(loadingStatus).toHaveTextContent('正在加载目录列表');
+
+    rerender(
+      <FilePaneProvider
+        ctrl={makeController({
+          dropHighlight: {
+            targetKey: '__pane__',
+            label: '移动到 /data/strm',
+            action: 'move',
+            sameStore: true,
+            forbidden: false,
+          },
+        })}
+      >
+        <FilePaneTable />
+      </FilePaneProvider>
+    );
+
+    const dropStatus = screen.getByRole('status');
+    expect(dropStatus).toHaveAttribute('aria-live', 'polite');
+    expect(dropStatus).toHaveTextContent('移动到 /data/strm');
   });
 });

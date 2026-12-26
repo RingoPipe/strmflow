@@ -78,6 +78,7 @@ export function useFilePaneState(props: FilePaneProps) {
   resetSelectionRef.current = () => {
     selection.setSelectedIds(new Set());
     selection.anchorIdxRef.current = null;
+    selection.closeContextMenu(false);
   };
 
   const selectedItems = useMemo(

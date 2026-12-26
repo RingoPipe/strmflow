@@ -408,6 +408,33 @@ describe('FilePaneContextMenu', () => {
     await user.click(within(menu).getByRole('menuitem', { name: /全选当前列表/ }));
     expect(blankCtrl.toggleSelectAll).toHaveBeenCalledTimes(1);
   });
+
+  it('disables refresh and delete menuitems while busyAction is true', async () => {
+    const busyCtrl = createController({
+      ctxMenu: { x: 100, y: 120, kind: 'item', targetEntry: fileEntry },
+      selectedItems: [fileEntry],
+      selectedIds: new Set([fileEntry.id]),
+      isGdrive: false,
+      readOnly: false,
+      busyAction: true,
+    });
+
+    render(
+      <FilePaneProvider ctrl={busyCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
+
+    const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
+    expect(within(menu).getByRole('menuitem', { name: /刷 Emby 媒体库/ })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(within(menu).getByRole('menuitem', { name: /删除/ })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+  });
 });
 
 describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => {
@@ -601,5 +628,26 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
     await user.click(screen.getByRole('checkbox', { name: '选择 Inception.mkv' }));
     await user.click(screen.getByRole('button', { name: /批量重命名/ }));
     expect(await screen.findByText(/批量重命名（已选/)).toBeInTheDocument();
+  });
+
+  it('restores focus to the context menu trigger when a modal opened from the menu closes on Escape', async () => {
+    const user = userEvent.setup();
+    setupFileManagerWithEntries();
+
+    expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
+
+    const moreBtn = screen.getByRole('button', { name: '更多操作 Inception.mkv' });
+    await user.click(moreBtn);
+
+    const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
+    await user.click(within(menu).getByRole('menuitem', { name: /^重命名/ }));
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(moreBtn).toHaveFocus();
+    });
   });
 });

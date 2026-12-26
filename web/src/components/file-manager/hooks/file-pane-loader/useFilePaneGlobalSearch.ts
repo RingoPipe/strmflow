@@ -42,49 +42,61 @@ export function useFilePaneGlobalSearch({
   useEffect(() => {
     return () => {
       searchAbortRef.current?.abort();
+      searchAbortRef.current = null;
     };
   }, []);
 
-  const handleGlobalSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!activeMedium || isMissingRoot) return;
-    const q = searchInput.trim();
-    if (!q) {
-      cancelGlobalSearch();
-      return;
-    }
-    searchAbortRef.current?.abort();
-    const ctrl = new AbortController();
-    searchAbortRef.current = ctrl;
-    setSearchingGlobal(true);
-    onResetSelection();
-    try {
-      const res = await fileManagerApi.fmSearch(
-        buildFmSearchRequest({
-          medium: activeMedium,
-          currentPath: currentPathRef.current,
-          query: q,
-          kindFilter,
-        }),
-        { signal: ctrl.signal }
-      );
-      if (searchAbortRef.current !== ctrl) return;
-      setGlobalResults({
-        query: res.query,
-        truncated: res.truncated,
-        entries: res.entries,
-      });
-    } catch (err: unknown) {
-      if (isAbortError(err)) return;
-      if (searchAbortRef.current === ctrl) {
-        notify('error', getErrorMessage(err, '全局搜索失败'));
+  const handleGlobalSearch = useCallback(
+    async (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      if (!activeMedium || isMissingRoot) return;
+      const q = searchInput.trim();
+      if (!q) {
+        cancelGlobalSearch();
+        return;
       }
-    } finally {
-      if (searchAbortRef.current === ctrl) {
-        setSearchingGlobal(false);
+      searchAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      searchAbortRef.current = ctrl;
+      setSearchingGlobal(true);
+      onResetSelection();
+      try {
+        const res = await fileManagerApi.fmSearch(
+          buildFmSearchRequest({
+            medium: activeMedium,
+            currentPath: currentPathRef.current,
+            query: q,
+            kindFilter,
+          }),
+          { signal: ctrl.signal }
+        );
+        if (searchAbortRef.current !== ctrl || ctrl.signal.aborted) return;
+        setGlobalResults({
+          query: res.query,
+          truncated: res.truncated,
+          entries: res.entries,
+        });
+      } catch (err: unknown) {
+        if (isAbortError(err) || ctrl.signal.aborted) return;
+        if (searchAbortRef.current === ctrl) {
+          notify('error', getErrorMessage(err, '全局搜索失败'));
+        }
+      } finally {
+        if (searchAbortRef.current === ctrl && !ctrl.signal.aborted) {
+          setSearchingGlobal(false);
+        }
       }
-    }
-  };
+    },
+    [
+      activeMedium,
+      cancelGlobalSearch,
+      currentPathRef,
+      isMissingRoot,
+      kindFilter,
+      onResetSelection,
+      searchInput,
+    ]
+  );
 
   return {
     searchMode,

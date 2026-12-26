@@ -43,13 +43,15 @@ export function useFileManagerPanelState() {
     setLoadingMedia(true);
     try {
       const list = await fileManagerApi.fmListMedia({ signal: ctrl.signal });
-      if (mediaAbortRef.current !== ctrl) return;
+      if (mediaAbortRef.current !== ctrl || ctrl.signal.aborted) return;
       setMedia(list);
     } catch (e: unknown) {
-      if (isAbortError(e)) return;
-      notify('error', getErrorMessage(e, '加载存储介质失败'));
-    } finally {
+      if (isAbortError(e) || ctrl.signal.aborted) return;
       if (mediaAbortRef.current === ctrl) {
+        notify('error', getErrorMessage(e, '加载存储介质失败'));
+      }
+    } finally {
+      if (mediaAbortRef.current === ctrl && !ctrl.signal.aborted) {
         setLoadingMedia(false);
       }
     }
@@ -59,6 +61,7 @@ export function useFileManagerPanelState() {
     void loadMedia();
     return () => {
       mediaAbortRef.current?.abort();
+      mediaAbortRef.current = null;
     };
   }, [loadMedia, drives.length, tasks.length]);
 
@@ -82,6 +85,8 @@ export function useFileManagerPanelState() {
   const handleSelectSinglePane = useCallback(() => {
     setDualPane(false);
     setActivePaneId('left');
+    setRightLoc(null);
+    setDragPayload(null);
   }, []);
 
   const handleSelectDualPane = useCallback(() => {

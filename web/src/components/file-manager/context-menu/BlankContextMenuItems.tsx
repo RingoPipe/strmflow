@@ -19,7 +19,7 @@ export function BlankContextMenuItems() {
   const { refreshCurrent } = useFilePaneNavigation();
   const { displayedEntries } = useFilePaneSearch();
   const { selectedIds, closeContextMenu: onClose, toggleSelectAll } = useFilePaneSelectionContext();
-  const { setMkdirName, setShowMkdir, setShowCompareStrm, setShowLocalOrganize } =
+  const { setMkdirName, setMkdirError, setShowMkdir, setShowCompareStrm, setShowLocalOrganize } =
     useFilePaneModalsContext();
 
   const selectedCount = selectedIds.size;
@@ -52,6 +52,7 @@ export function BlankContextMenuItems() {
           onSelect={() => {
             onClose(false);
             setMkdirName('');
+            setMkdirError?.('');
             setShowMkdir(true);
           }}
           className={CONTEXT_MENU_ITEM_CLS}
