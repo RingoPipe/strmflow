@@ -11,7 +11,7 @@ fn has_dot_or_parent_components(path: &Path) -> bool {
     })
 }
 
-pub(super) fn validate_journal_entry_for_recovery(
+pub(in super::super) fn validate_journal_entry_for_recovery(
     item: &LocalRenameJournalEntry,
 ) -> std::result::Result<(), &'static str> {
     if has_dot_or_parent_components(&item.tmp) || has_dot_or_parent_components(&item.src) {

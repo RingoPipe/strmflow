@@ -35,14 +35,14 @@ fn apply_replace_rule(
     compiled_re: Option<&Regex>,
 ) -> String {
     let subject = if rule.include_ext || item.is_dir {
-        item.name.clone()
+        item.name.as_str()
     } else {
-        stem.to_string()
+        stem
     };
     let replaced = if rule.find.is_empty() {
-        subject
+        subject.to_string()
     } else if let Some(re) = compiled_re {
-        re.replace_all(&subject, rule.replace.as_str()).to_string()
+        re.replace_all(subject, rule.replace.as_str()).into_owned()
     } else {
         subject.replace(&rule.find, &rule.replace)
     };
@@ -74,11 +74,11 @@ pub(super) fn apply_episode_rule(
     let ep = ep_raw.max(0) as usize;
     let pad = rule.ep_pad.clamp(1, 6);
     let title = if !rule.title.trim().is_empty() {
-        rule.title.trim().to_string()
+        rule.title.trim()
     } else if !det_title.is_empty() {
-        det_title
+        det_title.as_str()
     } else {
-        stem.to_string()
+        stem
     };
     let tags = if rule.keep_tags && !tail.is_empty() {
         if tail.starts_with('.') || tail.starts_with(' ') {
@@ -96,7 +96,7 @@ pub(super) fn apply_episode_rule(
     } else {
         rule.template.as_str()
     };
-    tpl.replace("{title}", &title)
+    tpl.replace("{title}", title)
         .replace("{season}", &season_s)
         .replace("{ep}", &ep_s)
         .replace("{tags}", &tags)
@@ -115,16 +115,16 @@ pub(super) fn apply_sequence_rule(
     let pad = rule.ep_pad.clamp(1, 6);
     let num_s = format!("{:0width$}", num, width = pad);
     let title = if !rule.title.trim().is_empty() {
-        rule.title.trim().to_string()
+        rule.title.trim()
     } else {
-        stem.to_string()
+        stem
     };
     let tpl = if rule.template.trim().is_empty() {
         "{title} {num}{ext}"
     } else {
         rule.template.as_str()
     };
-    tpl.replace("{title}", &title)
+    tpl.replace("{title}", title)
         .replace("{num}", &num_s)
         .replace("{ext}", ext)
 }

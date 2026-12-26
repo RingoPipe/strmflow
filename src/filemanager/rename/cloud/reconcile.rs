@@ -122,7 +122,7 @@ pub(super) async fn reconcile_succeeded_cloud_renames(
                 Ok(mut new_paths) => {
                     for (id, _, _, old_node, old_p) in succeeded_items {
                         let new_p = new_paths.remove(id).flatten();
-                        let is_dir = old_node.as_ref().map(|n| n.is_dir).unwrap_or(false);
+                        let is_dir = old_node.as_ref().is_some_and(|n| n.is_dir);
                         push_rename_hints(&mut hints, old_p.clone(), new_p, is_dir);
                     }
                 }

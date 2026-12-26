@@ -40,7 +40,6 @@ pub(in crate::filemanager::transfer) async fn delete_cloud_items(
         .map(|(node_owned, old_p)| {
             let write_pool = &write_pool;
             async move {
-                let id_owned = node_owned.id.clone();
                 match coord
                     .gdrive
                     .pool()
@@ -50,12 +49,12 @@ pub(in crate::filemanager::transfer) async fn delete_cloud_items(
                         write_pool.strategy,
                         write_pool.cooldown_secs,
                         &write_pool.drive_id,
-                        &id_owned,
+                        &node_owned.id,
                     )
                     .await
                 {
                     Ok(_) => Ok((node_owned, old_p)),
-                    Err(e) => Err(format!("回收 '{}' 失败: {}", id_owned, e)),
+                    Err(e) => Err(format!("回收 '{}' 失败: {}", node_owned.id, e)),
                 }
             }
         })
@@ -67,20 +66,20 @@ pub(in crate::filemanager::transfer) async fn delete_cloud_items(
     while let Some(res) = trash_stream.next().await {
         match res {
             Ok((node, old_p)) => {
-                if node.is_dir {
-                    deleted_dir_ids.push(node.id.clone());
-                } else {
-                    deleted_file_ids.push(node.id.clone());
-                }
-                if let Some(ref op) = old_p {
+                if let Some(op) = old_p {
+                    out.messages.push(format!("已移入回收站 {}", op));
                     hints.push(RcloneRefreshHint {
-                        path: op.clone(),
+                        path: op,
                         is_dir: node.is_dir,
                         is_deleted: true,
                     });
-                    out.messages.push(format!("已移入回收站 {}", op));
                 } else {
                     out.messages.push(format!("已移入回收站 {}", node.id));
+                }
+                if node.is_dir {
+                    deleted_dir_ids.push(node.id);
+                } else {
+                    deleted_file_ids.push(node.id);
                 }
                 out.succeeded += 1;
             }
