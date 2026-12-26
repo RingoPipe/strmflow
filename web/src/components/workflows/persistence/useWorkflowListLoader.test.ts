@@ -151,4 +151,71 @@ describe('useWorkflowListLoader', () => {
       expect.objectContaining({ type: 'error', text: expect.stringContaining('load failed') })
     );
   });
+
+  it('suppresses non-abort error toasts after abortWorkflowsLoad and reads latest activeIdRef without changing loadWorkflows identity', async () => {
+    let rejectPending!: (err: Error) => void;
+    const wf1 = makeWorkflow({ id: 'wf-1', name: 'One' });
+    const wf2 = makeWorkflow({ id: 'wf-2', name: 'Two' });
+    let callCount = 0;
+
+    installFetchRouter({
+      'GET /api/workflows': () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<WorkflowDefinition[]>((_, reject) => {
+            rejectPending = reject;
+          });
+        }
+        return [wf1, wf2];
+      },
+    });
+
+    const activeIdRef = { current: 'wf-1' };
+    const setActiveId = vi.fn();
+    const setWorkflows = vi.fn();
+    const resetHistory = vi.fn();
+    const loadRuns = vi.fn(async () => {});
+    const resetRuns = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ activeId }) =>
+        useWorkflowListLoader({
+          activeId,
+          activeIdRef,
+          setActiveId,
+          setWorkflows,
+          resetHistory,
+          loadRuns,
+          resetRuns,
+        }),
+      { initialProps: { activeId: 'wf-1' } }
+    );
+
+    const firstLoaderRef = result.current.loadWorkflows;
+    activeIdRef.current = 'wf-2';
+    rerender({ activeId: 'wf-2' });
+    expect(result.current.loadWorkflows).toBe(firstLoaderRef);
+
+    let abortedLoad!: Promise<void>;
+    act(() => {
+      abortedLoad = result.current.loadWorkflows();
+    });
+    act(() => {
+      result.current.abortWorkflowsLoad();
+    });
+    await act(async () => {
+      rejectPending(new Error('late network error after abort'));
+      await abortedLoad;
+    });
+    expect(getToasts()).toHaveLength(0);
+    expect(result.current.loadingWorkflows).toBe(true);
+
+    // Subsequent load uses activeIdRef.current ('wf-2')
+    await act(async () => {
+      await result.current.loadWorkflows();
+    });
+    expect(result.current.loadingWorkflows).toBe(false);
+    expect(setActiveId).toHaveBeenCalledWith('wf-2');
+    expect(resetHistory).toHaveBeenCalledWith(wf2);
+  });
 });

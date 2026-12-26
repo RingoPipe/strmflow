@@ -1,4 +1,4 @@
-import { useCallback, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import type { WorkflowEdge, WorkflowNode } from '../../../../types/workflows';
 
 interface UseCanvasDeletionHandlersOptions {
@@ -28,6 +28,27 @@ export function useCanvasDeletionHandlers({
   onDeleteEdge,
   announce,
 }: UseCanvasDeletionHandlersOptions) {
+  const focusFrameRef = useRef<number | null>(null);
+
+  const scheduleFocus = useCallback((fn: () => void) => {
+    if (focusFrameRef.current !== null) {
+      cancelAnimationFrame(focusFrameRef.current);
+    }
+    focusFrameRef.current = requestAnimationFrame(() => {
+      focusFrameRef.current = null;
+      fn();
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (focusFrameRef.current !== null) {
+        cancelAnimationFrame(focusFrameRef.current);
+        focusFrameRef.current = null;
+      }
+    };
+  }, []);
+
   const handleDeleteNode = useCallback(
     (id: string) => {
       const idx = nodes.findIndex((n) => n.id === id);
@@ -38,7 +59,7 @@ export function useCanvasDeletionHandlers({
       }
       onDeleteNode(id);
       announce(`已删除节点「${label}」`);
-      requestAnimationFrame(() => {
+      scheduleFocus(() => {
         if (nextFocusNode && nodeRefs.current[nextFocusNode.id]) {
           nodeRefs.current[nextFocusNode.id]?.focus();
         } else {
@@ -55,6 +76,7 @@ export function useCanvasDeletionHandlers({
       clearPendingConnection,
       onDeleteNode,
       announce,
+      scheduleFocus,
     ]
   );
 
@@ -69,7 +91,7 @@ export function useCanvasDeletionHandlers({
       announce(
         srcLabel && dstLabel ? `已删除「${srcLabel}」到「${dstLabel}」的连线` : '已删除连线'
       );
-      requestAnimationFrame(() => {
+      scheduleFocus(() => {
         if (nextFocusEdge && edgeRefs.current[nextFocusEdge.id]) {
           edgeRefs.current[nextFocusEdge.id]?.focus();
         } else {
@@ -77,7 +99,7 @@ export function useCanvasDeletionHandlers({
         }
       });
     },
-    [edges, displayNodeByIdRef, edgeRefs, containerRef, onDeleteEdge, announce]
+    [edges, displayNodeByIdRef, edgeRefs, containerRef, onDeleteEdge, announce, scheduleFocus]
   );
 
   return {

@@ -60,7 +60,7 @@ export function WorkflowOverviewSection({
               onClick={() => onCopyWebhook('已复制 Webhook 触发 URL')}
               className={btnGhostCls}
             >
-              <Copy className="h-3.5 w-3.5" />
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
           )}
           <IconButton
@@ -69,7 +69,10 @@ export function WorkflowOverviewSection({
             onClick={onRotateWebhookToken}
             className={btnGhostCls}
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${rotatingToken ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${rotatingToken ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
           </IconButton>
         </div>
       </FormField>

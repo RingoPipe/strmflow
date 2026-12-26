@@ -153,5 +153,20 @@ describe('starterTemplates', () => {
     const emptyNightly = buildStarterTemplate('nightly_tree', [], []);
     expect(emptyNightly.nodes?.find((n) => n.kind === 'drive_pull_tree')?.config.drive_id).toBe('');
     expect(emptyNightly.nodes?.find((n) => n.kind === 'task_sync')?.config.task_id).toBe('');
+
+    const emptyDedupe = buildStarterTemplate('webhook_dedupe', [], []);
+    expect(emptyDedupe.nodes?.find((n) => n.kind === 'drive_dedupe')?.config.drive_id).toBe('');
+
+    const emptyPush = buildStarterTemplate('push_chain', [], []);
+    expect(emptyPush.nodes?.find((n) => n.kind === 'trigger_event')?.config.drive_id).toBe('');
+  });
+
+  it('never emits duplicate (source, source_port, target) edges in any starter template', () => {
+    for (const key of ALL_TEMPLATE_KEYS) {
+      const tpl = buildStarterTemplate(key, [], []);
+      const edges = tpl.edges ?? [];
+      const edgeKeys = new Set(edges.map((e) => `${e.source}:${e.source_port}->${e.target}`));
+      expect(edgeKeys.size).toBe(edges.length);
+    }
   });
 });

@@ -114,7 +114,12 @@ export function useWorkflowRunPolling({
                 onWorkflowsRefreshed(updatedWorkflows);
               }
             } catch (refreshErr: unknown) {
-              if (!isAbortError(refreshErr) && isSessionActive(sessionEpoch)) {
+              if (
+                !isAbortError(refreshErr) &&
+                isSessionActive(sessionEpoch) &&
+                pollToken === runPollTokenRef.current &&
+                runPollAbortRef.current === ctrl
+              ) {
                 notify('error', getErrorMessage(refreshErr));
               }
             }

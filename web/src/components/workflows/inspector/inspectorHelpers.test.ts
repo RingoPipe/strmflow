@@ -81,6 +81,8 @@ describe('inspectorHelpers', () => {
     expect(parseNodeCoordinate('124.6')).toBe(125);
     expect(parseNodeCoordinate('-19.2')).toBe(-19);
     expect(parseNodeCoordinate('not-a-number')).toBeNull();
+    expect(parseNodeCoordinate('Infinity')).toBeNull();
+    expect(parseNodeCoordinate('-Infinity')).toBeNull();
 
     expect(nudgeCoordinate(100, 1, false)).toBe(110);
     expect(nudgeCoordinate(100, -1, false)).toBe(90);
@@ -101,10 +103,17 @@ describe('inspectorHelpers', () => {
     expect(conditionRuleRequiresKeyword('always_true')).toBe(false);
 
     expect(normalizeThresholdInput('5')).toBe(5);
+    expect(normalizeThresholdInput('2.6')).toBe(3);
     expect(normalizeThresholdInput('0')).toBe(1);
+    expect(normalizeThresholdInput('-5')).toBe(1);
+    expect(normalizeThresholdInput('Infinity')).toBe(1);
     expect(normalizeThresholdInput('')).toBe(1);
 
     expect(normalizeDelaySecondsInput('30')).toBe(30);
+    expect(normalizeDelaySecondsInput('12.4')).toBe(12);
+    expect(normalizeDelaySecondsInput('-10')).toBe(0);
+    expect(normalizeDelaySecondsInput('9999')).toBe(3600);
+    expect(normalizeDelaySecondsInput('Infinity')).toBe(0);
     expect(normalizeDelaySecondsInput('')).toBe(0);
     expect(normalizeDelaySecondsInput('abc')).toBe(0);
   });

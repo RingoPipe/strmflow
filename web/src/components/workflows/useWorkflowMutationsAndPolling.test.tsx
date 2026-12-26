@@ -246,6 +246,72 @@ describe('useWorkflowLifecycleMutations', () => {
       deleteSpy.mockRestore();
     }
   });
+
+  it('skips markSaved when active workflow switched mid-save and resets selection on delete', async () => {
+    const user = userEvent.setup();
+    const updateSpy = vi.spyOn(workflowsApi, 'updateWorkflow');
+    const deleteSpy = vi.spyOn(workflowsApi, 'deleteWorkflow');
+
+    try {
+      const mountedRef = { current: true };
+      const activeIdRef = { current: 'wf-1' };
+      const markSaved = vi.fn();
+      const setWorkflows = vi.fn();
+      const onResetSelection = vi.fn();
+      const loadWorkflows = vi.fn().mockResolvedValue(undefined);
+      const draft = makeWorkflow({ id: 'wf-1', name: 'Original' });
+      const savedCopy = makeWorkflow({ id: 'wf-1', name: 'Saved' });
+
+      updateSpy.mockImplementationOnce(async () => {
+        activeIdRef.current = 'wf-2';
+        return savedCopy;
+      });
+      deleteSpy.mockResolvedValueOnce(undefined);
+
+      const { result } = renderHook(
+        () =>
+          useWorkflowLifecycleMutations({
+            workflowsCount: 2,
+            draft,
+            dirty: true,
+            activeIdRef,
+            mountedRef,
+            isSessionActive: () => true,
+            setWorkflows,
+            markSaved,
+            loadWorkflows,
+            cancelRunPolling: vi.fn(),
+            onResetSelection,
+            onWorkflowCreated: vi.fn(),
+            onRevealToken: vi.fn(),
+          }),
+        { wrapper: confirmWrapper }
+      );
+
+      let ok = false;
+      await act(async () => {
+        ok = await result.current.saveDraft();
+      });
+      expect(ok).toBe(true);
+      expect(markSaved).not.toHaveBeenCalled();
+      expect(setWorkflows).toHaveBeenCalledTimes(1);
+
+      let deletePending!: Promise<void>;
+      act(() => {
+        deletePending = result.current.deleteCurrentWorkflow();
+      });
+      await user.click(await screen.findByRole('button', { name: '确认删除' }));
+      await act(async () => {
+        await deletePending;
+      });
+      expect(deleteSpy).toHaveBeenCalledWith('wf-1');
+      expect(onResetSelection).toHaveBeenCalledTimes(1);
+      expect(loadWorkflows).toHaveBeenCalledTimes(1);
+    } finally {
+      updateSpy.mockRestore();
+      deleteSpy.mockRestore();
+    }
+  });
 });
 
 describe('useWorkflowRunMutation', () => {
@@ -480,6 +546,61 @@ describe('useWorkflowRuns and useWorkflowRunPolling', () => {
       expect(setActiveRunId).toHaveBeenCalledWith('run-async');
       expect(onShowRuns).toHaveBeenCalledTimes(1);
       expect(getToasts().at(-1)).toMatchObject({ type: 'error', text: 'refresh list failed' });
+    } finally {
+      listRunsSpy.mockRestore();
+      listWorkflowsSpy.mockRestore();
+    }
+  });
+
+  it('suppresses post-completion workflow refresh error toast when polling is cancelled mid-refresh', async () => {
+    vi.useFakeTimers();
+    const listRunsSpy = vi.spyOn(workflowsApi, 'listWorkflowRuns');
+    const listWorkflowsSpy = vi.spyOn(workflowsApi, 'listWorkflows');
+
+    try {
+      let rejectRefresh!: (err: Error) => void;
+      listRunsSpy.mockResolvedValueOnce([makeRunRecord({ id: 'run-done', status: 'success' })]);
+      listWorkflowsSpy.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectRefresh = reject;
+          })
+      );
+
+      const activeIdRef = { current: 'wf-1' };
+      const currentEpoch = getActiveJobsSessionEpoch();
+      const { result } = renderHook(() =>
+        useWorkflowRunPolling({
+          activeIdRef,
+          isSessionActive: (epoch) => epoch === currentEpoch,
+          clearJobPollTimer: vi.fn(),
+          abortRunsLoad: vi.fn(),
+          setLoadingRuns: vi.fn(),
+          setRuns: vi.fn(),
+          setActiveRunId: vi.fn(),
+          onShowRuns: vi.fn(),
+          onWorkflowsRefreshed: vi.fn(),
+        })
+      );
+
+      act(() => {
+        result.current.startRunPolling('wf-1', 'Cancel Flow', 'run-done');
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ASYNC_RUN_POLL_DELAYS_MS[0]);
+      });
+      expect(listWorkflowsSpy).toHaveBeenCalledTimes(1);
+      const toastCountBeforeCancel = getToasts().length;
+
+      act(() => {
+        result.current.cancelRunPolling();
+      });
+      await act(async () => {
+        rejectRefresh(new Error('late refresh failure'));
+        await Promise.resolve();
+      });
+      expect(getToasts()).toHaveLength(toastCountBeforeCancel);
     } finally {
       listRunsSpy.mockRestore();
       listWorkflowsSpy.mockRestore();

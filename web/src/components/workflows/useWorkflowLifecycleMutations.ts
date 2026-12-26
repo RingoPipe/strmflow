@@ -12,6 +12,7 @@ interface UseWorkflowLifecycleMutationsOptions {
   workflowsCount: number;
   draft: WorkflowDefinition | null;
   dirty: boolean;
+  activeIdRef?: MutableRefObject<string>;
   mountedRef: MutableRefObject<boolean>;
   isSessionActive: (sessionEpoch: number) => boolean;
   setWorkflows: Dispatch<SetStateAction<WorkflowDefinition[]>>;
@@ -27,6 +28,7 @@ export function useWorkflowLifecycleMutations({
   workflowsCount,
   draft,
   dirty,
+  activeIdRef,
   mountedRef,
   isSessionActive,
   setWorkflows,
@@ -80,11 +82,14 @@ export function useWorkflowLifecycleMutations({
   const saveDraft = async (): Promise<boolean> => {
     if (!draft) return false;
     const sessionEpoch = getActiveJobsSessionEpoch();
+    const targetId = draft.id;
     setSaving(true);
     try {
-      const saved = await workflowsApi.updateWorkflow(draft.id, draft);
+      const saved = await workflowsApi.updateWorkflow(targetId, draft);
       if (!isSessionActive(sessionEpoch)) return false;
-      markSaved(saved);
+      if (!activeIdRef || activeIdRef.current === targetId) {
+        markSaved(saved);
+      }
       setWorkflows((prev) => replaceWorkflowInList(prev, saved));
       notify('success', '工作流已保存');
       return true;
@@ -118,6 +123,7 @@ export function useWorkflowLifecycleMutations({
       async () => {
         await workflowsApi.deleteWorkflow(targetId);
         if (!isSessionActive(sessionEpoch)) return;
+        onResetSelection();
         notify('info', '已删除工作流');
         await loadWorkflows();
       },

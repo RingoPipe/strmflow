@@ -5,7 +5,7 @@ import { CanvasNodeRunBadge } from './CanvasNodeRunBadge';
 
 interface CanvasNodeCardBodyProps {
   node: WorkflowNode;
-  icon: React.ComponentType<{ className?: string }>;
+  icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
   badgeCls: string;
   configSummary: string;
   isSelected: boolean;
@@ -29,7 +29,7 @@ export function CanvasNodeCardBody({
           <span
             className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md ${badgeCls}`}
           >
-            <Icon className="h-3 w-3" />
+            <Icon className="h-3 w-3" aria-hidden="true" />
           </span>
           <span className="truncate text-xs font-semibold text-slate-900 dark:text-zinc-100">
             {node.label}
@@ -53,7 +53,7 @@ export function CanvasNodeCardBody({
               isSelected ? 'opacity-100' : 'opacity-100 lg:opacity-0 lg:group-hover:opacity-100'
             } group-focus-within:opacity-100 focus:opacity-100 absolute right-0 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-end pr-1.5 rounded text-ink-muted hover:bg-surface-danger hover:text-ink-danger focus-visible:outline-focus-ring-danger transition-opacity`}
           >
-            <X className="h-3 w-3 shrink-0" />
+            <X className="h-3 w-3 shrink-0" aria-hidden="true" />
           </button>
         </div>
       </div>

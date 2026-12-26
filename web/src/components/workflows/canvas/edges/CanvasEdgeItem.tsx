@@ -66,7 +66,11 @@ export function CanvasEdgeItem({
   return (
     <g
       ref={(el) => {
-        edgeRefs.current[edge.id] = el;
+        if (el) {
+          edgeRefs.current[edge.id] = el;
+        } else {
+          delete edgeRefs.current[edge.id];
+        }
       }}
       tabIndex={0}
       role="button"

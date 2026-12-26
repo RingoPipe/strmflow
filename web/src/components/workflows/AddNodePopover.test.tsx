@@ -196,4 +196,32 @@ describe('AddNodePopover', () => {
     fireEvent.focusIn(outsideBtn);
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
+
+  it('dismisses on wrapper blur to outside target and cancels pending focus rAF on unmount', async () => {
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame');
+    try {
+      const user = userEvent.setup();
+      const { unmount } = render(
+        <div>
+          <AddNodePopover onAddNode={vi.fn()} />
+          <button type="button">External Target</button>
+        </div>
+      );
+
+      const trigger = screen.getByRole('button', { name: /添加节点/ });
+      const external = screen.getByRole('button', { name: 'External Target' });
+
+      await user.click(trigger);
+      const searchInput = screen.getByLabelText('搜索节点');
+      fireEvent.blur(searchInput, { relatedTarget: external });
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+
+      await user.click(trigger);
+      expect(screen.getByRole('menu', { name: '添加节点菜单' })).toBeInTheDocument();
+      unmount();
+      expect(cancelSpy).toHaveBeenCalled();
+    } finally {
+      cancelSpy.mockRestore();
+    }
+  });
 });

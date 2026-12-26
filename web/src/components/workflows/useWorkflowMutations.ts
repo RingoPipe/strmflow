@@ -57,6 +57,7 @@ export function useWorkflowMutations({
       workflowsCount,
       draft,
       dirty,
+      activeIdRef,
       mountedRef,
       isSessionActive,
       setWorkflows,
