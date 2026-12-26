@@ -22,7 +22,9 @@ export function SecretInput({
 }) {
   const [visible, setVisible] = useState(false);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyRequestIdRef = useRef(0);
   const mountedRef = useRef(true);
   const field = useFormField();
   const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
@@ -31,6 +33,7 @@ export function SecretInput({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      copyRequestIdRef.current += 1;
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
@@ -39,8 +42,14 @@ export function SecretInput({
   }, []);
 
   const handleCopy = async () => {
-    const ok = await copyToClipboard(value);
-    if (!mountedRef.current) return;
+    const requestId = ++copyRequestIdRef.current;
+    let ok = false;
+    try {
+      ok = await copyToClipboard(value);
+    } catch {
+      ok = false;
+    }
+    if (!mountedRef.current || requestId !== copyRequestIdRef.current) return;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
     }
@@ -64,6 +73,7 @@ export function SecretInput({
   return (
     <div className="relative flex items-center">
       <input
+        ref={inputRef}
         id={resolvedId}
         type={visible ? 'text' : 'password'}
         value={value}
@@ -84,7 +94,11 @@ export function SecretInput({
           onClick={() => setVisible((v) => !v)}
           className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-ink-primary"
         >
-          {visible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+          {visible ? (
+            <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
         </button>
         {value && (
           <button
@@ -108,10 +122,13 @@ export function SecretInput({
             type="button"
             title="清空"
             aria-label="清空"
-            onClick={() => onChange('')}
+            onClick={() => {
+              onChange('');
+              inputRef.current?.focus();
+            }}
             className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-red-600 dark:hover:text-red-400"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         )}
       </div>

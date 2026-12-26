@@ -142,6 +142,7 @@ export function PathDisplay({
           onEscapeKeyDown={(e) => {
             e.stopPropagation();
             pinnedByClickRef.current = false;
+            wasPinnedAtPointerDownRef.current = false;
             setOpen(false);
           }}
           onPointerDownOutside={() => {

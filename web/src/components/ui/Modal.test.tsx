@@ -405,6 +405,49 @@ describe('Modal', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
   });
+
+  it('associates subtitle with Dialog.Description via aria-describedby and passes axe', async () => {
+    render(
+      <Modal open title="任务详情" subtitle="用于核对同步路径与增量状态" onClose={vi.fn()}>
+        <p>正文</p>
+      </Modal>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '任务详情' });
+    expect(dialog).toHaveAccessibleDescription('用于核对同步路径与增量状态');
+
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('ignores stale dirty-confirm resolution when open turns false externally before user confirms', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <ConfirmProvider>
+        <Modal open dirty title="外部关闭竞态弹窗" onClose={onClose}>
+          <p>表单内容</p>
+        </Modal>
+      </ConfirmProvider>
+    );
+
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+
+    rerender(
+      <ConfirmProvider>
+        <Modal open={false} dirty title="外部关闭竞态弹窗" onClose={onClose}>
+          <p>表单内容</p>
+        </Modal>
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });
 
 describe('LazyModalPresence', () => {

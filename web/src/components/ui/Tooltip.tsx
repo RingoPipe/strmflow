@@ -76,6 +76,7 @@ export function Tooltip({ text, label }: { text: string; label?: string }) {
           collisionPadding={8}
           onEscapeKeyDown={() => {
             pinnedByClickRef.current = false;
+            wasPinnedAtPointerDownRef.current = false;
             setOpen(false);
           }}
           onPointerDownOutside={() => {

@@ -84,7 +84,7 @@ export function useUnderlineIndicator<T extends string>({
       observer.observe(activeEl);
     }
     return () => observer.disconnect();
-  }, [active, measureIndicator]);
+  }, [active, tabs, measureIndicator]);
 
   useEffect(() => {
     const listEl = listRef.current;
@@ -100,7 +100,7 @@ export function useUnderlineIndicator<T extends string>({
     if (nextScrollLeft !== null) {
       listEl.scrollLeft = nextScrollLeft;
     }
-  }, [active]);
+  }, [active, tabs]);
 
   return {
     listRef,

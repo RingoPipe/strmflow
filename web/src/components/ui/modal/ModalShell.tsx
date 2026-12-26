@@ -62,7 +62,7 @@ export function Modal({
           <Dialog.Content
             ref={contentRef}
             aria-modal="true"
-            aria-describedby={undefined}
+            {...(subtitle ? {} : { 'aria-describedby': undefined })}
             onOpenAutoFocus={handleOpenAutoFocus}
             onCloseAutoFocus={handleCloseAutoFocus}
             onEscapeKeyDown={handleEscapeKeyDown}

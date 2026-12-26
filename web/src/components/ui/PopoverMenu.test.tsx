@@ -498,4 +498,33 @@ describe('PopoverMenu', () => {
     expect(defaultItem).not.toHaveClass('focus-visible:outline-focus-ring-danger');
     expect(dangerItem).toHaveClass('focus-visible:outline-focus-ring-danger');
   });
+
+  it('applies base focus-visible and disabled classes on PopoverMenuRadioItem', async () => {
+    const user = userEvent.setup();
+
+    render(
+      <PopoverMenu ariaLabel="单选样式测试" trigger={<button type="button">打开单选菜单</button>}>
+        <PopoverMenuRadioGroup value="a" onValueChange={vi.fn()}>
+          <PopoverMenuRadioItem value="a" className="custom-radio">
+            选项 A
+          </PopoverMenuRadioItem>
+          <PopoverMenuRadioItem value="b" disabled>
+            选项 B
+          </PopoverMenuRadioItem>
+        </PopoverMenuRadioGroup>
+      </PopoverMenu>
+    );
+
+    await user.click(screen.getByRole('button', { name: '打开单选菜单' }));
+    const radioA = screen.getByRole('menuitemradio', { name: '选项 A' });
+    const radioB = screen.getByRole('menuitemradio', { name: '选项 B' });
+
+    expect(radioA).toHaveClass(
+      'focus-visible:outline-offset-[-2px]',
+      'data-[disabled]:opacity-40',
+      'custom-radio'
+    );
+    expect(radioB).toHaveAttribute('data-disabled');
+    expect(radioB).toHaveClass('data-[disabled]:pointer-events-none', 'data-[disabled]:opacity-40');
+  });
 });

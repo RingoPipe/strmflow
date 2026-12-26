@@ -1,9 +1,14 @@
 import type React from 'react';
-import type { ComponentType, LazyExoticComponent } from 'react';
+import type { LazyExoticComponent, lazy } from 'react';
 import type { RetryableLazyComponent } from '../../shell/retryableLazy';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export interface LazyModalSlotProps<T extends ComponentType<any>> {
+export type LazyModalComponentConstraint = Parameters<typeof lazy>[0] extends () => Promise<{
+  default: infer C;
+}>
+  ? C
+  : never;
+
+export interface LazyModalSlotProps<T extends LazyModalComponentConstraint> {
   loader: RetryableLazyComponent<T>;
   open: boolean;
   label: string;

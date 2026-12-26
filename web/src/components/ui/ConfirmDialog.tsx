@@ -147,12 +147,16 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const confirmFn = useCallback<ConfirmFn>((options) => {
+    const hadPendingConfirm = resolverRef.current !== null;
     if (resolverRef.current) {
       resolverRef.current(false);
       resolverRef.current = null;
     }
-    triggerRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!hadPendingConfirm) {
+      const active = document.activeElement;
+      triggerRef.current =
+        active instanceof HTMLElement && active !== document.body ? active : null;
+    }
     const normalized: ConfirmOptions = typeof options === 'string' ? { message: options } : options;
     setState({ ...normalized, open: true });
     return new Promise<boolean>((resolve) => {

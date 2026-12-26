@@ -239,4 +239,40 @@ describe('LazyModalSlot', () => {
       consoleErrorSpy.mockRestore();
     }
   });
+
+  it('shows loading shell immediately for non-finite loadingDelayMs and clears pending delay timer on unmount', () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+    const pendingLoader = createRetryableLazy<React.ComponentType<{ open: boolean }>>(
+      () => new Promise(() => {})
+    );
+
+    const { unmount } = render(
+      <LazyModalSlot
+        loader={pendingLoader}
+        open
+        label="导入配置"
+        loadingDelayMs={Number.NaN}
+        onClose={vi.fn()}
+        render={(Comp) => <Comp open />}
+      />
+    );
+    expect(screen.getByRole('dialog', { name: '正在加载 导入配置' })).toBeInTheDocument();
+    unmount();
+
+    const delayed = render(
+      <LazyModalSlot
+        loader={pendingLoader}
+        open
+        label="延迟清理"
+        loadingDelayMs={250}
+        onClose={vi.fn()}
+        render={(Comp) => <Comp open />}
+      />
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    delayed.unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    clearTimeoutSpy.mockRestore();
+  });
 });

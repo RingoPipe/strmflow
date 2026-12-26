@@ -52,12 +52,13 @@ export function PopoverMenuRadioItem({
   className = '',
   children,
 }: PopoverMenuRadioItemProps) {
+  const mergedClassName = [POPOVER_MENU_ITEM_BASE_CLS, className].filter(Boolean).join(' ');
   return (
     <DropdownMenu.RadioItem
       value={value}
       disabled={disabled}
       onSelect={onSelect}
-      className={className}
+      className={mergedClassName}
     >
       {children}
     </DropdownMenu.RadioItem>

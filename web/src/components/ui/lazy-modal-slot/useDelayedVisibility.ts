@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
 
 export function useDelayedVisibility(open: boolean, delayMs: number): boolean {
-  const [visible, setVisible] = useState(delayMs <= 0 && open);
+  const isImmediate = !Number.isFinite(delayMs) || delayMs <= 0;
+  const [visible, setVisible] = useState(isImmediate && open);
 
   useEffect(() => {
     if (!open) {
       setVisible(false);
       return;
     }
-    if (delayMs <= 0) {
+    if (isImmediate) {
       setVisible(true);
       return;
     }
@@ -18,7 +19,7 @@ export function useDelayedVisibility(open: boolean, delayMs: number): boolean {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [open, delayMs]);
+  }, [open, delayMs, isImmediate]);
 
   return open && visible;
 }

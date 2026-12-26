@@ -135,4 +135,59 @@ describe('SecretInput', () => {
 
     document.execCommand = originalExecCommand;
   });
+
+  it('restores focus to input on clear, hides decorative icons, and ignores stale async copy resolutions', async () => {
+    const user = userEvent.setup();
+    const originalExecCommand = document.execCommand;
+    document.execCommand = vi.fn().mockReturnValue(false);
+
+    let rejectFirst!: (reason?: unknown) => void;
+    let resolveSecond!: () => void;
+    const writeTextSpy = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    render(<ControlledSecret initial="tok_race" />);
+
+    const input = screen.getByLabelText(/^API 密钥/);
+    const toggleBtn = screen.getByRole('button', { name: '显示' });
+    const copyBtn = screen.getByRole('button', { name: '复制' });
+    const clearBtn = screen.getByRole('button', { name: '清空' });
+
+    expect(toggleBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(clearBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+
+    fireEvent.click(copyBtn);
+    fireEvent.click(copyBtn);
+
+    await act(async () => {
+      resolveSecond();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: '已复制' })).toBeInTheDocument();
+
+    await act(async () => {
+      rejectFirst(new Error('stale failure'));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: '已复制' })).toBeInTheDocument();
+
+    await user.click(clearBtn);
+    expect(input).toHaveValue('');
+    expect(input).toHaveFocus();
+
+    expect(writeTextSpy).toHaveBeenCalledTimes(2);
+    document.execCommand = originalExecCommand;
+  });
 });
