@@ -1,5 +1,17 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { fulfillJson, installMockApi } from './fixtures';
+
+async function navigateMobileModule(page: Page, label: string): Promise<void> {
+  await page.getByRole('button', { name: '打开导航菜单' }).click();
+  const drawer = page.locator('#mobile-nav-drawer');
+  await expect(drawer).toBeVisible();
+  await drawer
+    .getByRole('button', {
+      name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
+    })
+    .first()
+    .click();
+}
 
 const MOBILE_VIEWPORTS = [
   { name: 'iPhone SE 320px', width: 320, height: 568, theme: 'fog-light' },
@@ -51,15 +63,7 @@ for (const vp of MOBILE_VIEWPORTS) {
 
     for (const label of CORE_MODULES) {
       if (label !== '仪表盘') {
-        await page.getByRole('button', { name: '打开导航菜单' }).click();
-        const drawer = page.locator('#mobile-nav-drawer');
-        await expect(drawer).toBeVisible();
-        await drawer
-          .getByRole('button', {
-            name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
-          })
-          .first()
-          .click();
+        await navigateMobileModule(page, label);
       }
 
       const metrics = await page.evaluate(() => {
@@ -340,18 +344,6 @@ test('mobile operational parity for active jobs, batch badges, and virtualized f
     },
   });
 
-  const navigateTo = async (label: string) => {
-    await page.getByRole('button', { name: '打开导航菜单' }).click();
-    const drawer = page.locator('#mobile-nav-drawer');
-    await expect(drawer).toBeVisible();
-    await drawer
-      .getByRole('button', {
-        name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
-      })
-      .first()
-      .click();
-  };
-
   const assertNoHorizontalOverflow = async (screenName: string) => {
     const metrics = await page.evaluate(() => ({
       vw: window.innerWidth,
@@ -363,7 +355,7 @@ test('mobile operational parity for active jobs, batch badges, and virtualized f
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 
-  await navigateTo('同步任务');
+  await navigateMobileModule(page, '同步任务');
   const taskCard = page.getByTestId('task-mobile-card-task-1');
   await expect(taskCard).toBeVisible();
   await expect(taskCard.getByText('全量对齐')).toBeVisible();
@@ -377,7 +369,7 @@ test('mobile operational parity for active jobs, batch badges, and virtualized f
   await page.getByRole('button', { name: '确认停止' }).click();
   await expect.poll(() => cancelledJobIds).toEqual(['job-task-1']);
 
-  await navigateTo('网盘与目录树');
+  await navigateMobileModule(page, '网盘与目录树');
   const driveCard = page.getByTestId('drive-mobile-card-drv-1');
   await expect(driveCard).toBeVisible();
   await expect(driveCard.getByText('1,200')).toBeVisible();
@@ -386,14 +378,14 @@ test('mobile operational parity for active jobs, batch badges, and virtualized f
   await expect(driveCard.getByText('拉取目录树分页 12')).toBeVisible();
   await assertNoHorizontalOverflow('网盘与目录树 active job');
 
-  await navigateTo('执行记录');
+  await navigateMobileModule(page, '执行记录');
   await expect(page.getByText('整目录×2', { exact: true })).toBeVisible();
   await expect(page.getByText('元数据 +5', { exact: true })).toBeVisible();
   await expect(page.getByText('GC 3', { exact: true })).toBeVisible();
   await expect(page.getByText('同名保护×4', { exact: true })).toBeVisible();
   await assertNoHorizontalOverflow('执行记录 non-STRM badges');
 
-  await navigateTo('文件管理');
+  await navigateMobileModule(page, '文件管理');
   const modifiedSortBtn = page.getByRole('button', { name: '修改时间' });
   await expect(modifiedSortBtn).toBeVisible();
   const modifiedBox = await modifiedSortBtn.boundingBox();
@@ -584,22 +576,10 @@ test('mobile MetricStrip columns={3} dividers, card metadata parity, active-job 
     },
   });
 
-  const navigateTo = async (label: string) => {
-    await page.getByRole('button', { name: '打开导航菜单' }).click();
-    const drawer = page.locator('#mobile-nav-drawer');
-    await expect(drawer).toBeVisible();
-    await drawer
-      .getByRole('button', {
-        name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
-      })
-      .first()
-      .click();
-  };
-
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 
-  await navigateTo('消息与 Webhook');
+  await navigateMobileModule(page, '消息与 Webhook');
   const strip3 = page.locator('[data-columns="3"]').first();
   await expect(strip3).toBeVisible();
 
@@ -629,7 +609,7 @@ test('mobile MetricStrip columns={3} dividers, card metadata parity, active-job 
   expect(dividersAt640[2].beforeContent).not.toBe('none');
 
   await page.setViewportSize({ width: 320, height: 568 });
-  await navigateTo('同步任务');
+  await navigateMobileModule(page, '同步任务');
   const taskCard = page.getByTestId('task-mobile-card-task-1');
   await expect(taskCard.getByText('SA Fleet (2)')).toBeVisible();
   await expect(taskCard.getByText('手动 6 流')).toBeVisible();
@@ -646,7 +626,7 @@ test('mobile MetricStrip columns={3} dividers, card metadata parity, active-job 
   await page.keyboard.press('Escape');
   await expect(taskDialog).not.toBeVisible();
 
-  await navigateTo('网盘与目录树');
+  await navigateMobileModule(page, '网盘与目录树');
   for (const width of [320, 375]) {
     await page.setViewportSize({ width, height: 667 });
     const driveCard = page.getByTestId('drive-mobile-card-drv-1');

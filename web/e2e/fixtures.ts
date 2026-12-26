@@ -2,7 +2,6 @@ import type { Page, Route } from '@playwright/test';
 
 export interface MockApiOptions {
   authEnabled?: boolean;
-  authenticated?: boolean;
   config?: Record<string, unknown>;
   approvals?: Array<{
     id: string;

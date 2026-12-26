@@ -1,7 +1,6 @@
 import { expect, test } from '@playwright/test';
 import {
   MOCK_DASHBOARD_MEDIA,
-  buildMockEmbyServer,
   buildMockHistoryEntry,
   fulfillJson,
   installMockApi,
@@ -259,8 +258,6 @@ test.describe('Emby media server panel E2E flows', () => {
     await deleteDialog.getByRole('button', { name: '确认删除' }).click();
     await expect(page.getByText('暂未添加 Emby / Jellyfin 服务器')).toBeVisible();
 
-    // Ensure fixture builder stays referenced cleanly for server seed scenarios
-    expect(buildMockEmbyServer().name).toBe('主 Emby');
     expect(pageErrors).toEqual([]);
   });
 });

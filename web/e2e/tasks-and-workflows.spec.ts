@@ -385,6 +385,52 @@ test.describe('Tasks panel E2E flows', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('renders empty state when no tasks exist and when search matches no tasks', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    let tasks: Array<ReturnType<typeof buildMockTask>> = [];
+
+    await installMockApi(page, {
+      customHandler: async (route, method, pathname) => {
+        if (pathname === '/api/drives' && method === 'GET') {
+          await fulfillJson(route, buildMockDrives());
+          return true;
+        }
+        if (pathname === '/api/tasks' && method === 'GET') {
+          await fulfillJson(route, tasks);
+          return true;
+        }
+        return false;
+      },
+    });
+
+    await page.goto('/');
+    const sidebar = page.locator('aside nav[aria-label="主导航"]');
+    await sidebar.getByRole('button', { name: /同步任务/ }).click();
+    await expect(page.getByRole('heading', { level: 1, name: '同步任务' })).toBeVisible();
+
+    const tableBody = page.locator('tbody');
+    await expect(tableBody).toContainText('暂无匹配的同步任务');
+
+    // Seed one task, reload app, then verify unmatched search shows empty state.
+    tasks = [buildMockTask()];
+    await page.reload();
+    await sidebar.getByRole('button', { name: /同步任务/ }).click();
+    await expect(tableBody.getByText('Movies 4K Sync')).toBeVisible();
+
+    const searchInput = page.getByLabel('搜索任务名或输出路径');
+    await searchInput.fill('unmatched-task-query');
+    await expect(tableBody).toContainText('暂无匹配的同步任务');
+
+    await searchInput.fill('');
+    await expect(tableBody.getByText('Movies 4K Sync')).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
 });
 
 test.describe('Workflows panel E2E flows', () => {
