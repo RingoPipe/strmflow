@@ -67,14 +67,14 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
         )}
         <span>{status === 'copied' ? '已复制' : status === 'error' ? '复制失败' : label}</span>
       </button>
-      <span
-        role={status === 'error' ? 'alert' : 'status'}
-        aria-live={status === 'error' ? 'assertive' : 'polite'}
-        aria-atomic="true"
-        className="sr-only"
-      >
-        {status === 'copied' ? '已复制到剪贴板' : status === 'error' ? '复制失败，请手动复制' : ''}
+      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {status === 'copied' ? '已复制到剪贴板' : ''}
       </span>
+      {status === 'error' && (
+        <span role="alert" aria-atomic="true" className="sr-only">
+          复制失败，请手动复制
+        </span>
+      )}
     </span>
   );
 }

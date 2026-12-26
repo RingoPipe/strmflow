@@ -10,7 +10,15 @@ export interface IconButtonProps extends Omit<
 
 function hideDecorativeIcons(children: React.ReactNode): React.ReactNode {
   return React.Children.map(children, (child) => {
-    if (React.isValidElement<{ 'aria-hidden'?: boolean | 'true' | 'false' }>(child)) {
+    if (
+      React.isValidElement<{
+        'aria-hidden'?: boolean | 'true' | 'false';
+        children?: React.ReactNode;
+      }>(child)
+    ) {
+      if (child.type === React.Fragment) {
+        return <React.Fragment>{hideDecorativeIcons(child.props.children)}</React.Fragment>;
+      }
       return React.cloneElement(child, { 'aria-hidden': true });
     }
     return child;

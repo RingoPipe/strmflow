@@ -23,6 +23,7 @@ export function UnderlineTabs<T extends string>({
   const autoPrefix = useId();
   const resolvedPrefix = idPrefix ?? autoPrefix;
   const { listRef, setTriggerRef, indicator } = useUnderlineIndicator({ active, tabs });
+  const hasActiveTab = tabs.some((tab) => tab.key === active);
 
   return (
     <Tabs.Root
@@ -37,13 +38,14 @@ export function UnderlineTabs<T extends string>({
         aria-label={ariaLabel}
         className="relative flex flex-nowrap items-center gap-4 sm:gap-5 overflow-x-auto sf-no-scrollbar sf-tabs-fade w-full sm:w-auto min-w-0 max-w-full"
       >
-        {tabs.map((tab) => (
+        {tabs.map((tab, idx) => (
           <UnderlineTabTrigger
             key={tab.key}
             tab={tab}
             tabId={resolveTabId(resolvedPrefix, tab.key)}
             panelId={resolvePanelId(resolvedPrefix, tab)}
             isActive={active === tab.key}
+            isTabStop={active === tab.key || (!hasActiveTab && idx === 0)}
             indicatorReady={indicator.ready}
             onTriggerRef={setTriggerRef}
           />

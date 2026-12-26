@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
+import { Modal } from './Modal';
 import { PathDisplay } from './PathDisplay';
 import { TooltipProvider } from './Tooltip';
 
@@ -137,5 +138,54 @@ describe('PathDisplay', () => {
     const stopPropTrigger = screen.getByRole('button', { name: 'Secondary.strm' });
     fireEvent.doubleClick(stopPropTrigger);
     expect(onDoubleClick).not.toHaveBeenCalled();
+  });
+
+  it('dismisses only the open PathDisplay tooltip on Escape when rendered inside a Modal', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Modal open title="路径详情弹窗" onClose={onClose}>
+          <PathDisplay value={LONG_CJK_PATH} />
+        </Modal>
+      </TooltipProvider>
+    );
+
+    const trigger = screen.getByRole('button', { name: LONG_CJK_PATH });
+    await user.click(trigger);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(LONG_CJK_PATH);
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels pending open timer on Escape under default delayDuration so tooltip does not reopen', () => {
+    vi.useFakeTimers();
+    try {
+      render(<PathDisplay value={LONG_CJK_PATH} />);
+      const trigger = screen.getByRole('button', { name: LONG_CJK_PATH });
+
+      fireEvent.pointerMove(trigger, { pointerType: 'mouse' });
+      fireEvent.pointerDown(trigger, { pointerType: 'mouse' });
+      fireEvent.click(trigger, { detail: 1 });
+      expect(screen.getByRole('tooltip')).toHaveTextContent(LONG_CJK_PATH);
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

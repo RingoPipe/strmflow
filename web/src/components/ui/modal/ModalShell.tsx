@@ -62,6 +62,7 @@ export function Modal({
           <Dialog.Content
             ref={contentRef}
             aria-modal="true"
+            aria-busy={busy || undefined}
             {...(subtitle ? {} : { 'aria-describedby': undefined })}
             onOpenAutoFocus={handleOpenAutoFocus}
             onCloseAutoFocus={handleCloseAutoFocus}

@@ -306,4 +306,23 @@ describe('UnderlineTabs and TabPanel', () => {
       globalThis.ResizeObserver = origResizeObserver;
     }
   });
+
+  it('keeps the first tab reachable via Tab when active does not match any tab key', () => {
+    render(
+      <UnderlineTabs
+        ariaLabel="未知激活键测试"
+        active={'missing' as DemoKey}
+        onChange={vi.fn()}
+        tabs={[
+          { key: 'general', label: '基础' },
+          { key: 'filters', label: '过滤' },
+        ]}
+      />
+    );
+
+    const generalTab = screen.getByRole('tab', { name: '基础' });
+    const filtersTab = screen.getByRole('tab', { name: '过滤' });
+    expect(generalTab).toHaveAttribute('tabindex', '0');
+    expect(filtersTab).toHaveAttribute('tabindex', '-1');
+  });
 });

@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { Modal } from './Modal';
 import { Tooltip, TooltipProvider } from './Tooltip';
 
 describe('Tooltip', () => {
@@ -79,5 +80,54 @@ describe('Tooltip', () => {
     await waitFor(() => {
       expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
     });
+  });
+
+  it('dismisses only the open Tooltip on Escape when rendered inside a Modal', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Modal open title="包含提示的弹窗" onClose={onClose}>
+          <Tooltip text="嵌套弹窗内的字段说明" label="字段" />
+        </Modal>
+      </TooltipProvider>
+    );
+
+    const trigger = screen.getByRole('button', { name: '字段说明' });
+    await user.click(trigger);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('嵌套弹窗内的字段说明');
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels pending open timer on Escape under default delayDuration so tooltip does not reopen', () => {
+    vi.useFakeTimers();
+    try {
+      render(<Tooltip text="默认延迟提示" label="延迟" />);
+      const trigger = screen.getByRole('button', { name: '延迟说明' });
+
+      fireEvent.pointerMove(trigger, { pointerType: 'mouse' });
+      fireEvent.pointerDown(trigger, { pointerType: 'mouse' });
+      fireEvent.click(trigger, { detail: 1 });
+      expect(screen.getByRole('tooltip')).toHaveTextContent('默认延迟提示');
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

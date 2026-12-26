@@ -527,4 +527,38 @@ describe('PopoverMenu', () => {
     expect(radioB).toHaveAttribute('data-disabled');
     expect(radioB).toHaveClass('data-[disabled]:pointer-events-none', 'data-[disabled]:opacity-40');
   });
+
+  it('closes an open uncontrolled PopoverMenu when disabled becomes true', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+
+    const { rerender } = render(
+      <PopoverMenu
+        ariaLabel="禁用关闭测试"
+        onOpenChange={onOpenChange}
+        trigger={<button type="button">操作菜单</button>}
+      >
+        <PopoverMenuItem>执行操作</PopoverMenuItem>
+      </PopoverMenu>
+    );
+
+    await user.click(screen.getByRole('button', { name: '操作菜单' }));
+    expect(screen.getByRole('menu', { name: '禁用关闭测试' })).toBeInTheDocument();
+
+    rerender(
+      <PopoverMenu
+        ariaLabel="禁用关闭测试"
+        disabled
+        onOpenChange={onOpenChange}
+        trigger={<button type="button">操作菜单</button>}
+      >
+        <PopoverMenuItem>执行操作</PopoverMenuItem>
+      </PopoverMenu>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole('menu', { name: '禁用关闭测试' })).not.toBeInTheDocument();
+    });
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
 });

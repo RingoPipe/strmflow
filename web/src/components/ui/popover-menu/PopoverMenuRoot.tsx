@@ -31,7 +31,7 @@ export function PopoverMenu({
     handleOpenAutoFocus,
     handleCloseAutoFocus,
     handleKeyDown,
-  } = usePopoverMenuFocus({ open, onOpenChange, onCloseAutoFocus });
+  } = usePopoverMenuFocus({ open, onOpenChange, disabled, onCloseAutoFocus });
 
   return (
     <DropdownMenu.Root open={resolvedOpen} onOpenChange={handleOpenChange} modal={false}>

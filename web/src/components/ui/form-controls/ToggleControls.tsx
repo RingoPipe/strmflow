@@ -130,6 +130,7 @@ export function Switch({
         aria-labelledby={labelledBy}
         aria-describedby={describedBy}
         aria-invalid={isInvalid ? true : undefined}
+        aria-required={bindRowControl && field?.required ? true : undefined}
         onClick={handleToggle}
         className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-9 shrink-0 rounded-full disabled:cursor-not-allowed"
       >

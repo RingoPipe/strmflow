@@ -101,7 +101,11 @@ describe('CopyButton', () => {
     await act(async () => {
       fireEvent.click(btn);
     });
-    expect(screen.getByRole('alert')).toHaveTextContent('复制失败，请手动复制');
+    const alertRegion = screen.getByRole('alert');
+    expect(alertRegion).toHaveTextContent('复制失败，请手动复制');
+    expect(screen.getByRole('status')).toBe(liveStatus);
+    expect(liveStatus).toHaveTextContent('');
+    expect(alertRegion).not.toBe(liveStatus);
     expect(btn).toHaveFocus();
 
     document.execCommand = originalExecCommand;

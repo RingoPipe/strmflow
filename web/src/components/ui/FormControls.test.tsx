@@ -483,4 +483,23 @@ describe('FormControls', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('wires aria-required onto Switch inside a required non-group FormField and omits it in group mode', () => {
+    render(
+      <div>
+        <FormField label="启用自动同步" required>
+          <Switch checked={false} onChange={vi.fn()} label="开启" />
+        </FormField>
+        <FormRow label="通知开关" group required>
+          <Switch checked={false} onChange={vi.fn()} label="失败通知" />
+        </FormRow>
+      </div>
+    );
+
+    const singleSwitch = screen.getByRole('switch', { name: '启用自动同步 开启' });
+    expect(singleSwitch).toHaveAttribute('aria-required', 'true');
+
+    const groupSwitch = screen.getByRole('switch', { name: '失败通知' });
+    expect(groupSwitch).not.toHaveAttribute('aria-required');
+  });
 });

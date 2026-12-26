@@ -123,6 +123,12 @@ export function SecretInput({
             title="清空"
             aria-label="清空"
             onClick={() => {
+              copyRequestIdRef.current += 1;
+              if (timerRef.current !== null) {
+                clearTimeout(timerRef.current);
+                timerRef.current = null;
+              }
+              setCopyStatus('idle');
               onChange('');
               inputRef.current?.focus();
             }}
@@ -132,18 +138,14 @@ export function SecretInput({
           </button>
         )}
       </div>
-      <span
-        role={copyStatus === 'error' ? 'alert' : 'status'}
-        aria-live={copyStatus === 'error' ? 'assertive' : 'polite'}
-        aria-atomic="true"
-        className="sr-only"
-      >
-        {copyStatus === 'copied'
-          ? '已复制到剪贴板'
-          : copyStatus === 'error'
-            ? '复制失败，请手动复制'
-            : ''}
+      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {copyStatus === 'copied' ? '已复制到剪贴板' : ''}
       </span>
+      {copyStatus === 'error' && (
+        <span role="alert" aria-atomic="true" className="sr-only">
+          复制失败，请手动复制
+        </span>
+      )}
     </div>
   );
 }

@@ -79,7 +79,7 @@ export function MetricStripCell({
       <button
         type="button"
         onClick={onClick}
-        className={`${baseCls} hover:bg-surface-subtle/50 cursor-pointer ${className}`.trim()}
+        className={`${baseCls} hover:bg-surface-subtle/50 cursor-pointer focus-visible:outline-offset-[-2px] ${className}`.trim()}
       >
         {inner}
       </button>

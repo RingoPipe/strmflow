@@ -57,6 +57,16 @@ export function useModalController({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (openRef.current) {
+        const target = previousFocusRef.current;
+        previousFocusRef.current = null;
+        if (target && target.isConnected && typeof document !== 'undefined') {
+          const active = document.activeElement;
+          if (!active || active === document.body) {
+            target.focus();
+          }
+        }
+      }
     };
   }, []);
 
