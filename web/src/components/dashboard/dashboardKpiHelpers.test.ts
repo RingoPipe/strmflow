@@ -300,4 +300,58 @@ describe('dashboardKpiHelpers', () => {
     expect(criticalWatchOnly[0]?.tone).toBe('bad');
     expect(criticalWatchOnly[0]?.detail).toBe('2 个通道失效或续期失败');
   });
+
+  it('treats neutral-only attention items as normal hero status and suppresses emby-offline/no-drives when preconditions are absent', () => {
+    expect(
+      getHeroStatusMeta([
+        {
+          key: 'no-drives',
+          title: '尚未配置云盘目录树',
+          detail: 'd',
+          tone: 'neutral',
+          onAction: vi.fn(),
+        },
+      ])
+    ).toEqual({
+      dotClassName: 'bg-surface-success-solid',
+      label: '运行正常',
+    });
+
+    const onNavigate = vi.fn();
+    const onOpenApprovalsModal = vi.fn();
+    const items = buildAttentionItems({
+      overview: makeOverview({ total_drives: 0 }),
+      config: makeConfig({
+        emby_servers: [
+          {
+            id: 'e1',
+            name: 'Emby 1',
+            enabled: true,
+            host: 'http://emby:8096',
+            public_host: '',
+            api_key: 'k',
+            time_delay: 0,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: [],
+          },
+        ],
+      }),
+      mediaData: null,
+      drives: [makeDrive()],
+      tasks: [],
+      approvals: [makeApproval({ id: 'b-1' })],
+      accountHealth: [],
+      loadingMedia: false,
+      loadingOverview: false,
+      onNavigate,
+      onOpenApprovalsModal,
+    });
+
+    expect(items.map((item) => item.key)).toEqual(['approvals']);
+    items[0]?.onAction();
+    expect(onOpenApprovalsModal).toHaveBeenCalledTimes(1);
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
 });

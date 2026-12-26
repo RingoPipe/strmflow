@@ -17,24 +17,22 @@ export function MediaActivityRow({ rec, kind }: MediaActivityRowProps) {
   const pathPanelId = useId();
   const { tone, statusLabel, dotClassName, secondaryLabel, fullPathLabel, canExpandPath } =
     getActivityRowPresentation(rec, kind);
+  const isExpanded = canExpandPath && expanded;
+  const displayTitle = rec.media_title || rec.file_name;
 
   return (
     <div className="group flex items-center gap-3.5 px-4 py-3 hover:bg-surface-subtle/60 transition-colors duration-100">
-      <MediaActivityPosterThumb
-        url={rec.poster_url}
-        title={rec.media_title || rec.file_name}
-        tone={tone}
-      />
+      <MediaActivityPosterThumb url={rec.poster_url} title={displayTitle} tone={tone} />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-1.5 min-w-0">
           {rec.emby_web_url ? (
             <a
               href={rec.emby_web_url}
               target="_blank"
-              rel="noreferrer"
-              className="font-semibold text-[13.5px] text-ink-primary hover:underline truncate inline-flex items-center gap-1"
+              rel="noopener noreferrer"
+              className="font-semibold text-[13.5px] text-ink-primary hover:underline rounded-sm focus-visible:outline-offset-2 truncate inline-flex items-center gap-1"
             >
-              <span className="truncate">{rec.media_title || rec.file_name}</span>
+              <span className="truncate">{displayTitle}</span>
               <ExternalLink
                 className="h-3 w-3 shrink-0 text-ink-muted opacity-70"
                 aria-hidden="true"
@@ -42,7 +40,7 @@ export function MediaActivityRow({ rec, kind }: MediaActivityRowProps) {
             </a>
           ) : (
             <span className="font-semibold text-[13.5px] text-ink-primary truncate">
-              {rec.media_title || rec.file_name}
+              {displayTitle}
             </span>
           )}
           {rec.episode_label && (
@@ -66,8 +64,8 @@ export function MediaActivityRow({ rec, kind }: MediaActivityRowProps) {
             (canExpandPath ? (
               <button
                 type="button"
-                aria-expanded={expanded}
-                aria-controls={expanded ? pathPanelId : undefined}
+                aria-expanded={isExpanded}
+                aria-controls={pathPanelId}
                 onClick={() => setExpanded((v) => !v)}
                 className="min-w-0 truncate text-left hover:text-ink-secondary transition-colors cursor-pointer rounded-sm focus-visible:underline"
               >
@@ -98,7 +96,7 @@ export function MediaActivityRow({ rec, kind }: MediaActivityRowProps) {
           )}
         </div>
         {fullPathLabel && (
-          <CollapsiblePanel open={expanded} id={pathPanelId}>
+          <CollapsiblePanel open={isExpanded} id={pathPanelId}>
             <div className="mt-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2 py-1 font-mono text-[11px] text-ink-secondary break-all select-all">
               {fullPathLabel}
             </div>

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { DashboardMediaResp, MediaActivityRecord } from '../../types/dashboard';
+import { MediaActivityPosterThumb } from './MediaActivityPosterThumb';
 import { MediaActivitySection } from './MediaActivitySection';
 
 function makeRecord(overrides: Partial<MediaActivityRecord> = {}): MediaActivityRecord {
@@ -348,5 +349,131 @@ describe('MediaActivitySection', () => {
       'src',
       'https://emby.example.com/poster/fixed.jpg'
     );
+  });
+
+  it('supports keyboard path toggling, auto-closes when record becomes non-expandable, and passes axe on loading/empty states', async () => {
+    const user = userEvent.setup();
+    const expandableRec = makeRecord({
+      id: 70,
+      media_title: 'Bocchi',
+      file_name: 'Bocchi.S01E01.mkv',
+      rel_path: '/Anime/Bocchi/Bocchi.S01E01.mkv',
+      release_summary: '简繁内封',
+    });
+
+    const { container, rerender } = render(
+      <MediaActivitySection mediaData={null} loadingMedia={true} onNavigate={vi.fn()} />
+    );
+
+    let results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    rerender(
+      <MediaActivitySection
+        mediaData={{
+          emby_connected: true,
+          emby_summaries: [],
+          latest_items: [],
+          recent_added: [],
+          recent_deleted: [],
+          today_added_count: 0,
+          today_deleted_count: 0,
+        }}
+        loadingMedia={false}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    rerender(
+      <MediaActivitySection
+        mediaData={{
+          emby_connected: true,
+          emby_summaries: [],
+          latest_items: [],
+          recent_added: [expandableRec],
+          recent_deleted: [],
+          today_added_count: 1,
+          today_deleted_count: 0,
+        }}
+        loadingMedia={false}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('region', { name: '最近新增与洗版' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '最近新增与洗版列表' })).toHaveAttribute(
+      'tabindex',
+      '0'
+    );
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+
+    const summaryBtn = screen.getByRole('button', { name: '简繁内封' });
+    const panelId = summaryBtn.getAttribute('aria-controls');
+    expect(panelId).toBeTruthy();
+    const panel = panelId ? document.getElementById(panelId) : null;
+    expect(panel).not.toBeNull();
+    expect(panel).toHaveAttribute('data-state', 'closed');
+
+    summaryBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(summaryBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(panel).toHaveAttribute('data-state', 'open');
+
+    // Updating the same record so fullPath equals secondaryLabel collapses the panel cleanly
+    rerender(
+      <MediaActivitySection
+        mediaData={{
+          emby_connected: true,
+          emby_summaries: [],
+          latest_items: [],
+          recent_added: [
+            {
+              ...expandableRec,
+              release_summary: '/Anime/Bocchi/Bocchi.S01E01.mkv',
+            },
+          ],
+          recent_deleted: [],
+          today_added_count: 1,
+          today_deleted_count: 0,
+        }}
+        loadingMedia={false}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: '/Anime/Bocchi/Bocchi.S01E01.mkv' })).toBeNull();
+    expect(panel).toHaveAttribute('data-state', 'closed');
+  });
+
+  it('guards MediaActivityPosterThumb against whitespace URLs and renders decorative fallbacks for all tones', () => {
+    const { container, rerender } = render(
+      <MediaActivityPosterThumb url="   " title="Whitespace" tone="add" />
+    );
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(container.firstElementChild).toHaveAttribute('aria-hidden', 'true');
+
+    rerender(<MediaActivityPosterThumb url={null} title="Protected" tone="warn" />);
+    expect(container.firstElementChild).toHaveAttribute('aria-hidden', 'true');
+
+    rerender(<MediaActivityPosterThumb url={undefined} title="Deleted" tone="del" />);
+    expect(container.firstElementChild).toHaveAttribute('aria-hidden', 'true');
+
+    rerender(
+      <MediaActivityPosterThumb
+        url="  https://emby.example.com/p.jpg  "
+        title="Trimmed"
+        tone="add"
+      />
+    );
+    const img = screen.getByRole('img', { name: 'Trimmed' });
+    expect(img).toHaveAttribute('src', 'https://emby.example.com/p.jpg');
+    expect(img).toHaveAttribute('decoding', 'async');
   });
 });

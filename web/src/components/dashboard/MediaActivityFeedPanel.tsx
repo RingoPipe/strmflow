@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { MediaActivityRecord } from '../../types/dashboard';
 import { Skeleton } from '../ui/Status';
@@ -23,21 +24,31 @@ export function MediaActivityFeedPanel({
   isLoading,
   onNavigateRecords,
 }: MediaActivityFeedPanelProps) {
+  const headingId = useId();
+  const visibleRecords = records?.slice(0, MAX_ACTIVITY_FEED_ITEMS) ?? [];
+  const hasRecords = !isLoading && visibleRecords.length > 0;
+
   return (
-    <section className="space-y-3">
+    <section aria-labelledby={headingId} className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h2 className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink-primary">
+          <h2
+            id={headingId}
+            className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink-primary"
+          >
             {title}
           </h2>
-          <span className="rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ink-secondary tabular-nums">
+          <span
+            aria-live="polite"
+            className="rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ink-secondary tabular-nums"
+          >
             {records?.length ?? 0}
           </span>
         </div>
         <button
           type="button"
           onClick={onNavigateRecords}
-          className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs font-medium text-ink-secondary hover:text-ink-primary transition-colors"
+          className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md text-xs font-medium text-ink-secondary hover:text-ink-primary focus-visible:outline-offset-2 transition-colors"
         >
           <span>{actionLabel}</span>
           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -45,7 +56,12 @@ export function MediaActivityFeedPanel({
       </div>
 
       <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
-        <div className="inset-divider-list max-h-[420px] overflow-y-auto sf-no-scrollbar overscroll-y-contain">
+        <div
+          tabIndex={hasRecords ? 0 : undefined}
+          role={hasRecords ? 'region' : undefined}
+          aria-label={hasRecords ? `${title}列表` : undefined}
+          className="max-h-[420px] overflow-y-auto sf-no-scrollbar overscroll-y-contain focus-visible:outline-offset-[-2px]"
+        >
           {isLoading ? (
             <div role="status" aria-busy="true" className="p-4 space-y-3">
               <span className="sr-only">加载{title}...</span>
@@ -59,12 +75,18 @@ export function MediaActivityFeedPanel({
                 </div>
               ))}
             </div>
-          ) : !records?.length ? (
-            <div className="py-10 text-center text-sm text-ink-muted">{emptyLabel}</div>
+          ) : !hasRecords ? (
+            <div aria-live="polite" className="py-10 text-center text-sm text-ink-muted">
+              {emptyLabel}
+            </div>
           ) : (
-            records
-              .slice(0, MAX_ACTIVITY_FEED_ITEMS)
-              .map((rec) => <MediaActivityRow key={rec.id} rec={rec} kind={kind} />)
+            <ul className="inset-divider-list">
+              {visibleRecords.map((rec) => (
+                <li key={rec.id}>
+                  <MediaActivityRow rec={rec} kind={kind} />
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       </div>

@@ -163,4 +163,110 @@ describe('useDashboardMedia', () => {
       expect(third.result.current.mediaData).toEqual(SNAPSHOT_1);
     });
   });
+
+  it('ignores out-of-order stale responses when a newer poll finishes first', async () => {
+    let resolveFirst: ((value: DashboardMediaResp) => void) | undefined;
+    const firstPromise = new Promise<DashboardMediaResp>((resolve) => {
+      resolveFirst = resolve;
+    });
+
+    vi.spyOn(authApi, 'getDashboardMedia')
+      .mockReturnValueOnce(firstPromise)
+      .mockResolvedValueOnce(SNAPSHOT_2);
+
+    const { result } = renderHook(() => useDashboardMedia());
+    expect(result.current.loadingMedia).toBe(true);
+
+    await act(async () => {
+      result.current.triggerMediaPoll();
+    });
+
+    await waitFor(() => {
+      expect(result.current.mediaData).toEqual(SNAPSHOT_2);
+      expect(result.current.loadingMedia).toBe(false);
+    });
+
+    await act(async () => {
+      resolveFirst?.(SNAPSHOT_1);
+      await Promise.resolve();
+    });
+
+    expect(result.current.mediaData).toEqual(SNAPSHOT_2);
+    expect(result.current.loadingMedia).toBe(false);
+  });
+
+  it('prevents pre-reset in-flight responses from repopulating state or cache after resetDashboardMediaCache', async () => {
+    let resolveInFlight: ((value: DashboardMediaResp) => void) | undefined;
+    const inFlightPromise = new Promise<DashboardMediaResp>((resolve) => {
+      resolveInFlight = resolve;
+    });
+
+    vi.spyOn(authApi, 'getDashboardMedia').mockReturnValueOnce(inFlightPromise);
+
+    const { result, unmount } = renderHook(() => useDashboardMedia());
+    expect(result.current.loadingMedia).toBe(true);
+
+    resetDashboardMediaCache();
+
+    await act(async () => {
+      resolveInFlight?.(SNAPSHOT_1);
+      await Promise.resolve();
+    });
+
+    expect(result.current.mediaData).toBeNull();
+    expect(result.current.loadingMedia).toBe(false);
+    unmount();
+
+    vi.spyOn(authApi, 'getDashboardMedia').mockResolvedValueOnce(SNAPSHOT_2);
+    const remount = renderHook(() => useDashboardMedia());
+    expect(remount.result.current.mediaData).toBeNull();
+    await waitFor(() => {
+      expect(remount.result.current.mediaData).toEqual(SNAPSHOT_2);
+    });
+  });
+
+  it('tracks mediaError on transient failures, clears on recovery, and ignores unmount rejections', async () => {
+    let rejectInFlight: ((reason: unknown) => void) | undefined;
+    const pendingReject = new Promise<DashboardMediaResp>((_resolve, reject) => {
+      rejectInFlight = reject;
+    });
+
+    vi.spyOn(authApi, 'getDashboardMedia')
+      .mockRejectedValueOnce(new Error('Emby unreachable'))
+      .mockRejectedValueOnce('raw failure')
+      .mockResolvedValueOnce(SNAPSHOT_1)
+      .mockReturnValueOnce(pendingReject);
+
+    const { result, unmount } = renderHook(() => useDashboardMedia());
+
+    await waitFor(() => {
+      expect(result.current.loadingMedia).toBe(false);
+      expect(result.current.mediaError).toBe('Emby unreachable');
+    });
+
+    await act(async () => {
+      result.current.triggerMediaPoll();
+    });
+    await waitFor(() => {
+      expect(result.current.mediaError).toBe('加载媒体数据失败');
+    });
+
+    await act(async () => {
+      result.current.triggerMediaPoll();
+    });
+    await waitFor(() => {
+      expect(result.current.mediaData).toEqual(SNAPSHOT_1);
+      expect(result.current.mediaError).toBeNull();
+    });
+
+    await act(async () => {
+      result.current.triggerMediaPoll();
+    });
+    unmount();
+
+    await act(async () => {
+      rejectInFlight?.(new Error('late rejection after unmount'));
+      await Promise.resolve();
+    });
+  });
 });
