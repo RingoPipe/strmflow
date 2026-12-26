@@ -5,7 +5,7 @@ use super::parse::parse_template_nodes;
 pub(in super::super) fn canonical_var_key(raw: &str) -> Option<&'static str> {
     let norm: String = raw
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+        .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect();
     match norm.as_str() {
@@ -29,19 +29,20 @@ pub(in super::super) fn canonical_var_key(raw: &str) -> Option<&'static str> {
     }
 }
 
+fn nodes_mention_var(nodes: &[TemplateNode], expected: &str) -> bool {
+    nodes.iter().any(|n| match n {
+        TemplateNode::Var(raw) => canonical_var_key(raw) == Some(expected),
+        TemplateNode::Conditional { branches, .. } => {
+            branches.iter().any(|b| nodes_mention_var(b, expected))
+        }
+        TemplateNode::Literal(_) => false,
+    })
+}
+
 pub(in super::super) fn template_mentions_var(template: &str, expected: &str) -> bool {
     let filename_tpl = extract_filename_template(template);
     if filename_tpl.is_empty() {
         return false;
     }
-    fn walk(nodes: &[TemplateNode], expected: &str) -> bool {
-        nodes.iter().any(|n| match n {
-            TemplateNode::Var(raw) => canonical_var_key(raw) == Some(expected),
-            TemplateNode::Conditional { branches, .. } => {
-                branches.iter().any(|b| walk(b, expected))
-            }
-            TemplateNode::Literal(_) => false,
-        })
-    }
-    walk(&parse_template_nodes(&filename_tpl), expected)
+    nodes_mention_var(&parse_template_nodes(&filename_tpl), expected)
 }
