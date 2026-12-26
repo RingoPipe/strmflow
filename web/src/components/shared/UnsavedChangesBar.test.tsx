@@ -30,6 +30,12 @@ describe('UnsavedChangesBar', () => {
     const status = screen.getByRole('status');
     expect(status).toHaveAttribute('aria-live', 'polite');
     expect(status).toHaveTextContent('当前页面有未保存的修改');
+    expect(region).toHaveAttribute('aria-describedby', status.id);
+    expect(region).not.toHaveAttribute('aria-busy');
+    expect(screen.getByText('当前页面有未保存的修改')).toHaveAttribute(
+      'title',
+      '当前页面有未保存的修改'
+    );
 
     await user.click(screen.getByRole('button', { name: '放弃修改' }));
     expect(onDiscard).toHaveBeenCalledTimes(1);
@@ -77,6 +83,11 @@ describe('UnsavedChangesBar', () => {
 
     const discardBtn = screen.getByRole('button', { name: '重置' });
     const saveBtn = screen.getByRole('button', { name: '保存中...' });
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toHaveAttribute(
+      'aria-busy',
+      'true'
+    );
+    expect(saveBtn).toHaveAttribute('aria-busy', 'true');
     expect(screen.getByRole('status')).toHaveTextContent('存储配置已变更，正在保存中');
     expect(discardBtn).toBeDisabled();
     expect(saveBtn).toBeDisabled();

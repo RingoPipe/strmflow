@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Play } from 'lucide-react';
 import type { RegexMappingRule } from '../../../types/common';
+import { isAbortError } from '../../../api/client';
 import { integrationsApi } from '../../../api/integrations';
 import { getErrorMessage } from '../../../utils/error';
 import { AlertBanner } from '../../ui/AlertBanner';
@@ -13,6 +14,7 @@ export interface RegexRulesTesterProps {
 }
 
 export function RegexRulesTester({ rules, sharedRules }: RegexRulesTesterProps) {
+  const errId = useId();
   const [samplePath, setSamplePath] = useState('/my-drive/动漫/S01E01.mkv');
   const [previewOut, setPreviewOut] = useState<{ output_path: string; matched: boolean } | null>(
     null
@@ -20,30 +22,52 @@ export function RegexRulesTester({ rules, sharedRules }: RegexRulesTesterProps) 
   const [previewErr, setPreviewErr] = useState('');
   const [testing, setTesting] = useState(false);
   const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       requestSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
     };
   }, []);
 
   const runPreview = async () => {
+    if (!samplePath.trim()) {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      requestSeqRef.current += 1;
+      setTesting(false);
+      setPreviewOut(null);
+      setPreviewErr('请输入测试路径');
+      return;
+    }
+
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     const reqId = ++requestSeqRef.current;
     setTesting(true);
     setPreviewErr('');
     try {
-      const res = await integrationsApi.previewRegexRules({
-        sample_path: samplePath,
-        shared_rules: sharedRules,
-        rules,
-      });
-      if (reqId !== requestSeqRef.current) return;
+      const res = await integrationsApi.previewRegexRules(
+        {
+          sample_path: samplePath,
+          shared_rules: sharedRules,
+          rules,
+        },
+        { signal: ctrl.signal }
+      );
+      if (ctrl.signal.aborted || reqId !== requestSeqRef.current) return;
       setPreviewOut(res);
     } catch (e: unknown) {
-      if (reqId !== requestSeqRef.current) return;
+      if (isAbortError(e) || ctrl.signal.aborted || reqId !== requestSeqRef.current) return;
       setPreviewOut(null);
       setPreviewErr(getErrorMessage(e));
     } finally {
+      if (abortRef.current === ctrl) {
+        abortRef.current = null;
+      }
       if (reqId === requestSeqRef.current) {
         setTesting(false);
       }
@@ -55,24 +79,37 @@ export function RegexRulesTester({ rules, sharedRules }: RegexRulesTesterProps) 
       <div className="flex flex-col sm:flex-row gap-1.5">
         <input
           value={samplePath}
-          onChange={(e) => setSamplePath(e.target.value)}
+          onChange={(e) => {
+            setSamplePath(e.target.value);
+            if (previewErr === '请输入测试路径') setPreviewErr('');
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void runPreview();
+            }
+          }}
           placeholder="输入测试路径..."
           aria-label="测试路径"
-          className={`${inputCls} font-mono lg:text-xs flex-1`}
+          aria-invalid={previewErr ? true : undefined}
+          aria-describedby={previewErr ? errId : undefined}
+          className={`${inputCls} ${previewErr ? 'border-border-danger focus:border-ink-danger' : ''} font-mono lg:text-xs flex-1`}
         />
         <button
           type="button"
           aria-busy={testing || undefined}
-          onClick={runPreview}
+          onClick={() => void runPreview()}
           className={btnSecondaryCls}
         >
           <Play className="h-3.5 w-3.5" aria-hidden="true" /> 测试匹配
         </button>
       </div>
       {previewErr && (
-        <AlertBanner variant="danger" compact>
-          {previewErr}
-        </AlertBanner>
+        <div id={errId}>
+          <AlertBanner variant="danger" compact>
+            {previewErr}
+          </AlertBanner>
+        </div>
       )}
       <LiveStatus className={previewOut ? 'text-xs font-mono flex items-center gap-2' : 'sr-only'}>
         {previewOut && (

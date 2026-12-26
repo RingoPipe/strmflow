@@ -69,7 +69,15 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
     );
 
     const dirList = screen.getByRole('list', { name: '云端目录列表' });
-    expect(within(dirList).getAllByRole('listitem')).toHaveLength(2);
+    const listItems = within(dirList).getAllByRole('listitem');
+    expect(listItems).toHaveLength(2);
+    expect(screen.queryByRole('tree')).not.toBeInTheDocument();
+    expect(screen.queryByRole('treeitem')).not.toBeInTheDocument();
+    listItems.forEach((item) => {
+      expect(item).not.toHaveAttribute('aria-label');
+      expect(item).not.toHaveAttribute('aria-expanded');
+      expect(item).not.toHaveAttribute('tabindex');
+    });
 
     const checkboxes = screen.getAllByRole('checkbox');
     expect(checkboxes).toHaveLength(2);
@@ -349,5 +357,60 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
       />
     );
     expect(screen.getByText('表格无数据')).toHaveAttribute('colspan', '2');
+  });
+
+  it('renders accessible error and retry states in both list and table variants without axe violations', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+
+    const { container, rerender } = render(
+      <CloudDirTree
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={vi.fn()}
+        items={[]}
+        error="加载云端目录失败"
+        onRetry={onRetry}
+        retryLabel="重新加载"
+        onEnterDir={vi.fn()}
+      />
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('加载云端目录失败');
+    await user.click(screen.getByRole('button', { name: '重新加载' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    const listResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(listResults.violations).toEqual([]);
+
+    rerender(
+      <CloudDirTree<CloudDirTreeNode>
+        variant="table"
+        colSpan={2}
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={vi.fn()}
+        items={[]}
+        error="网盘连接超时"
+        onRetry={onRetry}
+        tableHead={
+          <tr>
+            <th scope="col">名称</th>
+            <th scope="col">ID</th>
+          </tr>
+        }
+        renderRow={(item) => <tr key={item.id} />}
+      />
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('网盘连接超时');
+    await user.click(screen.getByRole('button', { name: '重试' }));
+    expect(onRetry).toHaveBeenCalledTimes(2);
+
+    const tableResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(tableResults.violations).toEqual([]);
   });
 });

@@ -20,6 +20,9 @@ export interface CloudDirTreeBaseProps<TNode extends CloudDirTreeNode> {
   loading?: boolean;
   loadingText?: string;
   emptyText?: string;
+  error?: string | null;
+  onRetry?: () => void;
+  retryLabel?: string;
   hideBreadcrumbs?: boolean;
   breadcrumbClassName?: string;
 }
@@ -53,6 +56,7 @@ export const DEFAULT_BREADCRUMB_CLASS_NAME =
   'flex flex-wrap items-center gap-1 text-xs pb-2 border-b border-border-default';
 export const DEFAULT_LOADING_TEXT = '加载中...';
 export const DEFAULT_EMPTY_TEXT = '当前目录无子文件夹';
+export const DEFAULT_RETRY_LABEL = '重试';
 export const DEFAULT_ENTER_LABEL = '进入下级';
 export const DEFAULT_TABLE_LABEL = '云端目录树';
 export const DEFAULT_LIST_CLASS_NAME = 'max-h-80 overflow-y-auto divide-y divide-border-subtle';

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { addHeaderEntry, removeHeaderEntry, renameHeaderKey } from './headersHelpers';
+import {
+  addHeaderEntry,
+  removeHeaderEntry,
+  renameHeaderKey,
+  setHeaderValue,
+  tryRenameHeaderKey,
+} from './headersHelpers';
 
 describe('headersHelpers', () => {
   it('renames a header key in place while preserving key order', () => {
@@ -67,5 +73,17 @@ describe('headersHelpers', () => {
     expect(renameHeaderKey(nullish, 'A', 'B', '1')).toEqual({});
     expect(addHeaderEntry(nullish)).toEqual({ 'X-Header-1': '' });
     expect(removeHeaderEntry(nullish, 'A')).toEqual({});
+  });
+
+  it('prevents silent overwrite on duplicate key rename and safely handles prototype keys', () => {
+    const initial = { Authorization: 'Bearer tok', 'X-Custom': 'val' };
+    const collided = tryRenameHeaderKey(initial, 'X-Custom', 'Authorization', 'val');
+    expect(collided.collision).toBe(true);
+    expect(collided.headers).toBe(initial);
+
+    const updated = setHeaderValue(initial, '__proto__', 'safe-val');
+    expect(Object.getPrototypeOf(updated)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(updated, '__proto__')).toBe(true);
+    expect(updated['__proto__']).toBe('safe-val');
   });
 });
