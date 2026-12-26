@@ -11,6 +11,13 @@ use std::sync::Arc;
 use tokio::sync::OwnedSemaphorePermit;
 
 const ARCHIVE_RETRY_AFTER_SECS: u64 = 5;
+const MAX_ARCHIVE_TOKEN_BYTES: usize = 128;
+
+fn is_valid_archive_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= MAX_ARCHIVE_TOKEN_BYTES
+        && !token.chars().any(char::is_control)
+}
 
 pub(super) fn archive_shutting_down_response() -> Response {
     err_resp(
@@ -59,6 +66,9 @@ pub(super) fn acquire_archive_download(
     if st.is_shutting_down() {
         return Err(Box::new(archive_shutting_down_response()));
     }
+    if !is_valid_archive_token(token) {
+        return Err(Box::new(archive_token_invalid_response()));
+    }
     if head_only {
         let Some(plan) = archive_tokens.get(token) else {
             return Err(Box::new(archive_token_invalid_response()));
@@ -77,4 +87,19 @@ pub(super) fn acquire_archive_download(
         return Err(Box::new(archive_token_invalid_response()));
     };
     Ok((plan, Some(permit)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_token_validator_rejects_empty_oversized_and_control_tokens() {
+        assert!(!is_valid_archive_token(""));
+        assert!(!is_valid_archive_token(
+            &"a".repeat(MAX_ARCHIVE_TOKEN_BYTES + 1)
+        ));
+        assert!(!is_valid_archive_token("tok\r\n123"));
+        assert!(is_valid_archive_token("0123456789abcdef0123456789abcdef"));
+    }
 }

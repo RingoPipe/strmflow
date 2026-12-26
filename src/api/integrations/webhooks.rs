@@ -18,10 +18,27 @@ fn default_create_action() -> String {
     "create".to_string()
 }
 
+const MAX_WEBHOOK_TEST_PATH_BYTES: usize = 4096;
+const MAX_WEBHOOK_ACTION_BYTES: usize = 64;
+const MAX_WEBHOOK_HEADERS: usize = 64;
+const MAX_REGEX_PREVIEW_SAMPLE_BYTES: usize = 4096;
+const MAX_REGEX_PREVIEW_RULES: usize = 100;
+const MAX_REGEX_PATTERN_BYTES: usize = 512;
+const REGEX_COMPILE_SIZE_LIMIT: usize = 1 << 20;
+
 pub(super) async fn test_outbound_webhook(
     State(st): State<ApiState>,
     Json(req): Json<TestOutboundWebhookReq>,
 ) -> ApiResult<serde_json::Value> {
+    if req.test_path.len() > MAX_WEBHOOK_TEST_PATH_BYTES || req.test_path.contains('\0') {
+        return Err(bad_request_err("测试路径长度超限或包含非法字符"));
+    }
+    if req.action.len() > MAX_WEBHOOK_ACTION_BYTES || req.action.chars().any(char::is_control) {
+        return Err(bad_request_err("测试动作参数无效"));
+    }
+    if req.hook.headers.len() > MAX_WEBHOOK_HEADERS {
+        return Err(bad_request_err("自定义请求头数量超出限制"));
+    }
     st.coord
         .dispatcher
         .validate_outbound_url(req.hook.url.trim())
@@ -74,12 +91,41 @@ pub(super) struct RegexPreviewReq {
 pub(super) async fn preview_regex_rules(
     Json(req): Json<RegexPreviewReq>,
 ) -> ApiResult<serde_json::Value> {
+    if req.sample_path.len() > MAX_REGEX_PREVIEW_SAMPLE_BYTES || req.sample_path.contains('\0') {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "测试路径长度超限或包含非法字符",
+        ));
+    }
+    if req.shared_rules.len().saturating_add(req.rules.len()) > MAX_REGEX_PREVIEW_RULES
+        || req.prefix_rules.len() > MAX_REGEX_PREVIEW_RULES
+    {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("单次预览最多支持 {} 条映射规则", MAX_REGEX_PREVIEW_RULES),
+        ));
+    }
     for (idx, r) in req.shared_rules.iter().chain(req.rules.iter()).enumerate() {
-        if !r.regex.trim().is_empty() {
-            if let Err(e) = regex::Regex::new(r.regex.trim()) {
+        let pat = r.regex.trim();
+        if pat.len() > MAX_REGEX_PATTERN_BYTES {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "第 {} 条正则表达式长度不能超过 {} 字节",
+                    idx + 1,
+                    MAX_REGEX_PATTERN_BYTES
+                ),
+            ));
+        }
+        if !pat.is_empty() {
+            if let Err(e) = regex::RegexBuilder::new(pat)
+                .size_limit(REGEX_COMPILE_SIZE_LIMIT)
+                .dfa_size_limit(REGEX_COMPILE_SIZE_LIMIT)
+                .build()
+            {
                 return Err(err_resp(
                     StatusCode::BAD_REQUEST,
-                    format!("第 {} 条正则表达式语法错误: {}", idx + 1, e),
+                    format!("第 {} 条正则表达式语法错误或复杂度超限: {}", idx + 1, e),
                 ));
             }
         }
@@ -94,4 +140,63 @@ pub(super) async fn preview_regex_rules(
         "output_path": out,
         "matched": matched
     })))
+}
+
+#[cfg(test)]
+mod webhook_validation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preview_regex_rules_rejects_oversized_sample_rules_and_complex_patterns() {
+        let oversized_sample = preview_regex_rules(Json(RegexPreviewReq {
+            sample_path: "a".repeat(MAX_REGEX_PREVIEW_SAMPLE_BYTES + 1),
+            shared_rules: vec![],
+            rules: vec![],
+            prefix_rules: vec![],
+        }))
+        .await
+        .expect_err("oversized sample must fail");
+        assert_eq!(oversized_sample.0, StatusCode::BAD_REQUEST);
+
+        let too_many = preview_regex_rules(Json(RegexPreviewReq {
+            sample_path: "/media/a.mkv".into(),
+            shared_rules: vec![],
+            rules: (0..=MAX_REGEX_PREVIEW_RULES)
+                .map(|_| RegexMappingRule {
+                    regex: "^/media/".into(),
+                    replacement: "/lib/".into(),
+                })
+                .collect(),
+            prefix_rules: vec![],
+        }))
+        .await
+        .expect_err("too many rules must fail");
+        assert_eq!(too_many.0, StatusCode::BAD_REQUEST);
+
+        let oversized_pattern = preview_regex_rules(Json(RegexPreviewReq {
+            sample_path: "/media/a.mkv".into(),
+            shared_rules: vec![],
+            rules: vec![RegexMappingRule {
+                regex: "a".repeat(MAX_REGEX_PATTERN_BYTES + 1),
+                replacement: "b".into(),
+            }],
+            prefix_rules: vec![],
+        }))
+        .await
+        .expect_err("oversized regex pattern must fail");
+        assert_eq!(oversized_pattern.0, StatusCode::BAD_REQUEST);
+
+        let huge_dfa = preview_regex_rules(Json(RegexPreviewReq {
+            sample_path: "/media/a.mkv".into(),
+            shared_rules: vec![],
+            rules: vec![RegexMappingRule {
+                regex: "a{100000}".into(),
+                replacement: "b".into(),
+            }],
+            prefix_rules: vec![],
+        }))
+        .await
+        .expect_err("overly complex regex must fail");
+        assert_eq!(huge_dfa.0, StatusCode::BAD_REQUEST);
+    }
 }

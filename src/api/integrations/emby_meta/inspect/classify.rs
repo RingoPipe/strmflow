@@ -35,12 +35,16 @@ pub(super) struct LocalClassifyOutput {
     pub(super) sample_diff_names: Vec<String>,
 }
 
-fn classify_local_meta_status(dst: &Path, node: &CloudNode) -> CloudMetaCandidateKind {
-    let Ok(md) = std::fs::metadata(dst) else {
-        return CloudMetaCandidateKind::MissingLocal;
+fn classify_local_meta_status(dst: &Path, node: &CloudNode) -> Option<CloudMetaCandidateKind> {
+    let Ok(md) = std::fs::symlink_metadata(dst) else {
+        return Some(CloudMetaCandidateKind::MissingLocal);
     };
+    // Refuse to follow or overwrite symlink targets inside metadata directories.
+    if md.file_type().is_symlink() {
+        return None;
+    }
     if !md.is_file() {
-        return CloudMetaCandidateKind::DiffLocal;
+        return Some(CloudMetaCandidateKind::DiffLocal);
     }
     let same_content = if !node.md5_checksum.is_empty() {
         if node.size >= 0 && md.len() != node.size as u64 {
@@ -54,9 +58,9 @@ fn classify_local_meta_status(dst: &Path, node: &CloudNode) -> CloudMetaCandidat
         node.size >= 0 && md.len() == node.size as u64
     };
     if same_content {
-        CloudMetaCandidateKind::SyncedIdentical
+        Some(CloudMetaCandidateKind::SyncedIdentical)
     } else {
-        CloudMetaCandidateKind::DiffLocal
+        Some(CloudMetaCandidateKind::DiffLocal)
     }
 }
 
@@ -121,7 +125,9 @@ pub(super) fn classify_candidates_blocking(
         let Ok(dst) = validator.safe_join(&rel_under_dir) else {
             continue;
         };
-        let kind = classify_local_meta_status(&dst, &node);
+        let Some(kind) = classify_local_meta_status(&dst, &node) else {
+            continue;
+        };
         match kind {
             CloudMetaCandidateKind::MissingLocal => {
                 missing_local_count += 1;
@@ -161,4 +167,59 @@ pub(super) fn classify_candidates_blocking(
         sample_missing_names,
         sample_diff_names,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_node(size: i64) -> CloudNode {
+        CloudNode {
+            id: "n1".into(),
+            drive_id: "d1".into(),
+            parent_id: "p1".into(),
+            name: "poster.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            is_dir: false,
+            size,
+            md5_checksum: String::new(),
+            modified_time: 0,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn classify_local_meta_status_handles_missing_and_regular_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let missing = tmp.path().join("missing.jpg");
+        assert_eq!(
+            classify_local_meta_status(&missing, &sample_node(5)),
+            Some(CloudMetaCandidateKind::MissingLocal)
+        );
+
+        let present = tmp.path().join("poster.jpg");
+        std::fs::write(&present, b"12345").unwrap();
+        assert_eq!(
+            classify_local_meta_status(&present, &sample_node(5)),
+            Some(CloudMetaCandidateKind::SyncedIdentical)
+        );
+        assert_eq!(
+            classify_local_meta_status(&present, &sample_node(99)),
+            Some(CloudMetaCandidateKind::DiffLocal)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn classify_local_meta_status_skips_symlinks() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside = tmp.path().join("secret.txt");
+        std::fs::write(&outside, b"12345").unwrap();
+        let link = tmp.path().join("poster.jpg");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        assert_eq!(classify_local_meta_status(&link, &sample_node(5)), None);
+    }
 }

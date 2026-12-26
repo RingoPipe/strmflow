@@ -1,6 +1,6 @@
 #![warn(clippy::too_many_lines)]
 
-use crate::api::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
+use crate::api::{bad_request_err, err_resp, ApiResult, ApiState};
 use crate::cron_expr::validate_cron_expr;
 use crate::media_catalog::{
     execute_catalog_migration, get_media_catalog_entry_detail, list_task_media_catalog,
@@ -20,6 +20,72 @@ use axum::{
 };
 use serde::Deserialize;
 use uuid::Uuid;
+
+const MAX_CATALOG_ID_BYTES: usize = 128;
+const MAX_CATALOG_REL_PATH_BYTES: usize = 1024;
+const MAX_CATALOG_TITLE_BYTES: usize = 512;
+const MAX_CATALOG_NAME_CHARS: usize = 200;
+const MAX_CATALOG_BATCH_ITEMS: usize = 500;
+const MAX_CATALOG_RELEASE_GROUP_BYTES: usize = 128;
+const POSTER_CSP: &str = "default-src 'none'; sandbox";
+const GENERIC_INTERNAL_ERR_MSG: &str = "内部服务错误，请查看服务端日志";
+
+fn sanitized_internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::error!(error = %e, "Media catalog API internal error");
+    err_resp(StatusCode::INTERNAL_SERVER_ERROR, GENERIC_INTERNAL_ERR_MSG)
+}
+
+fn validate_catalog_id<'a>(
+    raw: &'a str,
+    field: &str,
+) -> Result<&'a str, (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(bad_request_err(format!("{} 不能为空", field)));
+    }
+    if trimmed.len() > MAX_CATALOG_ID_BYTES
+        || trimmed.chars().any(char::is_control)
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+    {
+        return Err(bad_request_err(format!("{} 无效", field)));
+    }
+    Ok(trimmed)
+}
+
+fn validate_optional_safe_rel_path(
+    raw: &str,
+    field: &str,
+) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > MAX_CATALOG_REL_PATH_BYTES || trimmed.chars().any(char::is_control) {
+        return Err(bad_request_err(format!("{} 长度超限或包含非法字符", field)));
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err(bad_request_err(format!("{} 不能以路径分隔符开头", field)));
+    }
+    if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(bad_request_err(format!("{} 不能包含上级目录跳转", field)));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_release_group(raw: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_CATALOG_RELEASE_GROUP_BYTES
+        || trimmed.chars().any(char::is_control)
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err(bad_request_err("目标制作组名称无效"));
+    }
+    Ok(())
+}
 
 pub(super) fn router() -> Router<ApiState> {
     Router::new()
@@ -83,10 +149,8 @@ async fn list_entries(
     State(st): State<ApiState>,
     Query(q): Query<ListEntriesQuery>,
 ) -> ApiResult<MediaCatalogListResp> {
-    if q.task_id.trim().is_empty() {
-        return Err(bad_request_err("task_id 不能为空"));
-    }
-    let resp = list_task_media_catalog(&st.coord, q.task_id.trim(), q.refresh)
+    let task_id = validate_catalog_id(&q.task_id, "task_id")?;
+    let resp = list_task_media_catalog(&st.coord, task_id, q.refresh)
         .await
         .map_err(bad_request_err)?;
     Ok(Json(resp))
@@ -97,7 +161,9 @@ async fn get_entry_detail(
     Path((task_id, folder_id)): Path<(String, String)>,
     Query(q): Query<EntryDetailQuery>,
 ) -> ApiResult<MediaCatalogEntryDetail> {
-    let detail = get_media_catalog_entry_detail(&st.coord, &task_id, &folder_id, q.refresh)
+    let task_id = validate_catalog_id(&task_id, "task_id")?;
+    let folder_id = validate_catalog_id(&folder_id, "folder_id")?;
+    let detail = get_media_catalog_entry_detail(&st.coord, task_id, folder_id, q.refresh)
         .await
         .map_err(bad_request_err)?;
     Ok(Json(detail))
@@ -107,8 +173,13 @@ async fn upsert_series_override(
     State(st): State<ApiState>,
     Json(req): Json<MediaSeriesOverrideReq>,
 ) -> ApiResult<MediaCatalogEntryDetail> {
-    if req.task_id.trim().is_empty() || req.folder_id.trim().is_empty() {
-        return Err(bad_request_err("task_id 与 folder_id 不能为空"));
+    validate_catalog_id(&req.task_id, "task_id")?;
+    validate_catalog_id(&req.folder_id, "folder_id")?;
+    if req.grouping_mode.len() > 64
+        || req.episode_group_id.len() > MAX_CATALOG_ID_BYTES
+        || req.episode_group_name.len() > 256
+    {
+        return Err(bad_request_err("覆盖配置参数长度超限"));
     }
     let detail = save_media_series_override(&st.coord, &req)
         .await
@@ -120,11 +191,20 @@ async fn migrate_entries(
     State(st): State<ApiState>,
     Json(req): Json<MediaCatalogMigrateReq>,
 ) -> ApiResult<MediaCatalogMigrateResp> {
-    if req.src_task_id.trim().is_empty() || req.dst_task_id.trim().is_empty() {
-        return Err(bad_request_err("必须指定源同步任务和目标同步任务"));
-    }
+    validate_catalog_id(&req.src_task_id, "src_task_id")?;
+    validate_catalog_id(&req.dst_task_id, "dst_task_id")?;
+    validate_optional_safe_rel_path(&req.dst_subpath, "目标子路径")?;
     if req.items.is_empty() {
         return Err(bad_request_err("请至少选择一个待迁移条目"));
+    }
+    if req.items.len() > MAX_CATALOG_BATCH_ITEMS {
+        return Err(bad_request_err(format!(
+            "单次最多迁移 {} 个条目",
+            MAX_CATALOG_BATCH_ITEMS
+        )));
+    }
+    for item in &req.items {
+        validate_catalog_id(&item.folder_id, "folder_id")?;
     }
     let resp = execute_catalog_migration(&st.coord, &req)
         .await
@@ -136,11 +216,16 @@ async fn merge_versions(
     State(st): State<ApiState>,
     Json(req): Json<MergeVersionsReq>,
 ) -> ApiResult<MergeVersionsResp> {
-    if req.task_id.trim().is_empty() || req.target_release_group.trim().is_empty() {
-        return Err(bad_request_err("必须指定同步任务与目标制作组名称"));
-    }
+    validate_catalog_id(&req.task_id, "task_id")?;
+    validate_release_group(&req.target_release_group)?;
     if req.file_ids.is_empty() {
         return Err(bad_request_err("请至少包含一个待重命名文件"));
+    }
+    if req.file_ids.len() > MAX_CATALOG_BATCH_ITEMS {
+        return Err(bad_request_err(format!(
+            "单次最多合并 {} 个文件",
+            MAX_CATALOG_BATCH_ITEMS
+        )));
     }
     let resp = merge_version_filenames(&st.coord, &req)
         .await
@@ -148,7 +233,25 @@ async fn merge_versions(
     Ok(Json(resp))
 }
 
+fn validate_poster_query(q: &PosterQuery) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let task_id = q.task_id.trim();
+    if !task_id.is_empty() {
+        validate_catalog_id(task_id, "task_id")?;
+    }
+    validate_optional_safe_rel_path(&q.rel_path, "rel_path")?;
+    if q.title.trim().len() > MAX_CATALOG_TITLE_BYTES || q.title.chars().any(char::is_control) {
+        return Err(bad_request_err("标题参数无效"));
+    }
+    if q.media_kind.trim().len() > 32 || q.media_kind.chars().any(char::is_control) {
+        return Err(bad_request_err("媒体类型参数无效"));
+    }
+    Ok(())
+}
+
 async fn get_poster(State(st): State<ApiState>, Query(q): Query<PosterQuery>) -> Response {
+    if let Err(err) = validate_poster_query(&q) {
+        return err.into_response();
+    }
     let Ok(cfg) = st.coord.db.load_config() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -173,8 +276,9 @@ async fn get_poster(State(st): State<ApiState>, Query(q): Query<PosterQuery>) ->
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
-        .header(header::CACHE_CONTROL, "public, max-age=1800")
+        .header(header::CACHE_CONTROL, "private, max-age=1800")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, POSTER_CSP)
         .body(Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
@@ -185,21 +289,43 @@ async fn list_rules(State(st): State<ApiState>) -> ApiResult<Vec<MediaMigrationR
         .db
         .list_media_migration_rules()
         .await
-        .map_err(internal_err)?;
+        .map_err(sanitized_internal_err)?;
     Ok(Json(rules))
 }
 
 fn validate_rule(rule: &MediaMigrationRule) -> Result<(), String> {
-    if rule.name.trim().is_empty() {
+    let name = rule.name.trim();
+    if name.is_empty() {
         return Err("规则名称不能为空".to_string());
     }
-    if rule.src_task_id.trim().is_empty() || rule.dst_task_id.trim().is_empty() {
+    if name.chars().count() > MAX_CATALOG_NAME_CHARS || name.chars().any(char::is_control) {
+        return Err("规则名称长度超限或包含控制字符".to_string());
+    }
+    let src_task_id = rule.src_task_id.trim();
+    let dst_task_id = rule.dst_task_id.trim();
+    if src_task_id.is_empty() || dst_task_id.is_empty() {
         return Err("必须选择源同步任务和目标同步任务".to_string());
     }
-    if rule.src_task_id.trim() == rule.dst_task_id.trim() && rule.dst_subpath.trim().is_empty() {
+    if src_task_id.len() > MAX_CATALOG_ID_BYTES
+        || dst_task_id.len() > MAX_CATALOG_ID_BYTES
+        || src_task_id.chars().any(char::is_control)
+        || dst_task_id.chars().any(char::is_control)
+    {
+        return Err("任务 ID 参数无效".to_string());
+    }
+    validate_optional_safe_rel_path(&rule.dst_subpath, "目标子路径").map_err(|(_, body)| {
+        body.0["error"]
+            .as_str()
+            .unwrap_or("目标子路径无效")
+            .to_string()
+    })?;
+    if src_task_id == dst_task_id && rule.dst_subpath.trim().is_empty() {
         return Err("源任务与目标任务相同时，必须指定目标子路径".to_string());
     }
     if !rule.cron_expr.trim().is_empty() {
+        if rule.cron_expr.trim().len() > MAX_CATALOG_ID_BYTES {
+            return Err("Cron 表达式长度超限".to_string());
+        }
         validate_cron_expr(rule.cron_expr.trim()).map_err(|e| format!("Cron 表达式无效: {}", e))?;
     }
     Ok(())
@@ -221,14 +347,14 @@ async fn create_rule(
     rule.id = if rule.id.trim().is_empty() {
         Uuid::new_v4().to_string()
     } else {
-        rule.id.trim().to_string()
+        validate_catalog_id(&rule.id, "id")?.to_string()
     };
     normalize_rule_fields(&mut rule);
     st.coord
         .db
         .upsert_media_migration_rule(&rule)
         .await
-        .map_err(internal_err)?;
+        .map_err(sanitized_internal_err)?;
     Ok(Json(rule))
 }
 
@@ -237,14 +363,15 @@ async fn update_rule(
     Path(id): Path<String>,
     Json(mut rule): Json<MediaMigrationRule>,
 ) -> ApiResult<MediaMigrationRule> {
+    let clean_id = validate_catalog_id(&id, "id")?.to_string();
     validate_rule(&rule).map_err(bad_request_err)?;
-    rule.id = id;
+    rule.id = clean_id;
     normalize_rule_fields(&mut rule);
     st.coord
         .db
         .upsert_media_migration_rule(&rule)
         .await
-        .map_err(internal_err)?;
+        .map_err(sanitized_internal_err)?;
     Ok(Json(rule))
 }
 
@@ -252,16 +379,17 @@ async fn delete_rule(
     State(st): State<ApiState>,
     Path(id): Path<String>,
 ) -> ApiResult<serde_json::Value> {
+    let clean_id = validate_catalog_id(&id, "id")?;
     let deleted = st
         .coord
         .db
-        .delete_media_migration_rule(&id)
+        .delete_media_migration_rule(clean_id)
         .await
-        .map_err(internal_err)?;
+        .map_err(sanitized_internal_err)?;
     if !deleted {
         return Err(err_resp(StatusCode::NOT_FOUND, "自动归档规则不存在"));
     }
-    Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
+    Ok(Json(serde_json::json!({ "deleted": true, "id": clean_id })))
 }
 
 async fn run_rule(
@@ -269,10 +397,93 @@ async fn run_rule(
     Path(id): Path<String>,
     Json(req): Json<RunRuleReq>,
 ) -> ApiResult<RuleEvalReport> {
-    let report = run_media_migration_rule(&st.coord, &id, req.dry_run)
+    let clean_id = validate_catalog_id(&id, "id")?;
+    let report = run_media_migration_rule(&st.coord, clean_id, req.dry_run)
         .await
         .map_err(bad_request_err)?;
     Ok(Json(report))
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_validators_reject_traversal_control_chars_and_oversized_inputs() {
+        assert_eq!(
+            validate_catalog_id("  ", "task_id").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_catalog_id("../etc", "task_id").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_catalog_id(&"a".repeat(MAX_CATALOG_ID_BYTES + 1), "task_id")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        assert_eq!(
+            validate_optional_safe_rel_path("../secret", "rel_path")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_optional_safe_rel_path("Show/../../etc", "rel_path")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_optional_safe_rel_path("/abs/path", "rel_path")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_optional_safe_rel_path("  Archived/2026  ", "dst_subpath").unwrap(),
+            "Archived/2026"
+        );
+
+        assert_eq!(
+            validate_release_group("bad/group").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_release_group("..").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(validate_release_group("SubGroup-A").is_ok());
+
+        let (code, body) = sanitized_internal_err("sqlite error: table secret_kv");
+        assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.0["error"], GENERIC_INTERNAL_ERR_MSG);
+    }
+
+    #[test]
+    fn poster_query_rejects_traversal_and_oversized_title() {
+        let traversal = PosterQuery {
+            task_id: "task-1".into(),
+            rel_path: "../../etc/passwd".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_poster_query(&traversal).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let long_title = PosterQuery {
+            title: "t".repeat(MAX_CATALOG_TITLE_BYTES + 1),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_poster_query(&long_title).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 }
 
 #[cfg(test)]
