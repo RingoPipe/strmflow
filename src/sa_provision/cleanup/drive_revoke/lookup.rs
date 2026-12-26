@@ -1,8 +1,10 @@
 use super::super::{CleanupRunOutput, CleanupTargets};
 use super::report::record_drive_list_error;
+use super::DriveRevokeCtx;
 use crate::models::{DrivePermissionBrief, DriveRecord, GoogleAccount, SaCleanupReq};
+use crate::sa_provision::helpers::select_drives_by_ids;
 use crate::sa_provision::SaProvisionService;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use std::collections::HashSet;
 
 pub(super) struct DriveRevokePlan {
@@ -28,15 +30,7 @@ pub(super) fn select_target_drives(
     drive_ids: &[String],
     all_drives: &[DriveRecord],
 ) -> Vec<DriveRecord> {
-    drive_ids
-        .iter()
-        .filter_map(|did| {
-            all_drives
-                .iter()
-                .find(|d| d.drive_id == did.trim())
-                .cloned()
-        })
-        .collect()
+    select_drives_by_ids(drive_ids, all_drives)
 }
 
 impl SaProvisionService {
@@ -46,16 +40,12 @@ impl SaProvisionService {
         targets: &CleanupTargets<'_>,
     ) -> Result<DriveRevokePlan> {
         let admin_acc = self
-            .db
-            .get_account(req.drive_admin_account_id.trim())
-            .await?
-            .ok_or_else(|| anyhow!("阶段 1（共享盘收回）请选择共享盘管理员账号"))?;
-        if !req.dry_run && admin_acc.read_only_lock {
-            bail!(
-                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
-                admin_acc.name
-            );
-        }
+            .resolve_drive_admin_account(
+                &req.drive_admin_account_id,
+                req.dry_run,
+                "阶段 1（共享盘收回）请选择共享盘管理员账号",
+            )
+            .await?;
         if req.drive_ids.is_empty() {
             bail!("阶段 1（共享盘收回）请至少勾选 1 个目标共享盘");
         }
@@ -72,26 +62,19 @@ impl SaProvisionService {
     pub(super) async fn fetch_matched_drive_permissions(
         &self,
         drv: &DriveRecord,
-        drive_targets: &HashSet<String>,
-        admin_acc: &GoogleAccount,
+        rev_ctx: &DriveRevokeCtx<'_>,
         out: &mut CleanupRunOutput<'_>,
     ) -> Option<Vec<DrivePermissionBrief>> {
-        let perms = match self
-            .gdrive
-            .admin()
-            .list_drive_permissions(admin_acc, &drv.drive_id)
+        match self
+            .list_matched_drive_permissions(rev_ctx.admin_acc, drv, rev_ctx.drive_targets)
             .await
         {
-            Ok(p) => p,
+            Ok(matched) => Some(matched),
             Err(e) => {
                 record_drive_list_error(drv, &e, out);
-                return None;
+                None
             }
-        };
-        Some(crate::gdrive::match_permissions_for_revoke(
-            &perms,
-            drive_targets,
-        ))
+        }
     }
 }
 

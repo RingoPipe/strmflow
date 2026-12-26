@@ -1,4 +1,5 @@
 use crate::models::{DriveRecord, GoogleAccount, SaProvisionRunReport, SaProvisionRunReq};
+use crate::sa_provision::helpers::select_drives_by_ids;
 use crate::sa_provision::SaProvisionService;
 use anyhow::Result;
 use std::collections::HashSet;
@@ -59,15 +60,6 @@ impl SaProvisionService {
         req: &SaProvisionRunReq,
     ) -> Result<Vec<DriveRecord>> {
         let all_drives = self.db.list_drives().await?;
-        Ok(req
-            .drive_ids
-            .iter()
-            .filter_map(|did| {
-                all_drives
-                    .iter()
-                    .find(|d| d.drive_id == did.trim())
-                    .cloned()
-            })
-            .collect())
+        Ok(select_drives_by_ids(&req.drive_ids, &all_drives))
     }
 }

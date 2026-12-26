@@ -591,3 +591,226 @@ async fn test_run_sa_cleanup_totals_and_completion_log_emission() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_run_sa_cleanup_idempotent_rerun_and_stage_input_validation() {
+    let (tmp_dir, db, svc, _runtime) = new_test_service("strmflow_sa_clean_idem_valid");
+
+    db.upsert_account(&make_test_account(
+        "sa_idem_1",
+        "sa_idem_1@demo.iam.gserviceaccount.com",
+        true,
+        "demo",
+    ))
+    .unwrap();
+    db.upsert_pool(&AccountPool {
+        id: "pool_idem".into(),
+        name: "IdemPool".into(),
+        description: String::new(),
+        account_ids: vec!["sa_idem_1".into()],
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 0,
+        cooldown_base_secs: 15,
+        created_at: Utc::now(),
+    })
+    .unwrap();
+
+    // First live cleanup removes the SA and pool.
+    let mut req = blank_cleanup_req();
+    req.dry_run = false;
+    req.pool_id = "pool_idem".into();
+    req.delete_local_sas = true;
+    req.delete_pool = true;
+
+    let first = svc.run_sa_cleanup(&req).await.unwrap();
+    assert_eq!(first.local_sas_deleted, 1);
+    assert!(first.pool_deleted);
+    assert!(first.errors.is_empty());
+
+    // Second identical live cleanup is idempotent with zero errors or mutations.
+    let second = svc.run_sa_cleanup(&req).await.unwrap();
+    assert_eq!(second.local_sas_matched, 0);
+    assert_eq!(second.local_sas_deleted, 0);
+    assert!(!second.pool_will_delete);
+    assert!(!second.pool_deleted);
+    assert!(second.errors.is_empty());
+
+    // Stage-specific input validation errors for missing admin, drives, group, or GCP account.
+    let mut bad_stage1_admin = blank_cleanup_req();
+    bad_stage1_admin.revoke_drive_permissions = true;
+    bad_stage1_admin.drive_admin_account_id = "missing_admin".into();
+    assert!(svc
+        .run_sa_cleanup(&bad_stage1_admin)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("管理员账号"));
+
+    let admin = super::make_oauth_admin("admin_valid", "admin@example.com");
+    db.upsert_account(&admin).unwrap();
+
+    let mut bad_stage1_drives = blank_cleanup_req();
+    bad_stage1_drives.revoke_drive_permissions = true;
+    bad_stage1_drives.drive_admin_account_id = "admin_valid".into();
+    assert!(svc
+        .run_sa_cleanup(&bad_stage1_drives)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("目标共享盘"));
+
+    let mut bad_stage2_group = blank_cleanup_req();
+    bad_stage2_group.remove_from_org_group = true;
+    assert!(svc
+        .run_sa_cleanup(&bad_stage2_group)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("群组邮箱"));
+
+    let mut bad_stage2_admin = blank_cleanup_req();
+    bad_stage2_admin.remove_from_org_group = true;
+    bad_stage2_admin.group_email = "team@example.com".into();
+    bad_stage2_admin.org_group_account_id = "missing_org".into();
+    assert!(svc
+        .run_sa_cleanup(&bad_stage2_admin)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("域名群组管理员"));
+
+    let mut bad_stage3_gcp = blank_cleanup_req();
+    bad_stage3_gcp.delete_gcp_sas = true;
+    bad_stage3_gcp.gcp_account_id = "missing_gcp".into();
+    assert!(svc
+        .run_sa_cleanup(&bad_stage3_gcp)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("GCP"));
+
+    let mut bad_stage3_empty_sas = blank_cleanup_req();
+    bad_stage3_empty_sas.delete_gcp_sas = true;
+    bad_stage3_empty_sas.gcp_account_id = "admin_valid".into();
+    assert!(svc
+        .run_sa_cleanup(&bad_stage3_empty_sas)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Service Account"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_cleanup_individual_sa_mode_preserves_shared_group_on_drive_and_org() {
+    use axum::{
+        extract::Path as AxumPath,
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{delete, get},
+        Json, Router,
+    };
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+
+    let deleted_perms = Arc::new(Mutex::new(Vec::<String>::new()));
+    let org_group_deleted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dp_srv = Arc::clone(&deleted_perms);
+    let ogd_srv = Arc::clone(&org_group_deleted);
+
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:drive_id/permissions",
+            get(|| async {
+                Json(serde_json::json!({
+                    "permissions": [
+                        {
+                            "id": "perm-group",
+                            "type": "group",
+                            "role": "reader",
+                            "emailAddress": "shared-team@example.com"
+                        },
+                        {
+                            "id": "perm-sa-target",
+                            "type": "user",
+                            "role": "reader",
+                            "emailAddress": "sa-indiv@demo.iam.gserviceaccount.com"
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/drive/v3/files/:drive_id/permissions/:perm_id",
+            delete(
+                move |AxumPath((_drive_id, perm_id)): AxumPath<(String, String)>| {
+                    let dp = Arc::clone(&dp_srv);
+                    async move {
+                        dp.lock().push(perm_id);
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                },
+            ),
+        )
+        .route(
+            "/admin/directory/v1/groups/:group_key",
+            delete(move || {
+                let ogd = Arc::clone(&ogd_srv);
+                async move {
+                    ogd.store(true, std::sync::atomic::Ordering::SeqCst);
+                    StatusCode::NO_CONTENT.into_response()
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let (tmp_dir, _db, bdb, gdrive, svc, _runtime) =
+        super::new_mock_http_service("strmflow_clean_indiv_guard", &base_url);
+    let admin = super::make_oauth_admin("admin_ig", "admin@example.com");
+    let sa = make_test_account(
+        "sa_indiv",
+        "sa-indiv@demo.iam.gserviceaccount.com",
+        true,
+        "demo",
+    );
+    bdb.upsert_account(&admin).unwrap();
+    bdb.upsert_account(&sa).unwrap();
+    bdb.upsert_drive(&make_test_drive("drv_ig", "GuardDrive", "admin_ig", "", ""))
+        .unwrap();
+    gdrive.seed_test_access_token("admin_ig", "mock-token");
+
+    let mut req = blank_cleanup_req();
+    req.dry_run = false;
+    req.account_ids = vec!["sa_indiv".into()];
+    req.group_email = "shared-team@example.com".into();
+    req.revoke_drive_permissions = true;
+    req.drive_admin_account_id = "admin_ig".into();
+    req.drive_ids = vec!["drv_ig".into()];
+    req.delete_org_group = true;
+    req.org_group_account_id = "admin_ig".into();
+    req.delete_local_sas = true;
+
+    let report = svc.run_sa_cleanup(&req).await.unwrap();
+    assert!(report.errors.is_empty());
+    assert_eq!(report.drive_matched, 1);
+    assert_eq!(report.drive_revoked, 1);
+    assert_eq!(
+        deleted_perms.lock().clone(),
+        vec!["perm-sa-target".to_string()]
+    );
+    assert!(
+        !org_group_deleted.load(std::sync::atomic::Ordering::SeqCst),
+        "individual SA cleanup must never delete the shared org group"
+    );
+    assert!(!report.org_group_deleted);
+    assert_eq!(report.local_sas_deleted, 1);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

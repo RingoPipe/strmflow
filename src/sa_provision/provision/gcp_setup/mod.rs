@@ -3,7 +3,7 @@ mod pool;
 mod project_apis;
 mod sa_creation;
 
-use self::key_issuance::ChunkKeyOutcome;
+use self::key_issuance::{ChunkKeyOutcome, KeyIssuanceState};
 use super::ProvisionJobCtx;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionRunReq};
 use crate::sa_provision::helpers::gentle_throttle_sleep;
@@ -19,6 +19,12 @@ struct SaCreationBatchCtx<'a> {
     project_id: &'a str,
     total_planned: usize,
     ctx: &'a ProvisionJobCtx<'a>,
+}
+
+struct SaBatchProgress {
+    sa_created_cursor: usize,
+    key_cursor: usize,
+    created_ids: Vec<String>,
 }
 
 impl SaProvisionService {
@@ -49,6 +55,57 @@ impl SaProvisionService {
             return Ok((Vec::new(), false));
         }
 
+        let planned_ids = self
+            .plan_project_sa_ids(req, &gcp_acc, &project_id, sa_count, ctx)
+            .await;
+
+        let batch = SaCreationBatchCtx {
+            gcp_acc: &gcp_acc,
+            project_id: &project_id,
+            total_planned: planned_ids.len(),
+            ctx,
+        };
+        let mut progress = SaBatchProgress {
+            sa_created_cursor: 0,
+            key_cursor: 0,
+            created_ids: Vec::new(),
+        };
+        let mut db_write_failed = false;
+
+        for chunk in planned_ids.chunks(SA_PIPELINE_BATCH_SIZE) {
+            if ctx.ctrl.wait_if_paused_or_cancelled().await {
+                report.cancelled = true;
+                break;
+            }
+            if self
+                .process_sa_creation_chunk(req, &batch, chunk, &mut progress, report)
+                .await
+                == ChunkKeyOutcome::DbWriteFailed
+            {
+                db_write_failed = true;
+                break;
+            }
+            if report.cancelled {
+                break;
+            }
+        }
+
+        if !progress.created_ids.is_empty() {
+            self.attach_created_sas_to_pool(req, &project_id, &progress.created_ids, report)
+                .await?;
+        }
+
+        Ok((progress.created_ids, db_write_failed))
+    }
+
+    async fn plan_project_sa_ids(
+        &self,
+        req: &SaProvisionRunReq,
+        gcp_acc: &GoogleAccount,
+        project_id: &str,
+        sa_count: usize,
+        ctx: &ProvisionJobCtx<'_>,
+    ) -> Vec<String> {
         self.update_job_progress(
             ctx.job_id,
             format!("扫描项目 {} 现有 SA 避免重名...", project_id),
@@ -58,7 +115,7 @@ impl SaProvisionService {
         let existing_sas = self
             .gdrive
             .admin()
-            .list_project_service_accounts(&gcp_acc, &project_id)
+            .list_project_service_accounts(gcp_acc, project_id)
             .await
             .unwrap_or_default();
         let existing_set: HashSet<String> = existing_sas.into_iter().collect();
@@ -80,85 +137,61 @@ impl SaProvisionService {
                 existing_set.len()
             ),
         );
+        planned_ids
+    }
 
-        let batch = SaCreationBatchCtx {
-            gcp_acc: &gcp_acc,
-            project_id: &project_id,
-            total_planned: planned_ids.len(),
-            ctx,
-        };
-        let mut created_ids: Vec<String> = Vec::new();
-        let mut db_write_failed = false;
-        let mut sa_created_cursor = 0usize;
-        let mut key_cursor = 0usize;
-        for chunk in planned_ids.chunks(SA_PIPELINE_BATCH_SIZE) {
-            if ctx.ctrl.wait_if_paused_or_cancelled().await {
-                report.cancelled = true;
-                break;
-            }
-            let pending_keys = self
-                .create_sa_chunk(&batch, chunk, &mut sa_created_cursor, report)
-                .await;
-            if report.cancelled {
-                if !pending_keys.is_empty() {
-                    self.rollback_unpersisted_sas(
-                        &gcp_acc,
-                        &project_id,
-                        &pending_keys,
-                        "任务已取消",
-                        report,
-                    )
-                    .await;
-                }
-                break;
-            }
-            if pending_keys.is_empty() {
-                continue;
-            }
-
-            // Ensure minimum IAM propagation headroom even for small tail batches.
-            let cancelled = if pending_keys.len() <= 3 {
-                gentle_throttle_sleep(1800, 300, Some(ctx.ctrl)).await
-            } else {
-                gentle_throttle_sleep(750, 250, Some(ctx.ctrl)).await
-            };
-            if cancelled {
-                report.cancelled = true;
+    async fn process_sa_creation_chunk(
+        &self,
+        req: &SaProvisionRunReq,
+        batch: &SaCreationBatchCtx<'_>,
+        chunk: &[String],
+        progress: &mut SaBatchProgress,
+        report: &mut SaProvisionRunReport,
+    ) -> ChunkKeyOutcome {
+        let pending_keys = self
+            .create_sa_chunk(batch, chunk, &mut progress.sa_created_cursor, report)
+            .await;
+        if report.cancelled {
+            if !pending_keys.is_empty() {
                 self.rollback_unpersisted_sas(
-                    &gcp_acc,
-                    &project_id,
+                    batch.gcp_acc,
+                    batch.project_id,
                     &pending_keys,
                     "任务已取消",
                     report,
                 )
                 .await;
-                break;
             }
-
-            let chunk_outcome = self
-                .issue_sa_keys_for_chunk(
-                    req,
-                    &batch,
-                    pending_keys,
-                    &mut key_cursor,
-                    &mut created_ids,
-                    report,
-                )
-                .await;
-            if chunk_outcome == ChunkKeyOutcome::DbWriteFailed {
-                db_write_failed = true;
-                break;
-            }
-            if report.cancelled {
-                break;
-            }
+            return ChunkKeyOutcome::Completed;
+        }
+        if pending_keys.is_empty() {
+            return ChunkKeyOutcome::Completed;
         }
 
-        if !created_ids.is_empty() {
-            self.attach_created_sas_to_pool(req, &project_id, &created_ids, report)
-                .await?;
+        // Ensure minimum IAM propagation headroom even for small tail batches.
+        let cancelled = if pending_keys.len() <= 3 {
+            gentle_throttle_sleep(1800, 300, Some(batch.ctx.ctrl)).await
+        } else {
+            gentle_throttle_sleep(750, 250, Some(batch.ctx.ctrl)).await
+        };
+        if cancelled {
+            report.cancelled = true;
+            self.rollback_unpersisted_sas(
+                batch.gcp_acc,
+                batch.project_id,
+                &pending_keys,
+                "任务已取消",
+                report,
+            )
+            .await;
+            return ChunkKeyOutcome::Completed;
         }
 
-        Ok((created_ids, db_write_failed))
+        let mut key_state = KeyIssuanceState {
+            key_cursor: &mut progress.key_cursor,
+            created_ids: &mut progress.created_ids,
+        };
+        self.issue_sa_keys_for_chunk(req, batch, pending_keys, &mut key_state, report)
+            .await
     }
 }

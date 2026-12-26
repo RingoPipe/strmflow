@@ -6,26 +6,30 @@ use super::DriveRevokeCtx;
 use crate::models::{DrivePermissionBrief, DriveRecord};
 use crate::sa_provision::helpers::gentle_throttle_sleep;
 use crate::sa_provision::SaProvisionService;
-use std::collections::HashSet;
+
+struct DrivePermissionTarget<'a> {
+    drv: &'a DriveRecord,
+    perm: DrivePermissionBrief,
+}
 
 impl SaProvisionService {
     pub(super) async fn cleanup_revoke_single_drive(
         &self,
         drv: &DriveRecord,
-        drive_targets: &HashSet<String>,
         rev_ctx: &DriveRevokeCtx<'_>,
         ctx: &CleanupJobCtx<'_>,
         out: &mut CleanupRunOutput<'_>,
     ) {
         let Some(matched) = self
-            .fetch_matched_drive_permissions(drv, drive_targets, rev_ctx.admin_acc, out)
+            .fetch_matched_drive_permissions(drv, rev_ctx, out)
             .await
         else {
             return;
         };
         for perm in matched {
+            let target = DrivePermissionTarget { drv, perm };
             if !self
-                .cleanup_revoke_single_permission(drv, perm, rev_ctx, ctx, out)
+                .cleanup_revoke_single_permission(target, rev_ctx, ctx, out)
                 .await
             {
                 break;
@@ -35,12 +39,12 @@ impl SaProvisionService {
 
     async fn cleanup_revoke_single_permission(
         &self,
-        drv: &DriveRecord,
-        perm: DrivePermissionBrief,
+        target: DrivePermissionTarget<'_>,
         rev_ctx: &DriveRevokeCtx<'_>,
         ctx: &CleanupJobCtx<'_>,
         out: &mut CleanupRunOutput<'_>,
     ) -> bool {
+        let DrivePermissionTarget { drv, perm } = target;
         out.report.drive_matched += 1;
         if rev_ctx.dry_run {
             record_drive_revoke_dry_run(drv, perm, out.report);

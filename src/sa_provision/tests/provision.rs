@@ -672,3 +672,172 @@ async fn test_provision_phase_a_db_write_failure_on_first_sa_skips_phase_b_for_e
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_provision_input_validation_and_direct_sa_partial_drive_failures() {
+    use axum::{
+        extract::Path as AxumPath, http::StatusCode, response::IntoResponse, routing::get, Json,
+        Router,
+    };
+
+    let created_on_drives = Arc::new(Mutex::new(Vec::<String>::new()));
+    let cod_srv = Arc::clone(&created_on_drives);
+
+    let app = Router::new()
+        .route(
+            "/drive/v3/drives/:drive_id",
+            get(|AxumPath(drive_id): AxumPath<String>| async move {
+                let can_manage = drive_id != "drv_no_admin";
+                Json(serde_json::json!({
+                    "id": drive_id,
+                    "capabilities": { "canManageMembers": can_manage },
+                    "restrictions": { "domainUsersOnly": false }
+                }))
+            }),
+        )
+        .route(
+            "/drive/v3/files/:drive_id/permissions",
+            get(|AxumPath(drive_id): AxumPath<String>| async move {
+                if drive_id == "drv_full" {
+                    let perms: Vec<serde_json::Value> = (0..595)
+                        .map(|i| {
+                            serde_json::json!({
+                                "id": format!("p-{}", i),
+                                "type": "user",
+                                "role": "reader",
+                                "emailAddress": format!("u{}@example.com", i)
+                            })
+                        })
+                        .collect();
+                    return Json(serde_json::json!({ "permissions": perms }));
+                }
+                Json(serde_json::json!({ "permissions": [] }))
+            })
+            .post(move |AxumPath(drive_id): AxumPath<String>| {
+                let cod = Arc::clone(&cod_srv);
+                async move {
+                    cod.lock().push(drive_id);
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "id": "perm-new" })),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let (tmp_dir, _db, bdb, gdrive, svc, _runtime) =
+        new_mock_http_service("strmflow_prov_direct_partial", &base_url);
+    let rw_admin = make_oauth_admin("rw_adm", "admin@example.com");
+    let mut ro_admin = make_oauth_admin("ro_adm", "ro@example.com");
+    ro_admin.read_only_lock = true;
+    let sa = make_test_account("sa_p", "sa-p@demo.iam.gserviceaccount.com", true, "demo");
+    for a in [&rw_admin, &ro_admin, &sa] {
+        bdb.upsert_account(a).unwrap();
+    }
+    for (id, name) in [
+        ("drv_no_admin", "NoAdminDrive"),
+        ("drv_full", "FullDrive"),
+        ("drv_good", "GoodDrive"),
+    ] {
+        bdb.upsert_drive(&make_test_drive(id, name, "rw_adm", "", ""))
+            .unwrap();
+    }
+    gdrive.seed_test_access_token("rw_adm", "mock-token");
+    gdrive.seed_test_access_token("sa_p", "mock-token");
+
+    // Phase A rejects a Service Account as gcp_account_id.
+    let mut bad_gcp = blank_provision_req("generate_only");
+    bad_gcp.generate_sas = true;
+    bad_gcp.gcp_account_id = "sa_p".into();
+    assert!(svc
+        .run_sa_provision(&bad_gcp)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("人类 OAuth"));
+
+    // Phase B direct_sa rejects missing drives, missing SAs, and read-only admin.
+    let mut no_drives = blank_provision_req("direct_sa");
+    no_drives.account_ids = vec!["sa_p".into()];
+    no_drives.drive_admin_account_id = "rw_adm".into();
+    assert!(svc
+        .run_sa_provision(&no_drives)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("目标共享盘"));
+
+    let mut no_sas = blank_provision_req("direct_sa");
+    no_sas.drive_ids = vec!["drv_good".into()];
+    no_sas.drive_admin_account_id = "rw_adm".into();
+    assert!(svc
+        .run_sa_provision(&no_sas)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Service Account"));
+
+    let mut ro_direct = blank_provision_req("direct_sa");
+    ro_direct.account_ids = vec!["sa_p".into()];
+    ro_direct.drive_ids = vec!["drv_good".into()];
+    ro_direct.drive_admin_account_id = "ro_adm".into();
+    assert!(svc
+        .run_sa_provision(&ro_direct)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("只读保护"));
+
+    // Phase B org_group rejects empty group_email and missing org admin.
+    let bad_org_email = blank_provision_req("org_group");
+    assert!(svc
+        .run_sa_provision(&bad_org_email)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("群组邮箱"));
+
+    let mut bad_org_admin = blank_provision_req("org_group");
+    bad_org_admin.group_email = "sa@example.com".into();
+    bad_org_admin.org_group_account_id = "missing_org".into();
+    assert!(svc
+        .run_sa_provision(&bad_org_admin)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("域名群组管理员"));
+
+    // Direct SA partial failure: canManageMembers=false and 600-member headroom errors isolate cleanly while GoodDrive succeeds.
+    let mut partial_req = blank_provision_req("direct_sa");
+    partial_req.account_ids = vec!["sa_p".into()];
+    partial_req.drive_admin_account_id = "rw_adm".into();
+    partial_req.drive_ids = vec!["drv_no_admin".into(), "drv_full".into(), "drv_good".into()];
+    let report = svc.run_sa_provision(&partial_req).await.unwrap();
+    assert_eq!(report.drive_perms_created, 1);
+    assert_eq!(
+        created_on_drives.lock().clone(),
+        vec!["drv_good".to_string()]
+    );
+    assert!(report
+        .steps
+        .iter()
+        .any(|s| s.stage == "drive_check" && !s.ok && s.message.contains("NoAdminDrive")));
+    assert!(report
+        .steps
+        .iter()
+        .any(|s| s.stage == "headroom" && !s.ok && s.message.contains("FullDrive")));
+    assert!(report
+        .steps
+        .iter()
+        .any(|s| s.stage == "direct_sa" && s.ok && s.message.contains("GoodDrive")));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

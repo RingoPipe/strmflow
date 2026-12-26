@@ -1,26 +1,7 @@
 use super::super::CleanupRunOutput;
 use super::DriveRevokeCtx;
-use crate::models::{
-    DrivePermissionBrief, DriveRecord, SaCleanupReport, SaProvisionStepLog, SaRevokeItem,
-};
-
-fn build_revoke_item(
-    drv: &DriveRecord,
-    perm: DrivePermissionBrief,
-    revoked: bool,
-    error: String,
-) -> SaRevokeItem {
-    SaRevokeItem {
-        drive_id: drv.drive_id.clone(),
-        drive_name: drv.drive_name.clone(),
-        permission_id: perm.id,
-        perm_type: perm.perm_type,
-        email: perm.email_address,
-        role: perm.role,
-        revoked,
-        error,
-    }
-}
+use crate::models::{DrivePermissionBrief, DriveRecord, SaCleanupReport, SaProvisionStepLog};
+use crate::sa_provision::helpers::build_revoke_item;
 
 pub(super) fn record_drive_list_error(
     drv: &DriveRecord,
@@ -173,8 +154,10 @@ mod tests {
             failure_tracker: &mut tracker,
             report: &mut report,
         };
+        let drive_targets = std::collections::HashSet::new();
         let rev_ctx = DriveRevokeCtx {
             admin_acc: &admin,
+            drive_targets: &drive_targets,
             ge_trimmed: "group@example.com",
             is_individual_sa_mode: false,
             dry_run: false,

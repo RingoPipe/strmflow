@@ -1,11 +1,19 @@
 use crate::models::{
-    DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRevokeReport,
-    SaProvisionRevokeReq, SaRevokeItem,
+    DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRevokeReport, SaProvisionRevokeReq,
 };
-use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::helpers::{
+    build_revoke_item, gentle_throttle_sleep, select_drives_by_ids,
+};
 use crate::sa_provision::SaProvisionService;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use std::collections::HashSet;
+
+#[derive(Clone, Copy)]
+struct DriveRevokeRunCtx<'a> {
+    admin_acc: &'a GoogleAccount,
+    target_emails: &'a HashSet<String>,
+    dry_run: bool,
+}
 
 impl SaProvisionService {
     /// Preview (`dry_run: true`) or execute (`dry_run: false`) revocation of ONLY the target pool SAs
@@ -15,16 +23,12 @@ impl SaProvisionService {
         req: &SaProvisionRevokeReq,
     ) -> Result<SaProvisionRevokeReport> {
         let admin_acc = self
-            .db
-            .get_account(req.drive_admin_account_id.trim())
-            .await?
-            .ok_or_else(|| anyhow!("请选择共享盘管理员账号"))?;
-        if !req.dry_run && admin_acc.read_only_lock {
-            bail!(
-                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
-                admin_acc.name
-            );
-        }
+            .resolve_drive_admin_account(
+                &req.drive_admin_account_id,
+                req.dry_run,
+                "请选择共享盘管理员账号",
+            )
+            .await?;
         if req.drive_ids.is_empty() {
             bail!("请至少选择 1 个目标共享盘");
         }
@@ -35,31 +39,21 @@ impl SaProvisionService {
         }
 
         let all_drives = self.db.list_drives().await?;
-        let target_drives: Vec<DriveRecord> = req
-            .drive_ids
-            .iter()
-            .filter_map(|did| {
-                all_drives
-                    .iter()
-                    .find(|d| d.drive_id == did.trim())
-                    .cloned()
-            })
-            .collect();
+        let target_drives = select_drives_by_ids(&req.drive_ids, &all_drives);
 
         let mut report = SaProvisionRevokeReport {
             dry_run: req.dry_run,
             ..Default::default()
         };
 
+        let run_ctx = DriveRevokeRunCtx {
+            admin_acc: &admin_acc,
+            target_emails: &target_emails,
+            dry_run: req.dry_run,
+        };
         for drv in &target_drives {
-            self.revoke_permissions_on_drive(
-                &admin_acc,
-                drv,
-                &target_emails,
-                req.dry_run,
-                &mut report,
-            )
-            .await;
+            self.revoke_permissions_on_drive(drv, &run_ctx, &mut report)
+                .await;
         }
 
         // Refresh cached drive roles after live revocation
@@ -92,53 +86,24 @@ impl SaProvisionService {
         &self,
         req: &SaProvisionRevokeReq,
     ) -> Result<(HashSet<String>, Vec<GoogleAccount>)> {
+        let (_, target_sa_accounts, mut target_emails) = self
+            .resolve_pool_and_sa_targets(&req.pool_id, &req.account_ids)
+            .await?;
         let group_email = req.group_email.trim().to_lowercase();
-        let pool_id = req.pool_id.trim().to_string();
-        let initial_acc_ids = req.account_ids.clone();
-        self.db
-            .run_blocking(move |db| {
-                let mut target_emails: HashSet<String> = HashSet::new();
-                let mut target_sa_accounts: Vec<GoogleAccount> = Vec::new();
-                if !group_email.is_empty() {
-                    target_emails.insert(group_email);
-                }
-
-                let mut acc_ids: Vec<String> = initial_acc_ids;
-                if !pool_id.is_empty() {
-                    if let Some(pool) = db.get_pool(&pool_id)? {
-                        for aid in pool.account_ids {
-                            if !acc_ids.contains(&aid) {
-                                acc_ids.push(aid);
-                            }
-                        }
-                    }
-                }
-                for aid in &acc_ids {
-                    if let Some(acc) = db.get_account(aid.trim())? {
-                        // Safety guard: strictly match Service Accounts from pools/ids, never personal Gmail owners
-                        if acc.is_service_account() && !acc.email.trim().is_empty() {
-                            target_emails.insert(acc.email.trim().to_lowercase());
-                            target_sa_accounts.push(acc);
-                        }
-                    }
-                }
-                Ok((target_emails, target_sa_accounts))
-            })
-            .await
+        if !group_email.is_empty() {
+            target_emails.insert(group_email);
+        }
+        Ok((target_emails, target_sa_accounts))
     }
 
     async fn revoke_permissions_on_drive(
         &self,
-        admin_acc: &GoogleAccount,
         drv: &DriveRecord,
-        target_emails: &HashSet<String>,
-        dry_run: bool,
+        ctx: &DriveRevokeRunCtx<'_>,
         report: &mut SaProvisionRevokeReport,
     ) {
-        let perms = match self
-            .gdrive
-            .admin()
-            .list_drive_permissions(admin_acc, &drv.drive_id)
+        let matched = match self
+            .list_matched_drive_permissions(ctx.admin_acc, drv, ctx.target_emails)
             .await
         {
             Ok(p) => p,
@@ -149,54 +114,37 @@ impl SaProvisionService {
                 return;
             }
         };
-        let matched = crate::gdrive::match_permissions_for_revoke(&perms, target_emails);
-        for p in matched {
-            self.revoke_single_permission(admin_acc, drv, p, dry_run, report)
-                .await;
+        for perm in matched {
+            self.revoke_single_permission(drv, perm, ctx, report).await;
         }
     }
 
     async fn revoke_single_permission(
         &self,
-        admin_acc: &GoogleAccount,
         drv: &DriveRecord,
         perm: DrivePermissionBrief,
-        dry_run: bool,
+        ctx: &DriveRevokeRunCtx<'_>,
         report: &mut SaProvisionRevokeReport,
     ) {
         report.matched += 1;
-        if dry_run {
-            report.items.push(SaRevokeItem {
-                drive_id: drv.drive_id.clone(),
-                drive_name: drv.drive_name.clone(),
-                permission_id: perm.id,
-                perm_type: perm.perm_type,
-                email: perm.email_address,
-                role: perm.role,
-                revoked: false,
-                error: String::new(),
-            });
+        if ctx.dry_run {
+            report
+                .items
+                .push(build_revoke_item(drv, perm, false, String::new()));
             return;
         }
 
         match self
             .gdrive
             .admin()
-            .delete_drive_permission(admin_acc, &drv.drive_id, &perm.id)
+            .delete_drive_permission(ctx.admin_acc, &drv.drive_id, &perm.id)
             .await
         {
             Ok(()) => {
                 report.revoked += 1;
-                report.items.push(SaRevokeItem {
-                    drive_id: drv.drive_id.clone(),
-                    drive_name: drv.drive_name.clone(),
-                    permission_id: perm.id,
-                    perm_type: perm.perm_type,
-                    email: perm.email_address,
-                    role: perm.role,
-                    revoked: true,
-                    error: String::new(),
-                });
+                report
+                    .items
+                    .push(build_revoke_item(drv, perm, true, String::new()));
             }
             Err(e) => {
                 let emsg = e.to_string();
@@ -204,16 +152,7 @@ impl SaProvisionService {
                     "从「{}」收回 {} 失败: {}",
                     drv.drive_name, perm.email_address, emsg
                 ));
-                report.items.push(SaRevokeItem {
-                    drive_id: drv.drive_id.clone(),
-                    drive_name: drv.drive_name.clone(),
-                    permission_id: perm.id,
-                    perm_type: perm.perm_type,
-                    email: perm.email_address,
-                    role: perm.role,
-                    revoked: false,
-                    error: emsg,
-                });
+                report.items.push(build_revoke_item(drv, perm, false, emsg));
             }
         }
         gentle_throttle_sleep(750, 200, None).await;

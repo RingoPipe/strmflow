@@ -7,10 +7,12 @@ use super::{CleanupJobCtx, CleanupRunOutput, CleanupTargets};
 use crate::models::{GoogleAccount, SaCleanupReq};
 use crate::sa_provision::SaProvisionService;
 use anyhow::Result;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
 pub(super) struct DriveRevokeCtx<'a> {
     pub(super) admin_acc: &'a GoogleAccount,
+    pub(super) drive_targets: &'a HashSet<String>,
     pub(super) ge_trimmed: &'a str,
     pub(super) is_individual_sa_mode: bool,
     pub(super) dry_run: bool,
@@ -29,6 +31,7 @@ impl SaProvisionService {
 
         let rev_ctx = DriveRevokeCtx {
             admin_acc: &plan.admin_acc,
+            drive_targets: &plan.drive_targets,
             ge_trimmed: targets.ge_trimmed,
             is_individual_sa_mode: targets.is_individual_sa_mode,
             dry_run: req.dry_run,
@@ -44,7 +47,7 @@ impl SaProvisionService {
                 d_idx,
                 Some(plan.target_drives.len()),
             );
-            self.cleanup_revoke_single_drive(drv, &plan.drive_targets, &rev_ctx, ctx, out)
+            self.cleanup_revoke_single_drive(drv, &rev_ctx, ctx, out)
                 .await;
         }
 
