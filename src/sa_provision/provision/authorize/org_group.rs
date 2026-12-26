@@ -1,21 +1,29 @@
 use super::super::ProvisionJobCtx;
 use super::group_grant::GroupDriveGrantSpec;
-use crate::models::{
-    DriveRecord, GoogleAccount, SaProvisionRunReport, SaProvisionRunReq, SaProvisionStepLog,
-};
+use super::PhaseBAuthorizeCtx;
+use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionStepLog};
 use crate::sa_provision::helpers::gentle_throttle_sleep;
 use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 
+struct OrgGroupSyncTarget<'a> {
+    org_acc: &'a GoogleAccount,
+    group_email: &'a str,
+    cloud_identity_res: Option<&'a str>,
+}
+
 impl SaProvisionService {
     pub(super) async fn provision_phase_b_org_group(
         &self,
-        req: &SaProvisionRunReq,
-        norm_role: &str,
-        target_drives: &[DriveRecord],
-        ctx: &ProvisionJobCtx<'_>,
+        phase: &PhaseBAuthorizeCtx<'_>,
         report: &mut SaProvisionRunReport,
     ) -> Result<bool> {
+        let PhaseBAuthorizeCtx {
+            req,
+            norm_role,
+            target_drives,
+            ctx,
+        } = *phase;
         let ge = req.group_email.trim();
         if ge.is_empty() {
             bail!("域名组织群组模式必须填写目标群组邮箱（例如 sa-pool@your-domain.com）");
@@ -48,8 +56,12 @@ impl SaProvisionService {
             message: format!("域名群组 {} 已就绪 ({})", ge, group_handle),
         });
 
-        self.sync_org_group_members(&org_acc, ge, ci_res, ctx, report)
-            .await;
+        let sync_target = OrgGroupSyncTarget {
+            org_acc: &org_acc,
+            group_email: ge,
+            cloud_identity_res: ci_res,
+        };
+        self.sync_org_group_members(&sync_target, ctx, report).await;
 
         if report.cancelled {
             return Ok(false);
@@ -71,16 +83,8 @@ impl SaProvisionService {
         }
 
         let admin_acc = self
-            .db
-            .get_account(admin_id)
-            .await?
-            .ok_or_else(|| anyhow!("共享盘管理员账号不存在"))?;
-        if admin_acc.read_only_lock {
-            bail!(
-                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
-                admin_acc.name
-            );
-        }
+            .resolve_drive_admin_account(admin_id, false, "共享盘管理员账号不存在")
+            .await?;
         self.grant_group_to_drives(
             &admin_acc,
             target_drives,
@@ -99,9 +103,7 @@ impl SaProvisionService {
 
     async fn sync_org_group_members(
         &self,
-        org_acc: &GoogleAccount,
-        ge: &str,
-        ci_res: Option<&str>,
+        target: &OrgGroupSyncTarget<'_>,
         ctx: &ProvisionJobCtx<'_>,
         report: &mut SaProvisionRunReport,
     ) {
@@ -120,7 +122,12 @@ impl SaProvisionService {
             match self
                 .gdrive
                 .admin()
-                .org_add_group_member(org_acc, ge, ci_res, email)
+                .org_add_group_member(
+                    target.org_acc,
+                    target.group_email,
+                    target.cloud_identity_res,
+                    email,
+                )
                 .await
             {
                 Ok(true) => {
@@ -145,7 +152,7 @@ impl SaProvisionService {
             ok: true,
             message: format!(
                 "域名群组 {} 成员同步完成：新增 {}，已存在跳过 {}",
-                ge, report.group_members_added, report.group_members_skipped
+                target.group_email, report.group_members_added, report.group_members_skipped
             ),
         });
     }

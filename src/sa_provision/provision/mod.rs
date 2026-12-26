@@ -4,6 +4,7 @@ mod gcp_setup;
 mod role_refresh;
 mod targets;
 
+use self::authorize::PhaseBAuthorizeCtx;
 pub(crate) use self::context::resolve_provision_auth_mode;
 use self::context::{init_provision_report, provision_action_label, ProvisionJobCtx};
 use crate::models::{SaProvisionRunReport, SaProvisionRunReq};
@@ -70,15 +71,14 @@ impl SaProvisionService {
         let granted_any_drive = if abort_after_phase_a {
             false
         } else {
-            self.provision_phase_b_authorize(
+            let phase_b = PhaseBAuthorizeCtx {
                 req,
-                &auth_mode,
                 norm_role,
-                &target_drives,
-                &ctx,
-                &mut report,
-            )
-            .await?
+                target_drives: &target_drives,
+                ctx: &ctx,
+            };
+            self.provision_phase_b_authorize(&auth_mode, &phase_b, &mut report)
+                .await?
         };
 
         // Phase C: Auto-Refresh Real Drive Role Cache

@@ -2,9 +2,16 @@ mod drive;
 mod permission;
 
 use super::super::ProvisionJobCtx;
-use crate::models::{DrivePermissionBrief, DriveRecord, SaProvisionRunReport, SaProvisionRunReq};
+use super::PhaseBAuthorizeCtx;
+use crate::models::{DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRunReport};
 use crate::sa_provision::SaProvisionService;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
+
+struct DirectSaDriveCtx<'a> {
+    admin_acc: &'a GoogleAccount,
+    norm_role: &'a str,
+    ctx: &'a ProvisionJobCtx<'a>,
+}
 
 struct DirectSaDriveProgress {
     total_ops: usize,
@@ -28,12 +35,15 @@ struct DriveDirectSaCounters {
 impl SaProvisionService {
     pub(super) async fn provision_phase_b_direct_sa(
         &self,
-        req: &SaProvisionRunReq,
-        norm_role: &str,
-        target_drives: &[DriveRecord],
-        ctx: &ProvisionJobCtx<'_>,
+        phase: &PhaseBAuthorizeCtx<'_>,
         report: &mut SaProvisionRunReport,
     ) -> Result<bool> {
+        let PhaseBAuthorizeCtx {
+            req,
+            norm_role,
+            target_drives,
+            ctx,
+        } = *phase;
         if target_drives.is_empty() {
             bail!("管理员直加 SA 模式请至少勾选 1 个目标共享盘");
         }
@@ -41,17 +51,18 @@ impl SaProvisionService {
             bail!("没有可供授权的 Service Account 邮箱");
         }
         let admin_acc = self
-            .db
-            .get_account(req.drive_admin_account_id.trim())
-            .await?
-            .ok_or_else(|| anyhow!("请选择共享盘管理员 OAuth 账号"))?;
-        if admin_acc.read_only_lock {
-            bail!(
-                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
-                admin_acc.name
-            );
-        }
+            .resolve_drive_admin_account(
+                &req.drive_admin_account_id,
+                false,
+                "请选择共享盘管理员 OAuth 账号",
+            )
+            .await?;
 
+        let direct_ctx = DirectSaDriveCtx {
+            admin_acc: &admin_acc,
+            norm_role,
+            ctx,
+        };
         let mut progress = DirectSaDriveProgress {
             total_ops: target_drives.len() * report.target_sa_emails.len(),
             done_ops: 0,
@@ -64,14 +75,7 @@ impl SaProvisionService {
                 break;
             }
             if self
-                .provision_direct_sa_on_drive(
-                    &admin_acc,
-                    drv,
-                    norm_role,
-                    &mut progress,
-                    ctx,
-                    report,
-                )
+                .provision_direct_sa_on_drive(drv, &direct_ctx, &mut progress, report)
                 .await
             {
                 granted_any = true;

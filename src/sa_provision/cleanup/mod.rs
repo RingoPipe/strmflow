@@ -7,6 +7,7 @@ mod reporting;
 mod targets;
 
 use self::context::{CleanupFailureTracker, CleanupJobCtx, CleanupRunOutput, CleanupTargets};
+use self::local_records::LocalCleanupInput;
 use self::reporting::init_cleanup_report;
 use self::targets::{is_individual_sa_mode, validate_cleanup_req};
 use crate::models::{SaCleanupReport, SaCleanupReq};
@@ -83,15 +84,15 @@ impl SaProvisionService {
 
         // Local StrmFlow record cleanup
         if !report.cancelled && (req.delete_local_sas || req.delete_pool) {
-            self.cleanup_stage_4_local_records(
+            let local_input = LocalCleanupInput {
                 req,
-                pool_opt.as_ref(),
+                pool_opt: pool_opt.as_ref(),
                 is_individual_sa_mode,
-                &target_sa_accounts,
-                &failure_tracker,
-                &mut report,
-            )
-            .await?;
+                target_sa_accounts: &target_sa_accounts,
+                failure_tracker: &failure_tracker,
+            };
+            self.cleanup_stage_4_local_records(&local_input, &mut report)
+                .await?;
         }
 
         self.finalize_cleanup_report(req.dry_run, t0, &mut report);

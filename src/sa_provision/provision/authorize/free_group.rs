@@ -1,18 +1,21 @@
-use super::super::ProvisionJobCtx;
 use super::group_grant::GroupDriveGrantSpec;
-use crate::models::{DriveRecord, SaProvisionRunReport, SaProvisionRunReq, SaProvisionStepLog};
+use super::PhaseBAuthorizeCtx;
+use crate::models::{SaProvisionRunReport, SaProvisionStepLog};
 use crate::sa_provision::SaProvisionService;
-use anyhow::{anyhow, bail, Result};
+use anyhow::Result;
 
 impl SaProvisionService {
     pub(super) async fn provision_phase_b_free_group(
         &self,
-        req: &SaProvisionRunReq,
-        norm_role: &str,
-        target_drives: &[DriveRecord],
-        ctx: &ProvisionJobCtx<'_>,
+        phase: &PhaseBAuthorizeCtx<'_>,
         report: &mut SaProvisionRunReport,
     ) -> Result<bool> {
+        let PhaseBAuthorizeCtx {
+            req,
+            norm_role,
+            target_drives,
+            ctx,
+        } = *phase;
         let ge = req.group_email.trim();
         report.steps.push(SaProvisionStepLog {
             stage: "free_group_copy".into(),
@@ -45,16 +48,8 @@ impl SaProvisionService {
         }
 
         let admin_acc = self
-            .db
-            .get_account(admin_id)
-            .await?
-            .ok_or_else(|| anyhow!("所选共享盘管理员账号不存在"))?;
-        if admin_acc.read_only_lock {
-            bail!(
-                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
-                admin_acc.name
-            );
-        }
+            .resolve_drive_admin_account(admin_id, false, "所选共享盘管理员账号不存在")
+            .await?;
         self.grant_group_to_drives(
             &admin_acc,
             target_drives,

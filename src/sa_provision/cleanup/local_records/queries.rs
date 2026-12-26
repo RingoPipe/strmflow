@@ -1,5 +1,6 @@
 use super::super::CleanupFailureTracker;
-use crate::models::{AccountPool, DriveRecord, GoogleAccount, LocalSaCleanupItem, SaCleanupReq};
+use super::LocalCleanupInput;
+use crate::models::{AccountPool, DriveRecord, GoogleAccount, LocalSaCleanupItem};
 use crate::sa_provision::SaProvisionService;
 use anyhow::Result;
 use std::collections::HashSet;
@@ -99,22 +100,19 @@ pub(super) fn plan_local_sa_deletions(
 }
 
 pub(super) fn plan_pool_deletion(
-    req: &SaCleanupReq,
-    pool_opt: Option<&AccountPool>,
-    is_individual_sa_mode: bool,
+    input: &LocalCleanupInput<'_>,
     snapshot: &LocalCleanupSnapshot,
-    failure_tracker: &CleanupFailureTracker,
     sa_outcome: &LocalSaCleanupOutcome,
 ) -> PoolDeletionPlan {
-    let target_pid = req.pool_id.trim();
+    let target_pid = input.req.pool_id.trim();
     let pool_blocked_by_upstream =
-        failure_tracker.blocks_pool_deletion() || sa_outcome.retained_blocked > 0;
+        input.failure_tracker.blocks_pool_deletion() || sa_outcome.retained_blocked > 0;
     let mut will_delete = false;
     let mut unbound_drives = Vec::new();
     let mut skipped_due_to_upstream = false;
     let mut skipped_due_to_local_error = false;
 
-    if req.delete_pool && pool_opt.is_some() && !is_individual_sa_mode {
+    if input.req.delete_pool && input.pool_opt.is_some() && !input.is_individual_sa_mode {
         if pool_blocked_by_upstream {
             skipped_due_to_upstream = true;
         } else if sa_outcome.delete_failed {
@@ -276,12 +274,16 @@ mod tests {
             retained_blocked: 0,
             delete_failed: false,
         };
+        let default_tracker = CleanupFailureTracker::default();
         let clean = plan_pool_deletion(
-            &req,
-            Some(&pool),
-            false,
+            &super::LocalCleanupInput {
+                req: &req,
+                pool_opt: Some(&pool),
+                is_individual_sa_mode: false,
+                target_sa_accounts: &[],
+                failure_tracker: &default_tracker,
+            },
             &snapshot,
-            &CleanupFailureTracker::default(),
             &ok_outcome,
         );
         assert!(clean.will_delete);
@@ -292,22 +294,28 @@ mod tests {
         let mut upstream_tracker = CleanupFailureTracker::default();
         upstream_tracker.block_pool();
         let blocked_up = plan_pool_deletion(
-            &req,
-            Some(&pool),
-            false,
+            &super::LocalCleanupInput {
+                req: &req,
+                pool_opt: Some(&pool),
+                is_individual_sa_mode: false,
+                target_sa_accounts: &[],
+                failure_tracker: &upstream_tracker,
+            },
             &snapshot,
-            &upstream_tracker,
             &ok_outcome,
         );
         assert!(!blocked_up.will_delete);
         assert!(blocked_up.skipped_due_to_upstream);
 
         let failed_local = plan_pool_deletion(
-            &req,
-            Some(&pool),
-            false,
+            &super::LocalCleanupInput {
+                req: &req,
+                pool_opt: Some(&pool),
+                is_individual_sa_mode: false,
+                target_sa_accounts: &[],
+                failure_tracker: &default_tracker,
+            },
             &snapshot,
-            &CleanupFailureTracker::default(),
             &LocalSaCleanupOutcome {
                 retained_blocked: 0,
                 delete_failed: true,
@@ -317,11 +325,14 @@ mod tests {
         assert!(failed_local.skipped_due_to_local_error);
 
         let indiv = plan_pool_deletion(
-            &req,
-            Some(&pool),
-            true,
+            &super::LocalCleanupInput {
+                req: &req,
+                pool_opt: Some(&pool),
+                is_individual_sa_mode: true,
+                target_sa_accounts: &[],
+                failure_tracker: &default_tracker,
+            },
             &snapshot,
-            &CleanupFailureTracker::default(),
             &ok_outcome,
         );
         assert!(!indiv.will_delete);

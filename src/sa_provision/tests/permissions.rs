@@ -615,3 +615,198 @@ async fn test_revoke_and_group_helpers_input_validation_and_free_group_history()
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_revoke_sa_drive_permissions_partial_failure_and_idempotency() {
+    use super::new_mock_http_service;
+    use axum::{
+        extract::Path as AxumPath,
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{delete, get},
+        Json, Router,
+    };
+    use parking_lot::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let delete_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+    let revoked_perm = Arc::new(AtomicBool::new(false));
+    let dh_srv = Arc::clone(&delete_hits);
+    let rp_srv = Arc::clone(&revoked_perm);
+
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:drive_id/permissions",
+            get(move |AxumPath(drive_id): AxumPath<String>| {
+                let rp = Arc::clone(&rp_srv);
+                async move {
+                    if drive_id == "drv_err" {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({"error": {"message": "list_boom"}})),
+                        )
+                            .into_response();
+                    }
+                    let perms = if rp.load(Ordering::SeqCst) {
+                        serde_json::json!([
+                            {
+                                "id": "perm-owner",
+                                "type": "user",
+                                "role": "organizer",
+                                "emailAddress": "owner@gmail.com"
+                            }
+                        ])
+                    } else {
+                        serde_json::json!([
+                            {
+                                "id": "perm-owner",
+                                "type": "user",
+                                "role": "organizer",
+                                "emailAddress": "owner@gmail.com"
+                            },
+                            {
+                                "id": "perm-sa1",
+                                "type": "user",
+                                "role": "reader",
+                                "emailAddress": "sa-p1@demo.iam.gserviceaccount.com"
+                            },
+                            {
+                                "id": "perm-sa2",
+                                "type": "user",
+                                "role": "reader",
+                                "emailAddress": "sa-p2@demo.iam.gserviceaccount.com"
+                            }
+                        ])
+                    };
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "permissions": perms })),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/files/:drive_id/permissions/:perm_id",
+            delete(
+                move |AxumPath((drive_id, perm_id)): AxumPath<(String, String)>| {
+                    let dh = Arc::clone(&dh_srv);
+                    async move {
+                        dh.lock().push(format!("{}:{}", drive_id, perm_id));
+                        if perm_id == "perm-sa2" {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                Json(
+                                    serde_json::json!({"error": {"message": "perm_delete_denied"}}),
+                                ),
+                            )
+                                .into_response();
+                        }
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                },
+            ),
+        )
+        .route(
+            "/drive/v3/drives/:drive_id",
+            get(|| async {
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({"error": {"message": "no_access"}})),
+                )
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let (tmp_dir, _db, bdb, gdrive, svc, runtime) =
+        new_mock_http_service("strmflow_revoke_partial_idem", &base_url);
+    let admin = super::make_oauth_admin("admin_rp", "admin@example.com");
+    let sa1 = make_test_account("sa_p1", "sa-p1@demo.iam.gserviceaccount.com", true, "demo");
+    let sa2 = make_test_account("sa_p2", "sa-p2@demo.iam.gserviceaccount.com", true, "demo");
+    for a in [&admin, &sa1, &sa2] {
+        bdb.upsert_account(a).unwrap();
+    }
+    bdb.upsert_drive(&make_test_drive(
+        "drv_err",
+        "BrokenDrive",
+        "admin_rp",
+        "",
+        "",
+    ))
+    .unwrap();
+    bdb.upsert_drive(&make_test_drive(
+        "drv_ok",
+        "PartialDrive",
+        "admin_rp",
+        "",
+        "",
+    ))
+    .unwrap();
+    gdrive.seed_test_access_token("admin_rp", "mock-token");
+    gdrive.seed_test_access_token("sa_p1", "mock-token");
+    gdrive.seed_test_access_token("sa_p2", "mock-token");
+
+    let req = SaProvisionRevokeReq {
+        drive_admin_account_id: "admin_rp".into(),
+        drive_ids: vec!["drv_err".into(), "drv_ok".into()],
+        pool_id: String::new(),
+        account_ids: vec!["sa_p1".into(), "sa_p2".into()],
+        group_email: String::new(),
+        dry_run: false,
+    };
+    let report = svc.revoke_sa_drive_permissions(&req).await.unwrap();
+    assert_eq!(report.matched, 2);
+    assert_eq!(report.revoked, 1);
+    assert_eq!(report.errors.len(), 2);
+    assert!(report.errors.iter().any(|e| e.contains("BrokenDrive")));
+    assert!(report
+        .errors
+        .iter()
+        .any(|e| e.contains("sa-p2@demo.iam.gserviceaccount.com")));
+    assert_eq!(report.items.len(), 2);
+    assert!(report
+        .items
+        .iter()
+        .any(|i| i.permission_id == "perm-sa1" && i.revoked));
+    assert!(report
+        .items
+        .iter()
+        .any(|i| i.permission_id == "perm-sa2" && !i.revoked && !i.error.is_empty()));
+    assert!(
+        !delete_hits.lock().iter().any(|h| h.contains("perm-owner")),
+        "personal Gmail organizer must never be revoked"
+    );
+    assert!(runtime
+        .logs
+        .lock()
+        .iter()
+        .any(|(lvl, scope, _)| lvl == "WARN" && scope == "AutoSA"));
+
+    // Simulate permissions already revoked and verify idempotent re-run succeeds cleanly.
+    revoked_perm.store(true, Ordering::SeqCst);
+    delete_hits.lock().clear();
+    runtime.logs.lock().clear();
+    let idem_req = SaProvisionRevokeReq {
+        drive_ids: vec!["drv_ok".into()],
+        ..req
+    };
+    let idem_report = svc.revoke_sa_drive_permissions(&idem_req).await.unwrap();
+    assert_eq!(idem_report.matched, 0);
+    assert_eq!(idem_report.revoked, 0);
+    assert!(idem_report.errors.is_empty());
+    assert!(idem_report.items.is_empty());
+    assert!(delete_hits.lock().is_empty());
+    assert!(runtime
+        .logs
+        .lock()
+        .iter()
+        .any(|(lvl, scope, _)| lvl == "SUCCESS" && scope == "AutoSA"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

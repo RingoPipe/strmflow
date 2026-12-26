@@ -8,14 +8,19 @@ use crate::models::{DriveRecord, SaProvisionRunReport, SaProvisionRunReq, SaProv
 use crate::sa_provision::SaProvisionService;
 use anyhow::Result;
 
+#[derive(Clone, Copy)]
+pub(super) struct PhaseBAuthorizeCtx<'a> {
+    pub(super) req: &'a SaProvisionRunReq,
+    pub(super) norm_role: &'a str,
+    pub(super) target_drives: &'a [DriveRecord],
+    pub(super) ctx: &'a ProvisionJobCtx<'a>,
+}
+
 impl SaProvisionService {
     pub(super) async fn provision_phase_b_authorize(
         &self,
-        req: &SaProvisionRunReq,
         auth_mode: &str,
-        norm_role: &str,
-        target_drives: &[DriveRecord],
-        ctx: &ProvisionJobCtx<'_>,
+        phase: &PhaseBAuthorizeCtx<'_>,
         report: &mut SaProvisionRunReport,
     ) -> Result<bool> {
         match auth_mode {
@@ -30,18 +35,9 @@ impl SaProvisionService {
                 });
                 Ok(false)
             }
-            "free_group" => {
-                self.provision_phase_b_free_group(req, norm_role, target_drives, ctx, report)
-                    .await
-            }
-            "org_group" => {
-                self.provision_phase_b_org_group(req, norm_role, target_drives, ctx, report)
-                    .await
-            }
-            "direct_sa" => {
-                self.provision_phase_b_direct_sa(req, norm_role, target_drives, ctx, report)
-                    .await
-            }
+            "free_group" => self.provision_phase_b_free_group(phase, report).await,
+            "org_group" => self.provision_phase_b_org_group(phase, report).await,
+            "direct_sa" => self.provision_phase_b_direct_sa(phase, report).await,
             _ => Ok(false),
         }
     }

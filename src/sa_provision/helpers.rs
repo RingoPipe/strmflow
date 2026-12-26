@@ -3,8 +3,123 @@ use chrono::Utc;
 use std::time::Duration;
 
 use crate::job_control::JobControl;
+use crate::models::{AccountPool, DrivePermissionBrief, DriveRecord, GoogleAccount, SaRevokeItem};
+use crate::sa_provision::SaProvisionService;
+use anyhow::{anyhow, bail, Result};
+use std::collections::HashSet;
 
 pub(crate) use crate::drive_role::normalize_sa_drive_role as normalize_drive_perm_role;
+
+pub(crate) fn select_drives_by_ids(
+    drive_ids: &[String],
+    all_drives: &[DriveRecord],
+) -> Vec<DriveRecord> {
+    drive_ids
+        .iter()
+        .filter_map(|did| {
+            all_drives
+                .iter()
+                .find(|d| d.drive_id == did.trim())
+                .cloned()
+        })
+        .collect()
+}
+
+pub(crate) fn build_revoke_item(
+    drv: &DriveRecord,
+    perm: DrivePermissionBrief,
+    revoked: bool,
+    error: String,
+) -> SaRevokeItem {
+    SaRevokeItem {
+        drive_id: drv.drive_id.clone(),
+        drive_name: drv.drive_name.clone(),
+        permission_id: perm.id,
+        perm_type: perm.perm_type,
+        email: perm.email_address,
+        role: perm.role,
+        revoked,
+        error,
+    }
+}
+
+impl SaProvisionService {
+    pub(crate) async fn resolve_drive_admin_account(
+        &self,
+        account_id: &str,
+        allow_read_only: bool,
+        missing_err: &str,
+    ) -> Result<GoogleAccount> {
+        let admin_acc = self
+            .db
+            .get_account(account_id.trim())
+            .await?
+            .ok_or_else(|| anyhow!("{}", missing_err))?;
+        if !allow_read_only && admin_acc.read_only_lock {
+            bail!(
+                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
+                admin_acc.name
+            );
+        }
+        Ok(admin_acc)
+    }
+
+    pub(crate) async fn resolve_pool_and_sa_targets(
+        &self,
+        pool_id: &str,
+        account_ids: &[String],
+    ) -> Result<(Option<AccountPool>, Vec<GoogleAccount>, HashSet<String>)> {
+        let pool_id = pool_id.trim().to_string();
+        let initial_acc_ids = account_ids.to_vec();
+        self.db
+            .run_blocking(move |db| {
+                let pool_opt = if !pool_id.is_empty() {
+                    db.get_pool(&pool_id)?
+                } else {
+                    None
+                };
+                let mut acc_ids: Vec<String> = initial_acc_ids;
+                if let Some(ref pool) = pool_opt {
+                    for aid in &pool.account_ids {
+                        if !acc_ids.contains(aid) {
+                            acc_ids.push(aid.clone());
+                        }
+                    }
+                }
+                let mut target_sa_accounts: Vec<GoogleAccount> = Vec::new();
+                let mut target_sa_emails_lower: HashSet<String> = HashSet::new();
+                for aid in &acc_ids {
+                    let Some(acc) = db.get_account(aid.trim())? else {
+                        continue;
+                    };
+                    // Safety guard: strictly match Service Accounts from pools/ids, never personal Gmail owners
+                    if acc.is_service_account() && !acc.email.trim().is_empty() {
+                        target_sa_emails_lower.insert(acc.email.trim().to_lowercase());
+                        target_sa_accounts.push(acc);
+                    }
+                }
+                Ok((pool_opt, target_sa_accounts, target_sa_emails_lower))
+            })
+            .await
+    }
+
+    pub(crate) async fn list_matched_drive_permissions(
+        &self,
+        admin_acc: &GoogleAccount,
+        drv: &DriveRecord,
+        target_emails: &HashSet<String>,
+    ) -> Result<Vec<DrivePermissionBrief>> {
+        let perms = self
+            .gdrive
+            .admin()
+            .list_drive_permissions(admin_acc, &drv.drive_id)
+            .await?;
+        Ok(crate::gdrive::match_permissions_for_revoke(
+            &perms,
+            target_emails,
+        ))
+    }
+}
 
 pub(crate) async fn gentle_throttle_sleep_duration(
     dur: Duration,
@@ -168,5 +283,190 @@ mod tests {
             "请求超过最大重试次数，请稍后再试"
         ));
         assert!(is_retryable_sa_key_error("{\"code\": 404}"));
+    }
+
+    fn sample_helper_drive(id: &str, name: &str) -> DriveRecord {
+        DriveRecord {
+            drive_id: id.into(),
+            account_id: "admin".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: name.into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            provider_type: crate::models::CloudProviderType::GoogleDrive,
+            provider_config_json: "{}".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_select_drives_by_ids_and_build_revoke_item() {
+        let all = vec![
+            sample_helper_drive("drv-1", "Movies"),
+            sample_helper_drive("drv-2", "Shows"),
+        ];
+        assert!(select_drives_by_ids(&[], &all).is_empty());
+        let selected =
+            select_drives_by_ids(&[" drv-2 ".into(), "unknown".into(), "drv-1".into()], &all);
+        let ids: Vec<&str> = selected.iter().map(|d| d.drive_id.as_str()).collect();
+        assert_eq!(ids, vec!["drv-2", "drv-1"]);
+
+        let item = build_revoke_item(
+            &all[0],
+            DrivePermissionBrief {
+                id: "perm-1".into(),
+                perm_type: "user".into(),
+                role: "reader".into(),
+                email_address: "sa-1@demo.iam.gserviceaccount.com".into(),
+                display_name: "SA 1".into(),
+            },
+            false,
+            "403 forbidden".into(),
+        );
+        assert_eq!(item.drive_id, "drv-1");
+        assert_eq!(item.drive_name, "Movies");
+        assert_eq!(item.permission_id, "perm-1");
+        assert_eq!(item.email, "sa-1@demo.iam.gserviceaccount.com");
+        assert!(!item.revoked);
+        assert_eq!(item.error, "403 forbidden");
+    }
+
+    #[tokio::test]
+    async fn test_resolve_drive_admin_account_and_pool_sa_targets() {
+        use crate::db::Database;
+        use crate::gdrive::GoogleDriveHub;
+        use crate::models::{GoogleAuthType, PoolScheduleStrategy};
+        use crate::sa_provision::{SaProvisionJobGuard, SaProvisionRuntime};
+        use chrono::Utc;
+        use std::sync::Arc;
+        use uuid::Uuid;
+
+        struct NoopRuntime;
+        impl SaProvisionRuntime for NoopRuntime {
+            fn begin_job(
+                &self,
+                _kind: &str,
+                _target_id: &str,
+                _target_name: &str,
+                _action_label: &str,
+                _phase: &str,
+            ) -> SaProvisionJobGuard {
+                SaProvisionJobGuard::new("noop", Arc::new(JobControl::new()), None)
+            }
+            fn has_active_job(&self, _kind: &str, _target_id: &str) -> bool {
+                false
+            }
+            fn update_job_progress(
+                &self,
+                _job_id: &str,
+                _phase: String,
+                _processed: usize,
+                _total: Option<usize>,
+            ) {
+            }
+            fn emit_log(&self, _level: &str, _scope: &str, _message: String) {}
+        }
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_helpers_{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let bdb = db.blocking();
+        let svc = SaProvisionService::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            Arc::new(NoopRuntime),
+        );
+
+        let make_acc = |id: &str, email: &str, is_sa: bool, ro: bool| GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: email.into(),
+            auth_type: if is_sa {
+                GoogleAuthType::ServiceAccount
+            } else {
+                GoogleAuthType::OAuth
+            },
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: "proj".into(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: ro,
+            created_at: Utc::now(),
+        };
+
+        bdb.upsert_account(&make_acc("ro_admin", "ro@example.com", false, true))
+            .unwrap();
+        bdb.upsert_account(&make_acc("rw_admin", "rw@example.com", false, false))
+            .unwrap();
+        bdb.upsert_account(&make_acc(
+            "sa_1",
+            " SA-1@Demo.iam.gserviceaccount.com ",
+            true,
+            true,
+        ))
+        .unwrap();
+        bdb.upsert_account(&make_acc("sa_blank", "   ", true, true))
+            .unwrap();
+        bdb.upsert_pool(&AccountPool {
+            id: "pool_h".into(),
+            name: "PoolH".into(),
+            description: String::new(),
+            account_ids: vec!["sa_1".into(), "rw_admin".into(), "sa_blank".into()],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 0,
+            cooldown_base_secs: 15,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+
+        let missing = svc
+            .resolve_drive_admin_account("missing", false, "missing_admin_marker")
+            .await
+            .unwrap_err();
+        assert!(missing.to_string().contains("missing_admin_marker"));
+
+        let ro_err = svc
+            .resolve_drive_admin_account(" ro_admin ", false, "missing")
+            .await
+            .unwrap_err();
+        assert!(ro_err.to_string().contains("只读保护"));
+
+        let ro_ok = svc
+            .resolve_drive_admin_account(" ro_admin ", true, "missing")
+            .await
+            .unwrap();
+        assert_eq!(ro_ok.id, "ro_admin");
+
+        let (pool_opt, sas, emails) = svc
+            .resolve_pool_and_sa_targets(
+                " pool_h ",
+                &["sa_1".into(), "missing_sa".into(), "rw_admin".into()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(pool_opt.unwrap().id, "pool_h");
+        assert_eq!(sas.len(), 1);
+        assert_eq!(sas[0].id, "sa_1");
+        assert_eq!(emails.len(), 1);
+        assert!(emails.contains("sa-1@demo.iam.gserviceaccount.com"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
