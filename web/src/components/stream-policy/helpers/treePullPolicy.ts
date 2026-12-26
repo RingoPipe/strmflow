@@ -19,7 +19,11 @@ export function computeTreePullPolicy({
   const isManual = concurrencyMode === 'manual';
   const lockedVal = concurrency || 0;
   const manualVal = Math.max(1, concurrency || 1);
-  const calAt = calibratedAt ? new Date(calibratedAt).toLocaleString() : '';
+  const parsedCalibratedAt = calibratedAt ? new Date(calibratedAt) : null;
+  const calAt =
+    parsedCalibratedAt && !Number.isNaN(parsedCalibratedAt.getTime())
+      ? parsedCalibratedAt.toLocaleString()
+      : '';
   const isFinalized = Boolean(calAt) || lockedVal >= effCap;
   const recommendedManual =
     concurrency > 0

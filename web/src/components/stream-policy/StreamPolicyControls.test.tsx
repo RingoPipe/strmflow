@@ -63,20 +63,64 @@ describe('StreamPolicyControls', () => {
       expect(screen.queryByRole('button', { name: /高级上限/ })).not.toBeInTheDocument();
     });
 
-    it('shows expanded chevron when capOpen is true', () => {
-      render(
+    it('shows expanded chevron and exposes accessible toggle/disclosure ARIA attributes', async () => {
+      const user = userEvent.setup();
+      const onToggleCap = vi.fn();
+      const { rerender } = render(
         <StreamModeHeader
           autoLabel="自动适配"
           isManual={false}
           onSelectAuto={vi.fn()}
           onSelectManual={vi.fn()}
-          capOpen={true}
-          onToggleCap={vi.fn()}
+          capOpen={false}
+          capControlsId="cap-panel-1"
+          onToggleCap={onToggleCap}
         />
+      );
+
+      expect(screen.getByRole('group', { name: '并发策略模式' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '自动适配' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      expect(screen.getByRole('button', { name: '手动指定' })).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
+
+      const collapsedCapBtn = screen.getByRole('button', { name: /高级上限/ });
+      expect(collapsedCapBtn).toHaveAttribute('aria-expanded', 'false');
+      expect(collapsedCapBtn).not.toHaveAttribute('aria-controls');
+
+      collapsedCapBtn.focus();
+      await user.keyboard('{Enter}');
+      expect(onToggleCap).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <StreamModeHeader
+          autoLabel="自动适配"
+          isManual={true}
+          onSelectAuto={vi.fn()}
+          onSelectManual={vi.fn()}
+          capOpen={true}
+          capControlsId="cap-panel-1"
+          onToggleCap={onToggleCap}
+        />
+      );
+
+      expect(screen.getByRole('button', { name: '自动适配' })).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
+      expect(screen.getByRole('button', { name: '手动指定' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
       );
 
       const capBtn = screen.getByRole('button', { name: /高级上限/ });
       expect(capBtn).toHaveTextContent('高级上限');
+      expect(capBtn).toHaveAttribute('aria-expanded', 'true');
+      expect(capBtn).toHaveAttribute('aria-controls', 'cap-panel-1');
       expect(capBtn.querySelector('svg.lucide-chevron-right')).toHaveClass('rotate-90');
     });
   });
@@ -179,12 +223,13 @@ describe('StreamPolicyControls', () => {
   });
 
   describe('StreamPolicyWarning', () => {
-    it('renders nothing for empty text and renders warning banner for non-empty text', () => {
+    it('renders nothing for empty text and renders accessible status banner for non-empty text', () => {
       const { container, rerender } = render(<StreamPolicyWarning text="" />);
       expect(container).toBeEmptyDOMElement();
 
       rerender(<StreamPolicyWarning text="高于推荐上限 16 流，可能触发限流" />);
-      expect(screen.getByText('高于推荐上限 16 流，可能触发限流')).toBeInTheDocument();
+      const banner = screen.getByRole('status');
+      expect(banner).toHaveTextContent('高于推荐上限 16 流，可能触发限流');
     });
   });
 

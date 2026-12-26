@@ -273,6 +273,27 @@ describe('StreamPolicyField', () => {
       expect(screen.getByText(/高于推荐上限 6 流易触发共享盘写锁冲突或退避/)).toBeInTheDocument();
       expect(screen.getByText(/写池：主号池（2 可写）/)).toHaveClass('text-ink-muted');
     });
+
+    it('auto-expands advanced cap when allowOverCap becomes true and supports manual toggle', async () => {
+      const user = userEvent.setup();
+      const props = makeDedupeWriteProps({ allowOverCap: false });
+      const { rerender } = render(<StreamPolicyField {...props} />);
+
+      const capToggle = screen.getByRole('button', { name: /高级上限/ });
+      expect(capToggle).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByRole('checkbox', { name: /允许超过推荐上限/ })).not.toBeInTheDocument();
+
+      rerender(<StreamPolicyField {...props} allowOverCap={true} />);
+      expect(capToggle).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByRole('checkbox', { name: /允许超过推荐上限/ })).toBeChecked();
+
+      rerender(<StreamPolicyField {...props} allowOverCap={false} />);
+      expect(capToggle).toHaveAttribute('aria-expanded', 'true');
+
+      await user.click(capToggle);
+      expect(capToggle).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByRole('checkbox', { name: /允许超过推荐上限/ })).not.toBeInTheDocument();
+    });
   });
 
   describe('accessibility', () => {

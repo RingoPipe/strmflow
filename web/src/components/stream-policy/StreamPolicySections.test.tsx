@@ -116,6 +116,60 @@ describe('StreamPolicySections', () => {
       await user.click(screen.getByRole('button', { name: '自动探顶' }));
       expect(onModeChange).toHaveBeenCalledWith('auto', 14);
     });
+
+    it('disables calibration buttons when busy in unfinalized mode and omits tooltip when finalized by cap', () => {
+      const { rerender } = render(
+        <TooltipProvider>
+          <TreePullPolicySection
+            mode="tree_pull"
+            label="目录树拉取"
+            carrier={poolCarrier}
+            concurrencyMode="auto"
+            concurrency={12}
+            streamCap={0}
+            busy={true}
+            capOpen={false}
+            onToggleCap={vi.fn()}
+            onModeChange={vi.fn()}
+            onConcurrencyChange={vi.fn()}
+            onStreamCapChange={vi.fn()}
+            onResetLock={vi.fn()}
+            onContinueCalibrate={vi.fn()}
+            onRecalibrate={vi.fn()}
+          />
+        </TooltipProvider>
+      );
+
+      expect(screen.getByRole('button', { name: '继续探顶' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: '从头重校' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: '重置锁定' })).toBeEnabled();
+
+      rerender(
+        <TooltipProvider>
+          <TreePullPolicySection
+            mode="tree_pull"
+            label="目录树拉取"
+            carrier={singleCarrier}
+            concurrencyMode="auto"
+            concurrency={16}
+            streamCap={24}
+            busy={false}
+            capOpen={true}
+            onToggleCap={vi.fn()}
+            onModeChange={vi.fn()}
+            onConcurrencyChange={vi.fn()}
+            onStreamCapChange={vi.fn()}
+            onResetLock={vi.fn()}
+            onContinueCalibrate={vi.fn()}
+            onRecalibrate={vi.fn()}
+          />
+        </TooltipProvider>
+      );
+
+      expect(screen.getByText(/保底生效/)).toBeInTheDocument();
+      expect(screen.queryByTitle(/校对于/)).not.toBeInTheDocument();
+      expect(screen.getByRole('status')).toHaveTextContent('高于推荐上限 16 流');
+    });
   });
 
   describe('MetaDownloadPolicySection', () => {
@@ -175,12 +229,12 @@ describe('StreamPolicySections', () => {
   });
 
   describe('MetaUploadPolicySection', () => {
-    it('clamps writableCount to 1, displays auto summary, and supports manual & cap edits', async () => {
+    it('clamps writableCount to 1, displays auto summary, and supports manual, auto, and cap edits', async () => {
       const user = userEvent.setup();
       const onStreamsChange = vi.fn();
       const onStreamCapChange = vi.fn();
 
-      render(
+      const { rerender } = render(
         <TooltipProvider>
           <MetaUploadPolicySection
             mode="meta_stream"
@@ -200,16 +254,49 @@ describe('StreamPolicySections', () => {
       expect(screen.getByText(/可写载体：约/)).toBeInTheDocument();
       expect(screen.getByText(/当前自动/)).toBeInTheDocument();
 
+      const capBtn = screen.getByRole('button', { name: /高级上限/ });
+      const controlsId = capBtn.getAttribute('aria-controls');
+      expect(controlsId).toBeTruthy();
+      expect(document.getElementById(controlsId!)).toBeInTheDocument();
+
       await user.click(screen.getByRole('button', { name: '手动指定' }));
       expect(onStreamsChange).toHaveBeenCalledWith(4);
 
       await user.click(screen.getByRole('checkbox', { name: '自定义上传流上限' }));
       expect(onStreamCapChange).toHaveBeenCalledWith(6);
+
+      rerender(
+        <TooltipProvider>
+          <MetaUploadPolicySection
+            mode="meta_stream"
+            direction="upload"
+            label="元数据上传"
+            writableCount={2}
+            streams={7}
+            streamCap={10}
+            capOpen={true}
+            onToggleCap={vi.fn()}
+            onStreamsChange={onStreamsChange}
+            onStreamCapChange={onStreamCapChange}
+          />
+        </TooltipProvider>
+      );
+
+      await user.click(screen.getByRole('button', { name: '手动指定' }));
+      expect(onStreamsChange).toHaveBeenLastCalledWith(7);
+
+      fireEvent.change(screen.getByRole('spinbutton', { name: '手动指定上传流数' }), {
+        target: { value: '9' },
+      });
+      expect(onStreamsChange).toHaveBeenLastCalledWith(9);
+
+      await user.click(screen.getByRole('button', { name: '自动适配' }));
+      expect(onStreamsChange).toHaveBeenLastCalledWith(0);
     });
   });
 
   describe('DedupeWritePolicySection', () => {
-    it('renders auto write summary, switches to manual, and updates allowOverCap', async () => {
+    it('renders auto write summary, switches between auto/manual, edits manual value, and updates allowOverCap', async () => {
       const user = userEvent.setup();
       const onConcurrencyChange = vi.fn();
       const onAllowOverCapChange = vi.fn();
@@ -257,8 +344,19 @@ describe('StreamPolicySections', () => {
         </TooltipProvider>
       );
 
-      expect(screen.getByText(/超过硬上限 8 流/)).toBeInTheDocument();
+      expect(screen.getByRole('status')).toHaveTextContent('超过硬上限 8 流');
       expect(screen.getByText(/写池：只读锁定/)).toHaveClass('text-ink-warning');
+
+      await user.click(screen.getByRole('button', { name: '手动指定' }));
+      expect(onConcurrencyChange).toHaveBeenLastCalledWith(10);
+
+      fireEvent.change(screen.getByRole('spinbutton', { name: '手动指定写入流数' }), {
+        target: { value: '5' },
+      });
+      expect(onConcurrencyChange).toHaveBeenLastCalledWith(5);
+
+      await user.click(screen.getByRole('button', { name: '自动适配' }));
+      expect(onConcurrencyChange).toHaveBeenLastCalledWith(0);
     });
   });
 
