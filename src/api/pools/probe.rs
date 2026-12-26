@@ -9,12 +9,43 @@ use axum::{
     http::StatusCode,
     Json,
 };
+use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tokio::time::Instant;
 
 pub(super) const POOL_ACCOUNT_TEST_CONCURRENCY: usize = 16;
+const POOL_ACCOUNT_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+static IN_FLIGHT_POOL_PROBES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn pool_probe_registry() -> &'static Mutex<HashSet<String>> {
+    IN_FLIGHT_POOL_PROBES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct PoolProbeGuard {
+    key: String,
+}
+
+impl PoolProbeGuard {
+    fn try_acquire(kind: &str, pool_id: &str) -> Option<Self> {
+        let key = format!("{kind}:{pool_id}");
+        let mut set = pool_probe_registry().lock();
+        if !set.insert(key.clone()) {
+            return None;
+        }
+        Some(Self { key })
+    }
+}
+
+impl Drop for PoolProbeGuard {
+    fn drop(&mut self) {
+        pool_probe_registry().lock().remove(&self.key);
+    }
+}
 
 #[derive(Deserialize, Default)]
 pub(super) struct ProbePoolRolesReq {
@@ -23,6 +54,18 @@ pub(super) struct ProbePoolRolesReq {
 }
 
 fn sanitize_probe_message(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("private_key")
+        || lower.contains("client_secret")
+        || lower.contains("refresh_token")
+        || lower.contains("access_token")
+        || lower.contains("bearer ")
+        || lower.contains("sqlite")
+        || lower.contains("rusqlite")
+        || lower.contains("begin private key")
+    {
+        return "凭证校验失败，请查看服务端日志".to_string();
+    }
     raw.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(180)
@@ -54,8 +97,13 @@ async fn probe_single_account(
 ) -> serde_json::Value {
     let started = Instant::now();
     let guard = hub.pool().begin_account_call(&acc.id);
-    match hub.auth().get_access_token(acc, true).await {
-        Ok(_) => {
+    match tokio::time::timeout(
+        POOL_ACCOUNT_PROBE_TIMEOUT,
+        hub.auth().get_access_token(acc, true),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {
             guard.mark_success();
             json!({
                 "account_id": acc.id,
@@ -66,7 +114,7 @@ async fn probe_single_account(
                 "message": "令牌签发正常",
             })
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             let msg = e.to_string();
             let kind = crate::gdrive::classify_error(&msg);
             guard.mark_error();
@@ -81,6 +129,24 @@ async fn probe_single_account(
                 "message": sanitize_probe_message(&msg),
             })
         }
+        Err(_) => {
+            let msg = format!(
+                "令牌签发探测超时（{}s）",
+                POOL_ACCOUNT_PROBE_TIMEOUT.as_secs()
+            );
+            let kind = crate::gdrive::classify_error("timeout");
+            guard.mark_error();
+            hub.pool()
+                .record_pool_error(&acc.id, "", kind, cooldown_base_secs, &msg);
+            json!({
+                "account_id": acc.id,
+                "name": acc.name,
+                "email": mask_email(&acc.email),
+                "ok": false,
+                "latency_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "message": msg,
+            })
+        }
     }
 }
 
@@ -89,6 +155,12 @@ pub(super) async fn test_pool_accounts(
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
     let pid = validate_pool_id(&id)?.to_string();
+    let _probe_guard = PoolProbeGuard::try_acquire("test", &pid).ok_or_else(|| {
+        err_resp(
+            StatusCode::CONFLICT,
+            "该号池正在进行连通性探测，请勿重复触发",
+        )
+    })?;
     let (pool, members) = st
         .coord
         .db
@@ -186,6 +258,12 @@ pub(super) async fn probe_pool_drive_roles(
     body: Option<Json<ProbePoolRolesReq>>,
 ) -> ApiResult<serde_json::Value> {
     let pid = validate_pool_id(&id)?;
+    let _probe_guard = PoolProbeGuard::try_acquire("roles", pid).ok_or_else(|| {
+        err_resp(
+            StatusCode::CONFLICT,
+            "该号池正在进行网盘权限探测，请勿重复触发",
+        )
+    })?;
     let req_drive_id = match body {
         Some(Json(b)) if !b.drive_id.trim().is_empty() => {
             validate_pool_identifier(&b.drive_id, MAX_POOL_DRIVE_ID_CHARS, "网盘 ID")?.to_string()
@@ -514,5 +592,53 @@ mod unit_tests {
         assert!(!sanitized.chars().any(char::is_control));
         assert!(sanitized.contains("line1"));
         assert!(sanitized.contains("ok"));
+
+        // Sensitive tokens, keys, and SQLite errors are redacted completely.
+        for raw in [
+            "oauth failed: Bearer ya29.secret_token",
+            "invalid private_key PEM block",
+            "client_secret mismatch",
+            "sqlite error: no such table",
+        ] {
+            let redacted = sanitize_probe_message(raw);
+            assert!(!redacted.contains("ya29"));
+            assert!(!redacted.contains("private_key"));
+            assert!(!redacted.contains("client_secret"));
+            assert!(!redacted.contains("sqlite"));
+        }
+    }
+
+    #[tokio::test]
+    async fn pool_probe_endpoints_guard_concurrent_runs() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "probe-guard-token".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        // In-flight probe guard returns 409 Conflict for duplicate probes on the same pool.
+        let test_guard = PoolProbeGuard::try_acquire("test", "pool-busy").expect("acquire test");
+        let roles_guard = PoolProbeGuard::try_acquire("roles", "pool-busy").expect("acquire roles");
+        for uri in [
+            "/api/pools/pool-busy/test",
+            "/api/pools/pool-busy/probe-roles",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, "Bearer probe-guard-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::CONFLICT, "uri={uri}");
+        }
+        drop(test_guard);
+        drop(roles_guard);
     }
 }

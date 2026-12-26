@@ -1,7 +1,12 @@
+use super::MAX_GD_WEBHOOK_BODY_BYTES;
 use crate::api::services::webhooks::{handle_gd_webhook_service, GdWebhookInput};
 use crate::api::{webhook_status, ApiState};
 use crate::models::constant_time_eq;
-use axum::{extract::State, http::HeaderMap, response::IntoResponse};
+use axum::{
+    extract::State,
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
+};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,6 +16,9 @@ use tokio::time::Instant;
 pub const WEBHOOK_CONFIG_GRACE_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const WEBHOOK_AUTH_REJECT_LOG_INTERVAL: Duration = Duration::from_secs(60);
 pub(crate) const WEBHOOK_LOG_CHANNEL_ID_MAX_CHARS: usize = 64;
+const MAX_WEBHOOK_RESOURCE_STATE_BYTES: usize = 64;
+const MAX_WEBHOOK_CHANNEL_ID_BYTES: usize = 256;
+const MAX_WEBHOOK_CHANNEL_TOKEN_BYTES: usize = 512;
 
 #[derive(Debug, Clone)]
 struct WebhookGraceEntry {
@@ -41,7 +49,7 @@ impl std::fmt::Debug for WebhookGraceState {
 }
 
 pub(crate) fn clamp_log_field(value: &str, max_chars: usize) -> String {
-    let mut chars = value.chars();
+    let mut chars = value.chars().map(|c| if c.is_control() { ' ' } else { c });
     let prefix: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
         format!("{}...", prefix)
@@ -198,23 +206,61 @@ impl Drop for DebounceWorkerGuard {
     }
 }
 
+fn extract_bounded_header<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+    max_bytes: usize,
+) -> Result<&'a str, StatusCode> {
+    let Some(raw) = headers.get(name) else {
+        return Ok("");
+    };
+    if raw.as_bytes().len() > max_bytes {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let val = raw.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
+    if val.chars().any(char::is_control) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(val)
+}
+
 pub(crate) async fn handle_gd_webhook(
     State(st): State<ApiState>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let resource_state = headers
-        .get("x-goog-resource-state")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    let channel_id = headers
-        .get("x-goog-channel-id")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    let channel_token = headers
-        .get("x-goog-channel-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
+    if let Some(cl_val) = headers.get(header::CONTENT_LENGTH) {
+        let Ok(cl_str) = cl_val.to_str() else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let Ok(content_len) = cl_str.trim().parse::<usize>() else {
+            return StatusCode::BAD_REQUEST;
+        };
+        if content_len > MAX_GD_WEBHOOK_BODY_BYTES {
+            return StatusCode::PAYLOAD_TOO_LARGE;
+        }
+    }
+
+    let resource_state = match extract_bounded_header(
+        &headers,
+        "x-goog-resource-state",
+        MAX_WEBHOOK_RESOURCE_STATE_BYTES,
+    ) {
+        Ok(v) => v,
+        Err(status) => return status,
+    };
+    let channel_id =
+        match extract_bounded_header(&headers, "x-goog-channel-id", MAX_WEBHOOK_CHANNEL_ID_BYTES) {
+            Ok(v) => v.to_string(),
+            Err(status) => return status,
+        };
+    let channel_token = match extract_bounded_header(
+        &headers,
+        "x-goog-channel-token",
+        MAX_WEBHOOK_CHANNEL_TOKEN_BYTES,
+    ) {
+        Ok(v) => v,
+        Err(_) => return StatusCode::FORBIDDEN,
+    };
 
     let outcome = handle_gd_webhook_service(
         &st,

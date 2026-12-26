@@ -1,4 +1,5 @@
-use crate::api::{bad_request_err, err_resp, fm_err, internal_err, ApiState};
+use super::task_internal_err;
+use crate::api::{bad_request_err, err_resp, fm_err, ApiState};
 use crate::filemanager;
 use crate::models::{CloudStatusRule, SyncTask};
 use axum::{http::StatusCode, Json};
@@ -7,6 +8,7 @@ use std::path::Path;
 const MAX_RESOURCE_ID_LEN: usize = 128;
 const MAX_TASK_NAME_LEN: usize = 256;
 const MAX_CLOUD_FOLDER_ID_LEN: usize = 256;
+const MAX_TASK_TEXT_FIELD_LEN: usize = 4096;
 const MAX_META_SIZE_MB: u64 = 1_048_576;
 const MAX_FOLDER_MAPPINGS: usize = 512;
 
@@ -83,13 +85,7 @@ pub(super) fn validate_task_payload(task: &SyncTask) -> Result<(), String> {
         validate_resource_id_str("id", &task.id)?;
     }
     if !task.drive_id.trim().is_empty() {
-        if task.drive_id.trim().chars().count() > MAX_RESOURCE_ID_LEN {
-            return Err(format!(
-                "drive_id 长度不能超过 {} 个字符",
-                MAX_RESOURCE_ID_LEN
-            ));
-        }
-        validate_no_control_chars("drive_id", &task.drive_id)?;
+        validate_resource_id_str("drive_id", &task.drive_id)?;
     }
     if task.cloud_monitor_folder_id.chars().count() > MAX_CLOUD_FOLDER_ID_LEN {
         return Err(format!(
@@ -110,7 +106,17 @@ pub(super) fn validate_task_payload(task: &SyncTask) -> Result<(), String> {
         ("meta_exts", task.meta_exts.as_str()),
         ("exclude_keywords", task.exclude_keywords.as_str()),
         ("upload_meta_whitelist", task.upload_meta_whitelist.as_str()),
+        ("strm_output_dir", task.strm_output_dir.as_str()),
+        ("local_mount_root", task.local_mount_root.as_str()),
+        ("cloud_monitor_path", task.cloud_monitor_path.as_str()),
+        ("mount_check_group_id", task.mount_check_group_id.as_str()),
     ] {
+        if value.chars().count() > MAX_TASK_TEXT_FIELD_LEN {
+            return Err(format!(
+                "{} 长度不能超过 {} 个字符",
+                field, MAX_TASK_TEXT_FIELD_LEN
+            ));
+        }
         validate_no_control_chars(field, value)?;
     }
 
@@ -129,6 +135,20 @@ pub(super) fn validate_task_payload(task: &SyncTask) -> Result<(), String> {
             ));
         }
         validate_no_control_chars(&field, &mapping.cloud_folder_id)?;
+        for (sub_name, sub_val) in [
+            ("cloud_path", mapping.cloud_path.as_str()),
+            ("strm_sub_dir", mapping.strm_sub_dir.as_str()),
+            ("local_mount_path", mapping.local_mount_path.as_str()),
+        ] {
+            let sub_field = format!("folder_mappings[{}].{}", idx, sub_name);
+            if sub_val.chars().count() > MAX_TASK_TEXT_FIELD_LEN {
+                return Err(format!(
+                    "{} 长度不能超过 {} 个字符",
+                    sub_field, MAX_TASK_TEXT_FIELD_LEN
+                ));
+            }
+            validate_no_control_chars(&sub_field, sub_val)?;
+        }
     }
     Ok(())
 }
@@ -158,7 +178,7 @@ pub(super) fn validate_task_mount_check_group(
     if task.mount_check_group_id.trim().is_empty() {
         return Ok(());
     }
-    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let cfg = st.coord.db.load_config().map_err(task_internal_err)?;
     validate_task_mount_check_group_against_rules(&cfg.mount_checks, task).map_err(bad_request_err)
 }
 
@@ -184,7 +204,7 @@ pub(super) async fn upsert_task_checked(
             Ok(Ok(()))
         })
         .await
-        .map_err(internal_err)?;
+        .map_err(task_internal_err)?;
     check_outcome.map_err(bad_request_err)
 }
 
@@ -192,6 +212,12 @@ pub(super) async fn validate_task_local_roots(
     st: &ApiState,
     task: &SyncTask,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，无法校验任务目录",
+        ));
+    }
     let mut paths_to_validate: Vec<(String, String)> = Vec::new();
     if !task.strm_output_dir.trim().is_empty() {
         paths_to_validate.push(("strm_output_dir".to_string(), task.strm_output_dir.clone()));

@@ -5,11 +5,37 @@ mod crud;
 mod runs;
 mod validation;
 
-use super::ApiState;
+use super::{err_resp, ApiState};
 use axum::{
+    http::StatusCode,
     routing::{delete, get, post, put},
-    Router,
+    Json, Router,
 };
+
+pub(super) fn task_internal_err(
+    e: impl std::fmt::Display,
+) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::error!(error = %e, "Task API internal error");
+    err_resp(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "内部服务错误，请查看服务端日志",
+    )
+}
+
+pub(super) fn looks_like_internal_err_msg(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("sqlite")
+        || lower.contains("rusqlite")
+        || lower.contains("database is locked")
+        || lower.contains("sql logic error")
+        || lower.contains("no such table")
+        || lower.contains("no such column")
+        || lower.contains("private_key")
+        || lower.contains("client_secret")
+        || lower.contains("refresh_token")
+        || lower.contains("access_token")
+        || lower.contains("bearer ")
+}
 
 pub(super) fn router() -> Router<ApiState> {
     Router::new()

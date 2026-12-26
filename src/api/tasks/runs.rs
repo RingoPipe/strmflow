@@ -1,5 +1,6 @@
+use super::task_internal_err;
 use super::validation::validate_resource_id;
-use crate::api::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState};
+use crate::api::{bad_request_err, err_resp, fm_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::models::{
     DuplicateStrmPolicy, SyncExecutionStats, SyncTask, SyncTriggerMode, TaskRunJobOutcome,
@@ -40,7 +41,7 @@ async fn validate_task_run_target(
         .db
         .get_drive(drive_id)
         .await
-        .map_err(internal_err)?
+        .map_err(task_internal_err)?
         .ok_or_else(|| bad_request_err(format!("网盘不存在: {}", drive_id)))?;
     if matches!(
         mode,
@@ -64,7 +65,7 @@ fn map_task_run_err(err: anyhow::Error) -> (StatusCode, Json<serde_json::Value>)
     } else if filemanager::is_access_denied_error(&msg) {
         fm_err(err)
     } else {
-        internal_err(err)
+        task_internal_err(err)
     }
 }
 
@@ -85,7 +86,7 @@ pub(super) async fn run_task_now(
         .db
         .get_task(&id)
         .await
-        .map_err(internal_err)?
+        .map_err(task_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "同步任务不存在"))?;
     validate_task_run_target(&st, &task, req.mode).await?;
 
@@ -144,7 +145,7 @@ pub(super) async fn start_task_run(
         .db
         .get_task(&id)
         .await
-        .map_err(internal_err)?
+        .map_err(task_internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "同步任务不存在"))?;
     validate_task_run_target(&st, &task, req.mode).await?;
     let resp = st

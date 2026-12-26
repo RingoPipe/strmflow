@@ -110,6 +110,12 @@ pub(super) async fn test_drive_source(
     State(st): State<ApiState>,
     Json(req): Json<TestDriveSourceReq>,
 ) -> ApiResult<SourceTestResult> {
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，无法测试网盘连接",
+        ));
+    }
     let validated_drive_id = match req.drive_id.as_deref() {
         Some(raw) => {
             let trimmed = validate_optional_identifier(raw, MAX_DRIVE_ID_CHARS, "网盘 ID")?;
@@ -304,6 +310,9 @@ fn validate_update_drive_fields(
     let drive_name = match req.drive_name.as_deref() {
         Some(raw) => {
             let trimmed = validate_drive_text(raw, MAX_DRIVE_NAME_CHARS, true, "网盘名称")?;
+            if trimmed.is_empty() {
+                return Err(bad_request_err("网盘名称不能为空"));
+            }
             Some(trimmed.to_string())
         }
         None => None,

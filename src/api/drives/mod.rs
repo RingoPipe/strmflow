@@ -7,8 +7,9 @@ mod sync;
 mod watch;
 mod webhook;
 
-use super::{err_resp, ApiState};
+use super::{err_resp, fm_err, ApiState};
 use axum::{
+    extract::DefaultBodyLimit,
     http::StatusCode,
     routing::{get, post, put},
     Json, Router,
@@ -24,6 +25,7 @@ pub(super) const MAX_IMPORT_PATH_CHARS: usize = 4096;
 pub(super) const MAX_PROVIDER_CONFIG_JSON_BYTES: usize = 64 * 1024;
 pub(super) const MAX_PULL_CONCURRENCY: usize = 512;
 pub(super) const MAX_DEDUPE_CONCURRENCY: usize = 64;
+pub(super) const MAX_GD_WEBHOOK_BODY_BYTES: usize = 16 * 1024;
 
 pub(super) fn drive_internal_err(
     e: impl std::fmt::Display,
@@ -33,6 +35,34 @@ pub(super) fn drive_internal_err(
         StatusCode::INTERNAL_SERVER_ERROR,
         "内部服务错误，请查看服务端日志",
     )
+}
+
+pub(super) fn looks_like_internal_err_msg(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("sqlite")
+        || lower.contains("rusqlite")
+        || lower.contains("database is locked")
+        || lower.contains("sql logic error")
+        || lower.contains("no such table")
+        || lower.contains("no such column")
+        || lower.contains("private_key")
+        || lower.contains("client_secret")
+        || lower.contains("refresh_token")
+        || lower.contains("access_token")
+        || lower.contains("bearer ")
+}
+
+pub(super) fn drive_action_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    let msg = e.to_string();
+    if msg.contains("服务正在关闭") {
+        err_resp(StatusCode::SERVICE_UNAVAILABLE, msg)
+    } else if crate::filemanager::is_access_denied_error(&msg) {
+        fm_err(msg)
+    } else if looks_like_internal_err_msg(&msg) {
+        drive_internal_err(msg)
+    } else {
+        err_resp(StatusCode::BAD_REQUEST, msg)
+    }
 }
 
 pub(super) fn validate_drive_id(raw: &str) -> Result<&str, (StatusCode, Json<serde_json::Value>)> {
@@ -151,7 +181,9 @@ pub(super) fn router() -> Router<ApiState> {
 }
 
 pub(super) fn public_router() -> Router<ApiState> {
-    Router::new().route("/gd-webhook", post(webhook::handle_gd_webhook))
+    Router::new()
+        .route("/gd-webhook", post(webhook::handle_gd_webhook))
+        .layer(DefaultBodyLimit::max(MAX_GD_WEBHOOK_BODY_BYTES))
 }
 
 #[cfg(test)]

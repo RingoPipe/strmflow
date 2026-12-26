@@ -119,28 +119,36 @@ async fn save_pool_inner(
         _ => None,
     };
     let dedup_ids = dedup_and_validate_account_ids(req.account_ids)?;
-    let existing = if let Some(pid) = normalized_id.as_deref() {
-        st.coord.db.get_pool(pid).await.map_err(pool_internal_err)?
-    } else {
-        None
-    };
-    let pool = AccountPool {
-        id: existing
-            .as_ref()
-            .map(|e| e.id.clone())
-            .or(normalized_id)
-            .unwrap_or_else(|| format!("pool-{}", Uuid::new_v4().simple())),
-        name: name.to_string(),
-        description: description.to_string(),
-        account_ids: dedup_ids,
-        strategy: req.strategy,
-        max_concurrency: req.max_concurrency.min(MAX_POOL_CONCURRENCY),
-        cooldown_base_secs: req.cooldown_base_secs.clamp(5, 600),
-        created_at: existing.map_or_else(Utc::now, |e| e.created_at),
-    };
-    st.coord
+    let name_owned = name.to_string();
+    let description_owned = description.to_string();
+    let strategy = req.strategy;
+    let max_concurrency = req.max_concurrency.min(MAX_POOL_CONCURRENCY);
+    let cooldown_base_secs = req.cooldown_base_secs.clamp(5, 600);
+    let pool = st
+        .coord
         .db
-        .upsert_pool(&pool)
+        .run_blocking_write(move |db| {
+            let existing = match normalized_id.as_deref() {
+                Some(pid) => db.get_pool(pid)?,
+                None => None,
+            };
+            let pool = AccountPool {
+                id: existing
+                    .as_ref()
+                    .map(|e| e.id.clone())
+                    .or(normalized_id)
+                    .unwrap_or_else(|| format!("pool-{}", Uuid::new_v4().simple())),
+                name: name_owned,
+                description: description_owned,
+                account_ids: dedup_ids,
+                strategy,
+                max_concurrency,
+                cooldown_base_secs,
+                created_at: existing.map_or_else(Utc::now, |e| e.created_at),
+            };
+            db.upsert_pool(&pool)?;
+            Ok(pool)
+        })
         .await
         .map_err(pool_internal_err)?;
     st.coord.emit_log(
@@ -179,6 +187,12 @@ pub(super) async fn delete_pool(
     Query(q): Query<DeletePoolQuery>,
 ) -> ApiResult<serde_json::Value> {
     let pid = validate_pool_id(&id)?;
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务正在关闭，无法删除号池",
+        ));
+    }
     st.coord
         .db
         .get_pool(pid)
@@ -598,5 +612,31 @@ mod unit_tests {
         let msg = body["error"].as_str().unwrap_or_default();
         assert!(!msg.contains("sqlite"));
         assert!(!msg.contains("secret_col"));
+    }
+
+    #[tokio::test]
+    async fn delete_pool_returns_503_during_shutdown() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "pool-shutdown-token".into();
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        state.shutdown_rx = shutdown_rx;
+        let app = build_router(state);
+
+        shutdown_tx.send(true).unwrap();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/pools/pool-1")
+                    .header(header::AUTHORIZATION, "Bearer pool-shutdown-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }

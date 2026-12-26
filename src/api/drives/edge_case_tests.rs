@@ -912,3 +912,150 @@ async fn test_dedupe_and_import_validation_boundaries() {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "case={label}");
     }
 }
+
+#[tokio::test]
+async fn test_webhook_header_and_payload_limits_and_log_sanitization() {
+    assert_eq!(clamp_log_field("ch\r\nforged\t1", 32), "ch  forged 1");
+    assert_eq!(clamp_log_field("a\0b\ncd", 4), "a b ...");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = test_config();
+    cfg.server.gd_webhook_secret = "valid-secret".into();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state);
+
+    // Oversized Content-Length is rejected with 413 Payload Too Large.
+    let resp_too_large = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header(
+                    header::CONTENT_LENGTH,
+                    (super::MAX_GD_WEBHOOK_BODY_BYTES + 1).to_string(),
+                )
+                .header("x-goog-channel-token", "valid-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Oversized x-goog-channel-id returns 400 Bad Request.
+    let resp_long_ch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("x-goog-channel-id", "c".repeat(300))
+                .header("x-goog-channel-token", "valid-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_long_ch.status(), StatusCode::BAD_REQUEST);
+
+    // Oversized x-goog-channel-token returns 403 Forbidden.
+    let resp_long_tok = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("x-goog-channel-id", "ch-1")
+                .header("x-goog-channel-token", "t".repeat(600))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_long_tok.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_drives_watch_concurrency_shutdown_blank_rename_and_error_redaction() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut state = build_test_api_state(tmp.path(), &test_config());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    state.shutdown_rx = shutdown_rx;
+    state
+        .coord
+        .db
+        .upsert_drive(&sample_gd_drive("drv-conc", "acc-1"))
+        .await
+        .unwrap();
+    let app = build_router(state);
+
+    // Explicit blank drive_name on PUT /api/drives/:id returns 400.
+    let blank_rename = app
+        .clone()
+        .oneshot(authed_request(
+            "PUT",
+            "/api/drives/drv-conc",
+            Some(json!({ "drive_name": "   ", "remark": "" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(blank_rename.status(), StatusCode::BAD_REQUEST);
+
+    // Concurrent watch register/stop on the same drive returns 409 Conflict.
+    let watch_guard = super::watch::try_acquire_watch_mutation_for_test("drv-conc")
+        .expect("acquire watch mutation guard");
+    for (method, uri) in [
+        ("POST", "/api/drives/drv-conc/watch"),
+        ("DELETE", "/api/drives/drv-conc/watch"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request(method, uri, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT, "{method} {uri}");
+    }
+    drop(watch_guard);
+
+    // Error redaction strips sqlite/secret strings from drive_action_err.
+    let (status, axum::Json(redacted)) =
+        super::drive_action_err("sqlite error: table secret_tokens bearer xyz");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let msg = redacted["error"].as_str().unwrap_or_default();
+    assert!(!msg.contains("sqlite"));
+    assert!(!msg.contains("secret_tokens"));
+    assert!(!msg.contains("bearer"));
+
+    // Shutdown returns 503 across mutating drive endpoints.
+    shutdown_tx.send(true).unwrap();
+    for (method, uri, body) in [
+        (
+            "POST",
+            "/api/drives/test-source",
+            Some(json!({ "provider_type": "google_drive" })),
+        ),
+        (
+            "POST",
+            "/api/drives/import-bench-db",
+            Some(json!({ "sqlite_path": "snap.db", "account_id": "acc-1" })),
+        ),
+        ("POST", "/api/drives/drv-conc/pull-tree", None),
+        ("POST", "/api/drives/drv-conc/recalibrate", None),
+        ("POST", "/api/drives/drv-conc/incremental", None),
+        ("POST", "/api/drives/drv-conc/watch", None),
+        ("DELETE", "/api/drives/drv-conc/watch", None),
+        ("POST", "/api/drives/drv-conc/dedupe", Some(json!({}))),
+        ("POST", "/api/drives/drv-conc/dedupe/start", Some(json!({}))),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(authed_request(method, uri, body))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{method} {uri}"
+        );
+    }
+}
