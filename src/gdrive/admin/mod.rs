@@ -11,7 +11,120 @@ pub use gcp::{
 use super::HubInner;
 use crate::models::DrivePermissionBrief;
 use anyhow::{bail, Result};
+use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use std::collections::HashSet;
+
+const ADMIN_PATH_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'&')
+    .add(b'+')
+    .add(b'/')
+    .add(b':')
+    .add(b';')
+    .add(b'<')
+    .add(b'=')
+    .add(b'>')
+    .add(b'?')
+    .add(b'@')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
+
+pub(super) fn encode_admin_path_segment(raw: &str) -> String {
+    utf8_percent_encode(raw, ADMIN_PATH_SEGMENT_ENCODE_SET).to_string()
+}
+
+pub(super) fn validate_gcp_project_id(project_id: &str) -> Result<&str> {
+    let pid = project_id.trim();
+    if pid.is_empty()
+        || pid.len() > 63
+        || !pid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        bail!("无效的 GCP project_id");
+    }
+    Ok(pid)
+}
+
+pub(super) fn validate_gcp_service_name(service_name: &str) -> Result<&str> {
+    let svc = service_name.trim();
+    if svc.is_empty()
+        || svc.len() > 128
+        || svc.contains("..")
+        || !svc
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        bail!("无效的 GCP 服务名称");
+    }
+    Ok(svc)
+}
+
+pub(super) fn validate_gcp_operation_name(op_name: &str) -> Result<&str> {
+    let trimmed = op_name.trim().trim_start_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        bail!("无效的 GCP 异步操作名称");
+    }
+    for seg in trimmed.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
+        {
+            bail!("无效的 GCP 异步操作路径");
+        }
+    }
+    Ok(trimmed)
+}
+
+pub(super) fn validate_drive_or_perm_id<'a>(raw: &'a str, label: &str) -> Result<&'a str> {
+    if raw.bytes().any(|b| b.is_ascii_control()) {
+        bail!("无效的 {}", label);
+    }
+    let id = raw.trim();
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains("..")
+        || id
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'%'))
+    {
+        bail!("无效的 {}", label);
+    }
+    Ok(id)
+}
+
+pub(super) fn validate_email_identifier<'a>(raw: &'a str, label: &str) -> Result<&'a str> {
+    if raw.bytes().any(|b| b.is_ascii_control()) {
+        bail!("无效的 {}", label);
+    }
+    let em = raw.trim();
+    let Some((local, domain)) = em.split_once('@') else {
+        bail!("无效的 {}", label);
+    };
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || em
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'\\' | b'?' | b'#'))
+    {
+        bail!("无效的 {}", label);
+    }
+    Ok(em)
+}
 
 /// Zero-cost borrowed client for GCP IAM, Cloud Resource Manager, Org Group, and Shared Drive
 /// permission administration APIs.
@@ -195,5 +308,51 @@ mod tests {
         let matched = match_permissions_for_revoke(&perms, &targets);
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].id, "p1");
+    }
+
+    #[test]
+    fn test_admin_identifier_validators_reject_traversal_and_query_injection() {
+        assert_eq!(
+            validate_gcp_project_id(" my-proj_123 ").unwrap(),
+            "my-proj_123"
+        );
+        assert!(validate_gcp_project_id("").is_err());
+        assert!(validate_gcp_project_id("../other").is_err());
+        assert!(validate_gcp_project_id("proj?x=1").is_err());
+        assert!(validate_gcp_project_id("proj#frag").is_err());
+
+        assert_eq!(
+            validate_gcp_service_name("drive.googleapis.com").unwrap(),
+            "drive.googleapis.com"
+        );
+        assert!(validate_gcp_service_name("drive..googleapis.com").is_err());
+        assert!(validate_gcp_service_name("drive/enable").is_err());
+
+        assert_eq!(
+            validate_gcp_operation_name("/operations/pc.12345").unwrap(),
+            "operations/pc.12345"
+        );
+        assert!(validate_gcp_operation_name("operations/../projects/p1").is_err());
+        assert!(validate_gcp_operation_name("operations/op?alt=json").is_err());
+
+        assert_eq!(
+            validate_drive_or_perm_id("0ADrive_1-a", "drive_id").unwrap(),
+            "0ADrive_1-a"
+        );
+        assert!(validate_drive_or_perm_id("..", "drive_id").is_err());
+        assert!(validate_drive_or_perm_id("drv/../../x", "drive_id").is_err());
+        assert!(validate_drive_or_perm_id("drv%2f1", "drive_id").is_err());
+
+        assert_eq!(
+            validate_email_identifier(" sa-1@proj.iam.gserviceaccount.com ", "email").unwrap(),
+            "sa-1@proj.iam.gserviceaccount.com"
+        );
+        assert!(validate_email_identifier("not-an-email", "email").is_err());
+        assert!(validate_email_identifier("a/b@example.com", "email").is_err());
+        assert!(validate_email_identifier("a@example.com?x=1", "email").is_err());
+        assert_eq!(
+            encode_admin_path_segment("a b+c@d.com"),
+            "a%20b%2Bc%40d.com"
+        );
     }
 }

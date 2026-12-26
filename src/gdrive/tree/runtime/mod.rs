@@ -35,6 +35,7 @@ pub(in crate::gdrive) struct ShardedPullRuntime {
     first_err: Mutex<Option<anyhow::Error>>,
     cancelled_flag: AtomicBool,
     handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    abort_handles: Mutex<Vec<tokio::task::AbortHandle>>,
     pool_key: String,
     drive_id: String,
     is_team_drive: bool,
@@ -76,6 +77,7 @@ impl ShardedPullRuntime {
             first_err: Mutex::new(None),
             cancelled_flag: AtomicBool::new(false),
             handles: Mutex::new(Vec::new()),
+            abort_handles: Mutex::new(Vec::new()),
             pool_key: config.pool_key,
             drive_id: config.drive_id,
             is_team_drive: config.is_team_drive,
@@ -100,5 +102,28 @@ impl ShardedPullRuntime {
     pub(super) fn signal_cancelled(&self) {
         self.cancelled_flag.store(true, Ordering::Relaxed);
         self.signal_done();
+    }
+
+    pub(super) fn register_abort_handle(&self, abort_handle: tokio::task::AbortHandle) {
+        let mut abort_handles = self.abort_handles.lock();
+        if self.done_flag.load(Ordering::SeqCst) {
+            drop(abort_handles);
+            abort_handle.abort();
+        } else {
+            abort_handles.push(abort_handle);
+        }
+    }
+
+    pub(super) fn register_worker_handle(&self, jh: tokio::task::JoinHandle<()>) {
+        let abort_handle = jh.abort_handle();
+        let mut abort_handles = self.abort_handles.lock();
+        if self.done_flag.load(Ordering::SeqCst) {
+            drop(abort_handles);
+            jh.abort();
+            return;
+        }
+        abort_handles.push(abort_handle);
+        drop(abort_handles);
+        self.handles.lock().push(jh);
     }
 }

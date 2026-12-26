@@ -45,9 +45,10 @@ impl GdriveDriveClient<'_> {
         max_bytes: usize,
         control: Option<&JobControl>,
     ) -> Result<Vec<u8>> {
+        let safe_file_id = crate::gdrive::drive::validate_and_encode_drive_id(file_id, "file_id")?;
         let abort_ctx = control.map(|c| RequestAbortCtx::from_control(Some(c)));
         let client = self.inner.get_client();
-        let file_url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
+        let file_url = self.inner.drive_v3_url(&format!("/files/{}", safe_file_id));
         let network_prefix = format!("下载文件 {}", file_id);
         let ctx = TransferRetryCtx {
             method_label: "GET",
@@ -93,11 +94,13 @@ impl GdriveDriveClient<'_> {
                         );
                     }
                 }
-                let mut buf = Vec::with_capacity(
-                    resp.content_length()
-                        .map(|n| (n as usize).min(max_bytes))
-                        .unwrap_or(0),
-                );
+                const MAX_INITIAL_CAPACITY: usize = 1024 * 1024;
+                let init_cap = resp
+                    .content_length()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .map(|n| n.min(max_bytes).min(MAX_INITIAL_CAPACITY))
+                    .unwrap_or(0);
+                let mut buf = Vec::with_capacity(init_cap);
                 let mut stream = resp.bytes_stream();
                 loop {
                     let next_chunk = if let Some(ac) = abort_ctx.filter(|c| c.is_active()) {

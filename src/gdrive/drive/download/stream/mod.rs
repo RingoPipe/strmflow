@@ -40,7 +40,8 @@ impl GdriveDriveClient<'_> {
         range_header: Option<&str>,
         policy: StreamDownloadRetryPolicy,
     ) -> Result<reqwest::Response> {
-        let url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
+        let safe_file_id = crate::gdrive::drive::validate_and_encode_drive_id(file_id, "file_id")?;
+        let url = self.inner.drive_v3_url(&format!("/files/{}", safe_file_id));
         self.download_file_stream_from_url_with_options(
             acc,
             &url,

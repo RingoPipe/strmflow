@@ -140,7 +140,7 @@ async fn stream_response_to_writer(
         match chunk_res {
             Ok(chunk) => {
                 writer.write_all(&chunk).await?;
-                *total_bytes += chunk.len() as u64;
+                *total_bytes = total_bytes.saturating_add(chunk.len() as u64);
             }
             Err(e) => {
                 return Ok(Some(

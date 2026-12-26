@@ -15,7 +15,13 @@ impl GdriveTreeClient<'_> {
         drive_id: &str,
         is_team_drive: bool,
         ascending: bool,
+        control: Option<&crate::job_control::JobControl>,
     ) -> Result<Option<i64>> {
+        if let Some(ctrl) = control {
+            if ctrl.wait_if_paused_or_cancelled().await {
+                return Ok(None);
+            }
+        }
         let mut q = vec![
             ("pageSize", "1".to_string()),
             ("q", "trashed = false".to_string()),
@@ -38,11 +44,16 @@ impl GdriveTreeClient<'_> {
             q.push(("corpora", "user".to_string()));
         }
         let files_url = self.hub.inner.drive_v3_url("/files");
-        let val = self
+        let abort_ctx = control.map(|c| crate::gdrive::RequestAbortCtx::from_control(Some(c)));
+        let val = match self
             .hub
             .inner
-            .get_json_with_retry(acc, &files_url, &q)
-            .await?;
+            .get_json_with_retry_controlled(acc, &files_url, &q, abort_ctx)
+            .await?
+        {
+            ControlledJsonOutcome::Value(v) => v,
+            ControlledJsonOutcome::Aborted(_) => return Ok(None),
+        };
         let ts = val
             .get("files")
             .and_then(|v| v.as_array())

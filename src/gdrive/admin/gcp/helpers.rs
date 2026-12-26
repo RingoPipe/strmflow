@@ -45,11 +45,18 @@ pub fn is_user_managed_sa_email(email: &str) -> bool {
 pub fn extract_gcp_project_from_sa_email(email: &str) -> Option<String> {
     let low = email.trim().to_ascii_lowercase();
     let (local, domain) = low.split_once('@')?;
-    if local.is_empty() {
+    if local.is_empty()
+        || !local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
         return None;
     }
     let proj = domain.strip_suffix(".iam.gserviceaccount.com")?;
-    if proj.is_empty() || proj.contains('.') {
+    if proj.is_empty()
+        || proj.contains('.')
+        || !proj.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
         return None;
     }
     // Reject Google-managed service agent domains/prefixes
@@ -64,15 +71,31 @@ pub fn is_free_google_group_email(email: &str) -> bool {
     let Some((local, domain)) = email.trim().split_once('@') else {
         return false;
     };
-    !local.is_empty() && domain.eq_ignore_ascii_case("googlegroups.com")
+    !local.is_empty()
+        && !local.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@')
+        })
+        && domain.eq_ignore_ascii_case("googlegroups.com")
 }
 
 /// Builds direct `https://groups.google.com/g/<group-prefix>/members` URL for a `@googlegroups.com` group.
 pub fn free_google_group_manage_url(email: &str) -> String {
     let low = email.trim().to_ascii_lowercase();
     if let Some(prefix) = low.strip_suffix("@googlegroups.com") {
-        if !prefix.is_empty() {
-            return format!("https://groups.google.com/g/{}/members", prefix);
+        let is_safe = !prefix.is_empty()
+            && prefix != "."
+            && prefix != ".."
+            && !prefix.contains("..")
+            && !prefix.bytes().any(|b| {
+                b.is_ascii_control()
+                    || b.is_ascii_whitespace()
+                    || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@')
+            });
+        if is_safe {
+            let encoded = super::super::encode_admin_path_segment(prefix);
+            return format!("https://groups.google.com/g/{}/members", encoded);
         }
     }
     "https://groups.google.com/my-groups".to_string()
@@ -148,6 +171,21 @@ mod tests {
         );
         assert_eq!(
             free_google_group_manage_url("team@company.org"),
+            "https://groups.google.com/my-groups"
+        );
+        assert!(!is_user_managed_sa_email(
+            "bot/../../x@proj.iam.gserviceaccount.com"
+        ));
+        assert!(!is_user_managed_sa_email(
+            "bot@proj?x=1.iam.gserviceaccount.com"
+        ));
+        assert!(!is_free_google_group_email("foo/bar@googlegroups.com"));
+        assert_eq!(
+            free_google_group_manage_url("foo/../bar@googlegroups.com"),
+            "https://groups.google.com/my-groups"
+        );
+        assert_eq!(
+            free_google_group_manage_url("foo?x=1@googlegroups.com"),
             "https://groups.google.com/my-groups"
         );
     }

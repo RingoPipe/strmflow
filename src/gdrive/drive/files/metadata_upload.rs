@@ -84,11 +84,12 @@ impl GdriveDriveClient<'_> {
 
         let content_type = format!("multipart/related; boundary={}", boundary);
         let (method_label, url) = if let Some(fid) = spec.existing_file_id {
+            let safe_fid = crate::gdrive::drive::validate_and_encode_drive_id(fid, "file_id")?;
             (
                 "PATCH",
                 self.inner.api_url(&format!(
                     "/upload/drive/v3/files/{}?uploadType=multipart&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
-                    fid
+                    safe_fid
                 )),
             )
         } else {

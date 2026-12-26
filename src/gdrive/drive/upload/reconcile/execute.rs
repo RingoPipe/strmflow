@@ -13,6 +13,13 @@ async fn apply_committed_offset(
     file: &mut tokio::fs::File,
     committed: u64,
 ) -> Result<ReconcileOutcome> {
+    if committed > session.total_size {
+        bail!(
+            "断点续传服务端返回越界偏移量 {} > {}",
+            committed,
+            session.total_size
+        );
+    }
     if committed > session.offset {
         session.stall_count = 0;
         file.seek(SeekFrom::Start(committed)).await?;
@@ -188,5 +195,11 @@ mod tests {
             .err()
             .expect("exceeding max stall retries must fail");
         assert!(err.to_string().contains("停滞"));
+
+        let oob_err = apply_committed_offset(&mut session, &mut file, 65)
+            .await
+            .err()
+            .expect("committed offset past total_size must fail");
+        assert!(oob_err.to_string().contains("越界"));
     }
 }

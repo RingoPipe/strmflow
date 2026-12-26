@@ -116,16 +116,12 @@ impl GdriveTreeClient<'_> {
         };
 
         let Some((lo, shards)) = self
-            .init_sharded_pull_shards(
-                &probe_acc,
-                &config.drive_id,
-                config.is_team_drive,
-                config.plan.calibrate,
-                effective_initial,
-                config.cooldown_base_secs,
-            )
+            .init_sharded_pull_shards(&probe_acc, &config, effective_initial)
             .await?
         else {
+            if config.control.as_deref().is_some_and(|c| c.is_cancelled()) {
+                return Ok(None);
+            }
             return self
                 .pull_single_stream_fallback(
                     &probe_acc,
@@ -152,6 +148,7 @@ impl GdriveTreeClient<'_> {
             },
         ));
 
+        let mut drop_guard = ShardedPullDropGuard::new(runtime.clone());
         let pull_started = Instant::now();
         for idx in 0..effective_initial {
             runtime.spawn_worker(idx);
@@ -168,13 +165,48 @@ impl GdriveTreeClient<'_> {
         };
 
         runtime.drain_workers(supervisor_handle).await;
+        drop_guard.disarm();
         runtime.finalize_pull_result(start_token, &calibrator_state, calibrate, pull_started)
+    }
+}
+
+struct ShardedPullDropGuard {
+    runtime: Option<Arc<ShardedPullRuntime>>,
+}
+
+impl ShardedPullDropGuard {
+    fn new(runtime: Arc<ShardedPullRuntime>) -> Self {
+        Self {
+            runtime: Some(runtime),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.runtime = None;
+    }
+}
+
+impl Drop for ShardedPullDropGuard {
+    fn drop(&mut self) {
+        if let Some(rt) = self.runtime.take() {
+            rt.abort_all_tasks();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::recommended_workers_for_nodes;
+    use super::{
+        recommended_workers_for_nodes, ShardedPullCallbacks, ShardedPullConfig,
+        ShardedPullDropGuard, ShardedPullRuntime,
+    };
+    use crate::gdrive::tree::shard::PooledPullPlan;
+    use crate::gdrive::{GoogleDriveHub, RampUpCalibrator};
+    use crate::job_control::JobControl;
+    use crate::models::PoolScheduleStrategy;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     fn test_recommended_workers_for_nodes_boundaries() {
@@ -191,5 +223,69 @@ mod tests {
         assert_eq!(recommended_workers_for_nodes(600_000), Some(160));
         assert_eq!(recommended_workers_for_nodes(1_199_999), Some(160));
         assert_eq!(recommended_workers_for_nodes(1_200_000), Some(200));
+    }
+
+    #[tokio::test]
+    async fn dropping_paused_drain_workers_aborts_workers_and_supervisor() {
+        let control = Arc::new(JobControl::new());
+        control.pause();
+
+        let runtime = Arc::new(ShardedPullRuntime::new(
+            GoogleDriveHub::new("", 0.0).expect("hub"),
+            Vec::new(),
+            Vec::new(),
+            2,
+            0,
+            ShardedPullConfig {
+                pool_key: "pool-drop-test".to_string(),
+                drive_id: "drive-drop-test".to_string(),
+                is_team_drive: true,
+                strategy: PoolScheduleStrategy::RoundRobin,
+                plan: PooledPullPlan {
+                    fixed_workers: 2,
+                    max_streams: 4,
+                    calibrate: true,
+                },
+                cooldown_base_secs: 60,
+                control: Some(control),
+            },
+            ShardedPullCallbacks {
+                on_progress: Arc::new(|_, _, _, _| {}),
+                on_calibration_log: Arc::new(|_| {}),
+            },
+        ));
+        let weak_runtime = Arc::downgrade(&runtime);
+
+        // Run the guarded drain inside a timed-out future so drain_workers drains
+        // self.handles into its local batch and awaits the paused workers before drop.
+        let timed_out = tokio::time::timeout(Duration::from_millis(50), async move {
+            let mut drop_guard = ShardedPullDropGuard::new(runtime.clone());
+            for idx in 0..2 {
+                runtime.spawn_worker(idx);
+            }
+            let calibrator_state = Arc::new(Mutex::new(RampUpCalibrator::new_with_start(2, 4)));
+            let supervisor_handle = runtime.spawn_calibration_supervisor(calibrator_state, 2);
+
+            runtime.drain_workers(Some(supervisor_handle)).await;
+            drop_guard.disarm();
+        })
+        .await;
+        assert!(
+            timed_out.is_err(),
+            "paused drain_workers should not complete before timeout"
+        );
+
+        // Once the future is dropped, ShardedPullDropGuard must abort both paused
+        // workers and the calibration supervisor so all Arc<ShardedPullRuntime>
+        // clones are released promptly.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while weak_runtime.strong_count() > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            weak_runtime.strong_count(),
+            0,
+            "paused workers and calibration supervisor should be aborted on drop"
+        );
     }
 }

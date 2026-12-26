@@ -42,13 +42,23 @@ pub(super) struct PartFileTarget<'a> {
 
 impl<'a> PartFileTarget<'a> {
     pub(super) async fn prepare(target: &'a Path) -> Result<Self> {
+        let Some(file_name) = target.file_name().filter(|n| !n.is_empty()) else {
+            anyhow::bail!("下载目标路径缺少有效文件名");
+        };
+        if file_name == "." || file_name == ".." {
+            anyhow::bail!("下载目标路径不能为目录引用");
+        }
         let parent = target
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         crate::path_utils::create_dir_all_inheriting_perms_async(parent).await?;
 
-        let part_path = parent.join(compact_download_part_name());
+        let part_name = compact_download_part_name();
+        let part_path = parent.join(&part_name);
+        if part_path.parent() != Some(parent) {
+            anyhow::bail!("临时下载文件路径越界");
+        }
         let io_part_path = to_windows_io_path(&part_path).into_owned();
         let io_target = to_windows_io_path(target).into_owned();
         let guard = PartFileGuard::new(part_path);
@@ -155,5 +165,15 @@ mod tests {
         assert!(err.to_string().contains("stream failed"));
         assert!(!part_path_copy.exists());
         assert!(!err_target_path.exists());
+
+        assert!(PartFileTarget::prepare(std::path::Path::new(""))
+            .await
+            .is_err());
+        assert!(PartFileTarget::prepare(std::path::Path::new("/"))
+            .await
+            .is_err());
+        assert!(PartFileTarget::prepare(std::path::Path::new("dir/.."))
+            .await
+            .is_err());
     }
 }

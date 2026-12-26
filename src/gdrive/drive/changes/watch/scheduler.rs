@@ -1,8 +1,12 @@
 use super::types::{parse_watch_registration, WatchRegisterHttpError, WatchRegistration};
 use crate::gdrive::drive::GdriveDriveClient;
-use crate::gdrive::http::extract_google_api_error_summary;
+use crate::gdrive::http::{
+    drain_and_discard_response, extract_google_api_error_summary, read_bounded_bytes,
+    read_bounded_error_text, BoundedBodyError, MAX_GDRIVE_DRAIN_BYTES, MAX_GDRIVE_ERROR_BODY_BYTES,
+    MAX_GDRIVE_JSON_RESPONSE_BYTES,
+};
 use crate::models::GoogleAccount;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde_json::json;
 
 impl GdriveDriveClient<'_> {
@@ -32,7 +36,10 @@ impl GdriveDriveClient<'_> {
             self.inner.acquire_rate_slot_for(acc).await;
             let token = self.inner.auth().get_access_token(acc, attempt > 0).await?;
             let channel_id = uuid::Uuid::new_v4().to_string();
-            let exp_ms = (chrono::Utc::now().timestamp() + 6 * 86400 + 12 * 3600) * 1000;
+            let exp_ms = chrono::Utc::now()
+                .timestamp()
+                .saturating_add(6 * 86400 + 12 * 3600)
+                .saturating_mul(1000);
 
             let resp = self
                 .inner
@@ -53,7 +60,7 @@ impl GdriveDriveClient<'_> {
             let status = resp.status();
             if status == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
                 crate::metrics::record_gdrive_retry("POST", "401");
-                let _ = resp.text().await;
+                let _ = drain_and_discard_response(resp, MAX_GDRIVE_DRAIN_BYTES, None).await;
                 attempt += 1;
                 continue;
             }
@@ -66,12 +73,15 @@ impl GdriveDriveClient<'_> {
             } else {
                 None
             };
-            let body = resp.text().await?;
             if !status.is_success() {
+                let body = read_bounded_error_text(resp, MAX_GDRIVE_ERROR_BODY_BYTES, None)
+                    .await
+                    .unwrap_or_default();
+                let low = body.to_ascii_lowercase();
                 let is_rate_limit = status == reqwest::StatusCode::TOO_MANY_REQUESTS
                     || (status == reqwest::StatusCode::FORBIDDEN
-                        && (body.contains("rateLimitExceeded")
-                            || body.contains("userRateLimitExceeded")));
+                        && (low.contains("ratelimitexceeded")
+                            || low.contains("userratelimitexceeded")));
                 let retry_after =
                     if status == reqwest::StatusCode::SERVICE_UNAVAILABLE || is_rate_limit {
                         parsed_retry_after
@@ -99,7 +109,18 @@ impl GdriveDriveClient<'_> {
                     summary,
                 }));
             }
-            let val: serde_json::Value = serde_json::from_str(&body)?;
+            let bytes = match read_bounded_bytes(resp, MAX_GDRIVE_JSON_RESPONSE_BYTES, None).await {
+                Ok(b) => b,
+                Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                    bail!(
+                        "注册 Google Push 通知通道响应异常: {}",
+                        BoundedBodyError::format_too_large(max_bytes, actual)
+                    );
+                }
+                Err(BoundedBodyError::Transport(e)) => return Err(anyhow::Error::new(e)),
+                Err(BoundedBodyError::Aborted(_)) => bail!("任务已取消"),
+            };
+            let val: serde_json::Value = serde_json::from_slice(&bytes)?;
             return parse_watch_registration(&val, channel_id, exp_ms);
         }
     }

@@ -113,14 +113,17 @@ impl GdriveTreeClient<'_> {
     pub(super) async fn init_sharded_pull_shards(
         &self,
         probe_acc: &GoogleAccount,
-        drive_id: &str,
-        is_team_drive: bool,
-        calibrate: bool,
+        config: &ShardedPullConfig,
         effective_initial: usize,
-        cooldown_base_secs: u64,
     ) -> Result<Option<(i64, Vec<TimeShard>)>> {
+        let drive_id = config.drive_id.as_str();
+        let is_team_drive = config.is_team_drive;
+        let calibrate = config.plan.calibrate;
+        let cooldown_base_secs = config.cooldown_base_secs;
+        let control = config.control.as_deref();
+
         let min_ts = match self
-            .probe_drive_modified_time(probe_acc, drive_id, is_team_drive, true)
+            .probe_drive_modified_time(probe_acc, drive_id, is_team_drive, true, control)
             .await
         {
             Ok(Some(ts)) => ts,
@@ -141,7 +144,7 @@ impl GdriveTreeClient<'_> {
             }
         };
         let max_ts = match self
-            .probe_drive_modified_time(probe_acc, drive_id, is_team_drive, false)
+            .probe_drive_modified_time(probe_acc, drive_id, is_team_drive, false, control)
             .await
         {
             Ok(Some(ts)) => ts,
@@ -162,9 +165,9 @@ impl GdriveTreeClient<'_> {
             }
         };
         let init_shard_count = if calibrate {
-            (effective_initial * 3).clamp(6, 64)
+            effective_initial.saturating_mul(3).clamp(6, 64)
         } else {
-            (effective_initial * 2).clamp(2, 512)
+            effective_initial.saturating_mul(2).clamp(2, 512)
         };
         let shards = build_time_shards(min_ts, max_ts, init_shard_count);
         if shards.len() <= 1 {

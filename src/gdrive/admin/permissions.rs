@@ -9,9 +9,11 @@ impl GdriveAdminClient<'_> {
         acc: &GoogleAccount,
         drive_id: &str,
     ) -> Result<(bool, bool)> {
-        let url = self
-            .inner
-            .api_url(&format!("/drive/v3/drives/{}", drive_id));
+        let drive_id = super::validate_drive_or_perm_id(drive_id, "drive_id")?;
+        let url = self.inner.api_url(&format!(
+            "/drive/v3/drives/{}",
+            super::encode_admin_path_segment(drive_id)
+        ));
         let val = self
             .inner
             .get_json_with_retry(
@@ -36,9 +38,11 @@ impl GdriveAdminClient<'_> {
         acc: &GoogleAccount,
         drive_id: &str,
     ) -> Result<Vec<DrivePermissionBrief>> {
-        let url = self
-            .inner
-            .api_url(&format!("/drive/v3/files/{}/permissions", drive_id));
+        let drive_id = super::validate_drive_or_perm_id(drive_id, "drive_id")?;
+        let url = self.inner.api_url(&format!(
+            "/drive/v3/files/{}/permissions",
+            super::encode_admin_path_segment(drive_id)
+        ));
         let mut out = Vec::new();
         let mut pt = String::new();
         for _ in 0..20 {
@@ -109,9 +113,11 @@ impl GdriveAdminClient<'_> {
         email: &str,
         role: &str,
     ) -> Result<()> {
-        let url = self
-            .inner
-            .api_url(&format!("/drive/v3/files/{}/permissions", drive_id));
+        let drive_id = super::validate_drive_or_perm_id(drive_id, "drive_id")?;
+        let url = self.inner.api_url(&format!(
+            "/drive/v3/files/{}/permissions",
+            super::encode_admin_path_segment(drive_id)
+        ));
         let q = vec![
             ("supportsAllDrives", "true".to_string()),
             ("sendNotificationEmail", "false".to_string()),
@@ -135,9 +141,12 @@ impl GdriveAdminClient<'_> {
         perm_id: &str,
         role: &str,
     ) -> Result<()> {
+        let drive_id = super::validate_drive_or_perm_id(drive_id, "drive_id")?;
+        let perm_id = super::validate_drive_or_perm_id(perm_id, "perm_id")?;
         let url = self.inner.api_url(&format!(
             "/drive/v3/files/{}/permissions/{}",
-            drive_id, perm_id
+            super::encode_admin_path_segment(drive_id),
+            super::encode_admin_path_segment(perm_id)
         ));
         let q = vec![("supportsAllDrives", "true".to_string())];
         let body = json!({ "role": role });
@@ -154,9 +163,12 @@ impl GdriveAdminClient<'_> {
         drive_id: &str,
         perm_id: &str,
     ) -> Result<()> {
+        let drive_id = super::validate_drive_or_perm_id(drive_id, "drive_id")?;
+        let perm_id = super::validate_drive_or_perm_id(perm_id, "perm_id")?;
         let url = self.inner.api_url(&format!(
             "/drive/v3/files/{}/permissions/{}",
-            drive_id, perm_id
+            super::encode_admin_path_segment(drive_id),
+            super::encode_admin_path_segment(perm_id)
         ));
         let q = vec![("supportsAllDrives", "true".to_string())];
         self.inner.delete_generic_with_retry(acc, &url, &q).await

@@ -47,7 +47,8 @@ impl GdriveDriveClient<'_> {
         target: &Path,
         opts: StreamDownloadOptions<'_>,
     ) -> Result<u64> {
-        let url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
+        let safe_file_id = crate::gdrive::drive::validate_and_encode_drive_id(file_id, "file_id")?;
+        let url = self.inner.drive_v3_url(&format!("/files/{}", safe_file_id));
         self.download_file_to_path_from_url_with_options(acc, &url, file_id, target, opts)
             .await
     }

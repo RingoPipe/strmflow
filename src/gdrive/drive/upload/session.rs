@@ -38,6 +38,39 @@ pub(super) fn parse_resumable_range_next_offset(range_header: &str) -> Option<u6
     end.checked_add(1)
 }
 
+fn is_google_api_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    lower == "googleapis.com" || lower.ends_with(".googleapis.com")
+}
+
+pub(super) fn resolve_and_validate_session_uri(
+    init_url: &str,
+    raw_location: &str,
+) -> Result<String> {
+    let base =
+        url::Url::parse(init_url).map_err(|e| anyhow!("初始化断点续传基础 URL 无效: {}", e))?;
+    let resolved = base
+        .join(raw_location.trim())
+        .map_err(|e| anyhow!("断点续传 Location 请求头 URL 无效: {}", e))?;
+    match resolved.scheme() {
+        "http" | "https" => {}
+        scheme => bail!("断点续传 Location 协议不受支持: {}", scheme),
+    }
+    if base.scheme() == "https" && resolved.scheme() != "https" {
+        bail!("拒绝从 HTTPS 降级至非加密断点续传会话地址");
+    }
+    let same_origin = resolved.host_str() == base.host_str()
+        && resolved.port_or_known_default() == base.port_or_known_default();
+    let trusted_google_redirect = base.scheme() == "https"
+        && resolved.scheme() == "https"
+        && base.host_str().is_some_and(is_google_api_host)
+        && resolved.host_str().is_some_and(is_google_api_host);
+    if !same_origin && !trusted_google_redirect {
+        bail!("拒绝向非同源目标发送断点续传 Bearer 令牌");
+    }
+    Ok(resolved.to_string())
+}
+
 impl GdriveDriveClient<'_> {
     pub(super) async fn initiate_resumable_session<'a>(
         &self,
@@ -116,10 +149,8 @@ impl GdriveDriveClient<'_> {
                             .filter(|s| !s.is_empty())
                             .ok_or_else(|| anyhow!("初始化断点续传失败：响应缺少 Location 请求头"))?
                             .to_string();
-                        let resolved = url::Url::parse(req.init_url)
-                            .and_then(|base| base.join(&raw_location))
-                            .map(|u| u.to_string())
-                            .unwrap_or(raw_location);
+                        let resolved =
+                            resolve_and_validate_session_uri(req.init_url, &raw_location)?;
                         session_uri_opt = Some(resolved);
                         break;
                     }
@@ -216,7 +247,53 @@ impl GdriveDriveClient<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_resumable_range_next_offset;
+    use super::{parse_resumable_range_next_offset, resolve_and_validate_session_uri};
+
+    #[test]
+    fn test_resolve_and_validate_session_uri_enforces_origin_and_https() {
+        assert_eq!(
+            resolve_and_validate_session_uri(
+                "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",
+                "/upload/drive/v3/files?upload_id=abc"
+            )
+            .unwrap(),
+            "https://www.googleapis.com/upload/drive/v3/files?upload_id=abc"
+        );
+        assert_eq!(
+            resolve_and_validate_session_uri(
+                "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",
+                "https://upload.googleapis.com/upload/drive/v3/files?upload_id=abc"
+            )
+            .unwrap(),
+            "https://upload.googleapis.com/upload/drive/v3/files?upload_id=abc"
+        );
+        assert_eq!(
+            resolve_and_validate_session_uri("http://127.0.0.1:8080/upload", "/session/1").unwrap(),
+            "http://127.0.0.1:8080/session/1"
+        );
+
+        // Cross-origin redirects, scheme downgrades, and non-HTTP schemes must be rejected.
+        assert!(resolve_and_validate_session_uri(
+            "https://www.googleapis.com/upload/drive/v3/files",
+            "https://evil.example.com/steal"
+        )
+        .is_err());
+        assert!(resolve_and_validate_session_uri(
+            "https://www.googleapis.com/upload/drive/v3/files",
+            "http://www.googleapis.com/upload/drive/v3/files"
+        )
+        .is_err());
+        assert!(resolve_and_validate_session_uri(
+            "http://127.0.0.1:8080/upload",
+            "http://169.254.169.254/latest/meta-data"
+        )
+        .is_err());
+        assert!(resolve_and_validate_session_uri(
+            "http://127.0.0.1:8080/upload",
+            "file:///etc/passwd"
+        )
+        .is_err());
+    }
 
     #[test]
     fn test_parse_resumable_range_next_offset_edge_cases() {
