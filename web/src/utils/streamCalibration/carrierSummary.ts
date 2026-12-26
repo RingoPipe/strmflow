@@ -39,7 +39,7 @@ function summarizePoolCarrier(
   return {
     accountCount: Math.max(1, n),
     projectCount: members.length > 0 ? countDistinctProjects(members) : 1,
-    isPool: n > 1 || Boolean(pool),
+    isPool: true,
     poolName: pool.name,
   };
 }

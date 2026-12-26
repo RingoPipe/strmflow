@@ -244,4 +244,32 @@ describe('LiveLogsView', () => {
     expect(screen.getByRole('status')).toHaveTextContent('SSE 重连中');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+
+  it('wires runtime log level toggle in toolbar to logs API', async () => {
+    const user = userEvent.setup();
+    const calls = installFetchRouter({
+      'GET /api/logs/level': () => ({
+        effective_level: 'info',
+        configured_level: 'info',
+        overridden: false,
+      }),
+      'PUT /api/logs/level': () => ({
+        effective_level: 'debug',
+        configured_level: 'debug',
+        overridden: false,
+      }),
+    });
+
+    renderLiveLogs();
+
+    const debugBtn = await screen.findByRole('button', { name: /Debug/ });
+    await user.click(debugBtn);
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/logs/level')).toBe(true);
+    });
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已开启 Debug 调试日志模式' })
+    );
+  });
 });

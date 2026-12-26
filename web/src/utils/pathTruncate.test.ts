@@ -137,5 +137,16 @@ describe('pathTruncate', () => {
     const validOvaSplit = splitMiddlePath(validOvaPath);
     expect(validOvaSplit.head + validOvaSplit.tail).toBe(validOvaPath);
     expect(validOvaSplit.tail).toContain('OVA01');
+
+    // Leading separator trimmed when full episode match exceeds maxTailUnits (28)
+    const trimmedEpPath = '/Media/Shows/LongPrefix --- S01E01_12345678901234567.mkv';
+    const trimmedEpSplit = splitMiddlePath(trimmedEpPath);
+    expect(trimmedEpSplit.head + trimmedEpSplit.tail).toBe(trimmedEpPath);
+    expect(trimmedEpSplit.tail).toBe('S01E01_12345678901234567.mkv');
+
+    // Tight maxUnits boundary with wide CJK characters
+    const tightCjk = truncatePathMiddle('葬送的芙莉莲第一季全集高清收藏版.mkv', 4);
+    expect(tightCjk).toContain('…');
+    expect(measureVisualWidth(tightCjk)).toBeLessThanOrEqual(4);
   });
 });

@@ -75,7 +75,11 @@ function makeMediaRecord(overrides: Partial<MediaActivityRecord> = {}): MediaAct
 describe('logsCenterHelpers', () => {
   it('detects effective execution changes across all counters, flags, and errors', () => {
     expect(hasEffectiveChanges(makeStats())).toBe(false);
+    expect(hasEffectiveChanges(makeStats({ errors: undefined as unknown as string[] }))).toBe(
+      false
+    );
     expect(hasEffectiveChanges(makeStats({ strm_created: 1 }))).toBe(true);
+    expect(hasEffectiveChanges(makeStats({ meta_oversize_skipped: 2 }))).toBe(true);
     expect(hasEffectiveChanges(makeStats({ circuit_breaker_triggered: true }))).toBe(true);
     expect(hasEffectiveChanges(makeStats({ errors: ['boom'] }))).toBe(true);
   });
@@ -170,6 +174,8 @@ describe('logsCenterHelpers', () => {
     expect(filterMediaActivities(media, 'ALL', '').map((r) => r.id)).toEqual([20, 10]);
     expect(filterMediaActivities(media, 'added', '').map((r) => r.id)).toEqual([10]);
     expect(filterMediaActivities(media, 'deleted', 'sev').map((r) => r.id)).toEqual([20]);
+    expect(filterMediaActivities(media, 'ALL', 'nonexistent')).toEqual([]);
+    expect(filterMediaActivities(null, 'ALL', '')).toEqual([]);
   });
 
   it('registers all FileManager trigger modes in badge map and filter options', () => {

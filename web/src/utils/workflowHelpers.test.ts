@@ -121,4 +121,162 @@ describe('summarizeNodeConfig', () => {
     ).toBe('PUT https://hooks.example.com');
     expect(summarizeNodeConfig(makeNode('9', 'unknown_kind'), drives, tasks)).toBe('');
   });
+
+  it('covers remaining node kinds, condition rules, and missing config fallbacks', () => {
+    expect(summarizeNodeConfig(makeNode('e1', 'trigger_event', {}), drives, tasks)).toBe(
+      '事件: drive_push_completed'
+    );
+    expect(
+      summarizeNodeConfig(
+        makeNode('e2', 'trigger_event', { event_type: 'task_finished' }),
+        drives,
+        tasks
+      )
+    ).toBe('事件: task_finished');
+
+    expect(
+      summarizeNodeConfig(makeNode('c1', 'condition', { rule: 'prev_has_changes' }), drives, tasks)
+    ).toBe('上游存在变更');
+    expect(
+      summarizeNodeConfig(
+        makeNode('c2', 'condition', { rule: 'prev_strm_created_gte' }),
+        drives,
+        tasks
+      )
+    ).toBe('新建 STRM >= 1');
+    expect(
+      summarizeNodeConfig(makeNode('c3', 'condition', { rule: 'prev_errors_empty' }), drives, tasks)
+    ).toBe('上游全部成功');
+    expect(
+      summarizeNodeConfig(
+        makeNode('c4', 'condition', { rule: 'prev_dedupe_found', threshold: 3 }),
+        drives,
+        tasks
+      )
+    ).toBe('检测到重名/空项 >= 3');
+    expect(
+      summarizeNodeConfig(makeNode('c5', 'condition', { rule: 'prev_dedupe_found' }), drives, tasks)
+    ).toBe('检测到重名/空项 >= 1');
+    expect(
+      summarizeNodeConfig(
+        makeNode('c6', 'condition', { rule: 'payload_contains', keyword: 'anime' }),
+        drives,
+        tasks
+      )
+    ).toBe('入参含 "anime"');
+    expect(
+      summarizeNodeConfig(makeNode('c7', 'condition', { rule: 'payload_contains' }), drives, tasks)
+    ).toBe('入参含 ""');
+    expect(
+      summarizeNodeConfig(makeNode('c8', 'condition', { rule: 'always_true' }), drives, tasks)
+    ).toBe('恒为 True');
+    expect(
+      summarizeNodeConfig(makeNode('c9', 'condition', { rule: 'always_false' }), drives, tasks)
+    ).toBe('恒为 False');
+    expect(
+      summarizeNodeConfig(makeNode('c10', 'condition', { rule: 'custom_rule' }), drives, tasks)
+    ).toBe('custom_rule');
+    expect(summarizeNodeConfig(makeNode('c11', 'condition', {}), drives, tasks)).toBe('条件判断');
+
+    expect(summarizeNodeConfig(makeNode('d1', 'delay', {}), drives, tasks)).toBe('等待 5 秒');
+    expect(summarizeNodeConfig(makeNode('m1', 'merge', {}), drives, tasks)).toBe(
+      '等待上游并行分支汇合'
+    );
+
+    expect(
+      summarizeNodeConfig(
+        makeNode('dp1', 'drive_pull_tree', { drive_id: 'drv-raw' }),
+        drives,
+        tasks
+      )
+    ).toBe('网盘: drv-raw');
+    expect(summarizeNodeConfig(makeNode('dp2', 'drive_pull_tree', {}), drives, tasks)).toBe(
+      '请选择网盘'
+    );
+
+    expect(
+      summarizeNodeConfig(
+        makeNode('di1', 'drive_incremental', { drive_id: 'drv-1', dry_run: true }),
+        drives,
+        tasks
+      )
+    ).toBe('Main Drive [演练]');
+    expect(
+      summarizeNodeConfig(
+        makeNode('di2', 'drive_incremental', { drive_id: 'drv-2', dry_run: false }),
+        drives,
+        tasks
+      )
+    ).toBe('drv-2');
+    expect(summarizeNodeConfig(makeNode('di3', 'drive_incremental', {}), drives, tasks)).toBe(
+      '未选网盘'
+    );
+
+    expect(
+      summarizeNodeConfig(
+        makeNode('dd1', 'drive_dedupe', { drive_id: 'drv-1', dry_run: true }),
+        drives,
+        tasks
+      )
+    ).toBe('Main Drive · 预览');
+    expect(
+      summarizeNodeConfig(
+        makeNode('dd2', 'drive_dedupe', { drive_id: 'drv-2', dry_run: false }),
+        drives,
+        tasks
+      )
+    ).toBe('drv-2 · 执行');
+    expect(summarizeNodeConfig(makeNode('dd3', 'drive_dedupe', {}), drives, tasks)).toBe(
+      '未选网盘 · 执行'
+    );
+
+    expect(
+      summarizeNodeConfig(
+        makeNode('ts1', 'task_sync', { task_id: 'task-2', mode: 'full_local', dry_run: false }),
+        drives,
+        tasks
+      )
+    ).toBe('task-2 · 扫本地');
+    expect(summarizeNodeConfig(makeNode('ts2', 'task_sync', {}), drives, tasks)).toBe(
+      '未选任务 · 树同步'
+    );
+
+    expect(
+      summarizeNodeConfig(makeNode('rc1', 'rclone_refresh', { path: '/Movies' }), drives, tasks)
+    ).toBe('目录: /Movies');
+    expect(summarizeNodeConfig(makeNode('rc2', 'rclone_refresh', {}), drives, tasks)).toBe(
+      '全盘缓存刷新'
+    );
+
+    expect(
+      summarizeNodeConfig(makeNode('em1', 'emby_refresh', { target_path: '/TV' }), drives, tasks)
+    ).toBe('路径: /TV');
+    expect(summarizeNodeConfig(makeNode('em2', 'emby_refresh', {}), drives, tasks)).toBe(
+      '未填路径'
+    );
+
+    expect(
+      summarizeNodeConfig(makeNode('nm1', 'notify_message', { title: 'Sync Done' }), drives, tasks)
+    ).toBe('Sync Done');
+    expect(summarizeNodeConfig(makeNode('nm2', 'notify_message', {}), drives, tasks)).toBe(
+      '发送消息通知'
+    );
+
+    expect(
+      summarizeNodeConfig(
+        makeNode('hr1', 'http_request', { url: 'https://hooks.example.com' }),
+        drives,
+        tasks
+      )
+    ).toBe('POST https://hooks.example.com');
+    expect(summarizeNodeConfig(makeNode('hr2', 'http_request', {}), drives, tasks)).toBe(
+      '未填 URL'
+    );
+
+    const noConfigNode = {
+      ...makeNode('nc1', 'delay'),
+      config: undefined as unknown as Record<string, unknown>,
+    };
+    expect(summarizeNodeConfig(noConfigNode, drives, tasks)).toBe('等待 5 秒');
+  });
 });
