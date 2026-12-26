@@ -10,6 +10,7 @@ export default defineConfig({
     testTimeout: 15000,
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
+    passWithNoTests: false,
     css: false,
     coverage: {
       provider: 'v8',

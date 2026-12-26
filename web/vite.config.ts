@@ -23,7 +23,7 @@ export default defineConfig({
             {
               name: 'vendor-radix',
               priority: 10,
-              test: /[\\/]node_modules[\\/](?:.*[\\/])?(@radix-ui[\\/]react-dialog|@radix-ui[\\/]react-tooltip|@floating-ui)[\\/]/,
+              test: /[\\/]node_modules[\\/](?:.*[\\/])?(@radix-ui|@floating-ui)[\\/]/,
             },
           ],
         },
