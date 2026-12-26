@@ -38,7 +38,9 @@ async fn exec_task_sync_incremental(
             (
                 r.strm_created,
                 r.strm_deleted,
-                r.meta_downloaded + r.meta_deleted_or_gc + r.strm_updated,
+                r.meta_downloaded
+                    .saturating_add(r.meta_deleted_or_gc)
+                    .saturating_add(r.strm_updated),
             )
         })
         .unwrap_or((0, 0, 0));
@@ -53,7 +55,7 @@ async fn exec_task_sync_incremental(
         branch_taken: None,
         strm_created: c,
         strm_deleted: d,
-        changed_count: c + d + m,
+        changed_count: c.saturating_add(d).saturating_add(m),
         dedupe_found: 0,
     })
 }
@@ -77,11 +79,12 @@ async fn exec_task_sync_full(
             Some(ctrl),
         )
         .await?;
-    let changed = rep.strm_created
-        + rep.strm_deleted
-        + rep.strm_updated
-        + rep.meta_downloaded
-        + rep.meta_deleted_or_gc;
+    let changed = rep
+        .strm_created
+        .saturating_add(rep.strm_deleted)
+        .saturating_add(rep.strm_updated)
+        .saturating_add(rep.meta_downloaded)
+        .saturating_add(rep.meta_deleted_or_gc);
     let mode_label = if mode == SyncTriggerMode::FullLocal {
         "扫本地"
     } else {

@@ -17,20 +17,34 @@ impl<'a> RunLoop<'a> {
                 let task_id = join_err.id();
                 if let Some((node, started)) = self.inflight_tasks.remove(&task_id) {
                     self.active_labels.remove(&node.id);
-                    let err_msg = if join_err.is_panic() {
-                        format!("节点 '{}' 执行发生 panic: {}", node.label, join_err)
-                    } else {
-                        format!("节点 '{}' 执行任务异常中止: {}", node.label, join_err)
-                    };
+                    let (status, summary, error) =
+                        if join_err.is_cancelled() && self.ctrl.is_cancelled() {
+                            (
+                                "cancelled".to_string(),
+                                "已取消执行".to_string(),
+                                Some("工作流已取消".to_string()),
+                            )
+                        } else {
+                            let err_msg = if join_err.is_panic() {
+                                format!("节点 '{}' 执行发生 panic: {}", node.label, join_err)
+                            } else {
+                                format!("节点 '{}' 执行任务异常中止: {}", node.label, join_err)
+                            };
+                            (
+                                "failed".to_string(),
+                                format!("执行异常: {}", err_msg),
+                                Some(err_msg),
+                            )
+                        };
                     let res = NodeExecResult {
                         run: WorkflowNodeRun {
                             node_id: node.id,
                             label: node.label,
                             kind: node.kind,
-                            status: "failed".to_string(),
+                            status,
                             duration_ms: started.elapsed().as_millis(),
-                            summary: format!("执行异常: {}", err_msg),
-                            error: Some(err_msg),
+                            summary,
+                            error,
                             branch_taken: None,
                             strm_created: 0,
                             strm_deleted: 0,

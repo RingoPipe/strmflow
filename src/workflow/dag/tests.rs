@@ -353,3 +353,111 @@ fn test_dag_validation_rejects_blank_or_duplicate_edge_ids_and_non_string_cron()
         .to_string()
         .contains("循环连线"));
 }
+
+#[test]
+fn test_dag_validation_enforces_node_edge_fanout_and_depth_bounds() {
+    use super::validation::{
+        MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_EDGES, MAX_WORKFLOW_FAN_OUT, MAX_WORKFLOW_NODES,
+    };
+
+    let too_many_nodes = make_workflow(
+        (0..=MAX_WORKFLOW_NODES)
+            .map(|i| make_node(&format!("n{i}"), "delay"))
+            .collect(),
+        vec![],
+    );
+    assert!(validate_workflow_dag(&too_many_nodes)
+        .unwrap_err()
+        .to_string()
+        .contains("节点数量"));
+
+    let fanout_nodes: Vec<WorkflowNode> = (0..=MAX_WORKFLOW_FAN_OUT + 1)
+        .map(|i| make_node(&format!("f{i}"), "delay"))
+        .collect();
+    let fanout_edges: Vec<WorkflowEdge> = (1..=MAX_WORKFLOW_FAN_OUT + 1)
+        .map(|i| make_edge(&format!("e{i}"), "f0", "out", &format!("f{i}")))
+        .collect();
+    assert!(
+        validate_workflow_dag(&make_workflow(fanout_nodes, fanout_edges))
+            .unwrap_err()
+            .to_string()
+            .contains("出度连线数")
+    );
+
+    let depth_nodes: Vec<WorkflowNode> = (0..=MAX_WORKFLOW_DEPTH)
+        .map(|i| make_node(&format!("d{i}"), "delay"))
+        .collect();
+    let depth_edges: Vec<WorkflowEdge> = (0..MAX_WORKFLOW_DEPTH)
+        .map(|i| {
+            make_edge(
+                &format!("ed{i}"),
+                &format!("d{i}"),
+                "out",
+                &format!("d{}", i + 1),
+            )
+        })
+        .collect();
+    assert!(
+        validate_workflow_dag(&make_workflow(depth_nodes, depth_edges))
+            .unwrap_err()
+            .to_string()
+            .contains("最大执行深度")
+    );
+
+    // Exact depth limit must be accepted.
+    let exact_depth_nodes: Vec<WorkflowNode> = (0..MAX_WORKFLOW_DEPTH)
+        .map(|i| make_node(&format!("ok{i}"), "delay"))
+        .collect();
+    let exact_depth_edges: Vec<WorkflowEdge> = (0..MAX_WORKFLOW_DEPTH - 1)
+        .map(|i| {
+            make_edge(
+                &format!("eok{i}"),
+                &format!("ok{i}"),
+                "out",
+                &format!("ok{}", i + 1),
+            )
+        })
+        .collect();
+    assert!(validate_workflow_dag(&make_workflow(exact_depth_nodes, exact_depth_edges)).is_ok());
+
+    // Excess total edge count is rejected early.
+    let edge_cap_nodes: Vec<WorkflowNode> = (0..64)
+        .map(|i| make_node(&format!("ec{i}"), "delay"))
+        .collect();
+    let mut edge_cap_edges = Vec::with_capacity(MAX_WORKFLOW_EDGES + 1);
+    for i in 0..=MAX_WORKFLOW_EDGES {
+        let src = i % 32;
+        let dst = 32 + ((i / 32) % 32);
+        edge_cap_edges.push(make_edge(
+            &format!("ec_e{i}"),
+            &format!("ec{src}"),
+            "out",
+            &format!("ec{dst}"),
+        ));
+    }
+    assert!(
+        validate_workflow_dag(&make_workflow(edge_cap_nodes, edge_cap_edges))
+            .unwrap_err()
+            .to_string()
+            .contains("连线数量")
+    );
+}
+
+#[test]
+fn test_workflow_graph_build_ignores_dangling_edges_defensively() {
+    let wf = make_workflow(
+        vec![make_node("a", "trigger_manual"), make_node("b", "delay")],
+        vec![
+            make_edge("e_valid", "a", "out", "b"),
+            make_edge("e_bad_target", "a", "out", "ghost_target"),
+            make_edge("e_bad_source", "ghost_source", "out", "b"),
+        ],
+    );
+    let graph = WorkflowGraph::build(&wf, vec!["a".into()]);
+    assert_eq!(graph.reachable.len(), 2);
+    assert!(graph.reachable.contains("a"));
+    assert!(graph.reachable.contains("b"));
+    assert!(!graph.reachable.contains("ghost_target"));
+    assert_eq!(graph.outgoing.get("a").map(Vec::len), Some(1));
+    assert_eq!(graph.incoming.get("b").map(Vec::len), Some(1));
+}

@@ -86,6 +86,7 @@ pub(in crate::workflow::nodes) fn parse_dedupe_options(cfg: &Value) -> DriveDedu
             .get("write_pool_id")
             .and_then(|v| v.as_str())
             .unwrap_or("")
+            .trim()
             .to_string(),
         concurrency: cfg
             .get("concurrency")

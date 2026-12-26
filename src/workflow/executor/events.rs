@@ -149,7 +149,7 @@ pub fn dispatch_internal_event(
                 shutdown_rx.clone(),
             );
             wf_tasks.spawn(async move {
-                if *rx.borrow() {
+                if *rx.borrow() || c.is_shutting_down() {
                     return;
                 }
                 let _permit = tokio::select! {
@@ -160,7 +160,7 @@ pub fn dispatch_internal_event(
                         Err(_) => return,
                     }
                 };
-                if *rx.borrow() {
+                if *rx.borrow() || c.is_shutting_down() {
                     return;
                 }
                 if let Err(err) =
