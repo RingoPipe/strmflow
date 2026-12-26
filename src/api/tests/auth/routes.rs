@@ -727,3 +727,93 @@ async fn test_domain_restriction_middleware_enforces_host_and_exempts_probes() {
         .unwrap();
     assert_eq!(metrics_resp.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn test_auth_middleware_rejection_and_api_fallback_boundaries() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "strict-auth-token-123".to_string();
+    db.save_config(&cfg).await.unwrap();
+
+    // Wrong Bearer token, malformed Authorization headers, and unknown session cookies return 401.
+    for (label, req) in [
+        (
+            "wrong bearer token",
+            Request::builder()
+                .method("GET")
+                .uri("/api/overview")
+                .header(header::AUTHORIZATION, "Bearer wrong-token")
+                .body(Body::empty())
+                .unwrap(),
+        ),
+        (
+            "non-bearer scheme",
+            Request::builder()
+                .method("GET")
+                .uri("/api/overview")
+                .header(header::AUTHORIZATION, "Basic dXNlcjpwYXNz")
+                .body(Body::empty())
+                .unwrap(),
+        ),
+        (
+            "empty bearer token",
+            Request::builder()
+                .method("GET")
+                .uri("/api/overview")
+                .header(header::AUTHORIZATION, "Bearer ")
+                .body(Body::empty())
+                .unwrap(),
+        ),
+        (
+            "unknown session cookie",
+            Request::builder()
+                .method("GET")
+                .uri("/api/overview")
+                .header(header::COOKIE, "strmflow_session=does-not-exist-session")
+                .body(Body::empty())
+                .unwrap(),
+        ),
+    ] {
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "case={label}");
+    }
+
+    // Unknown /api routes fall through to api_fallback_router with 404 (both unauth and authed).
+    for (label, req) in [
+        (
+            "unauthenticated unknown /api fallback",
+            Request::builder()
+                .method("GET")
+                .uri("/api/does-not-exist-route")
+                .body(Body::empty())
+                .unwrap(),
+        ),
+        (
+            "authenticated unknown /api fallback",
+            Request::builder()
+                .method("GET")
+                .uri("/api/does-not-exist-route")
+                .header(header::AUTHORIZATION, "Bearer strict-auth-token-123")
+                .body(Body::empty())
+                .unwrap(),
+        ),
+    ] {
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "case={label}");
+    }
+
+    // Malformed JSON body on POST /api/auth/login returns 400 Bad Request.
+    let bad_login = app
+        .oneshot(build_json_request(
+            "POST",
+            "/api/auth/login",
+            None,
+            "{not-valid-json",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(bad_login.status(), StatusCode::BAD_REQUEST);
+}

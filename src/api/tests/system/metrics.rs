@@ -578,15 +578,24 @@ async fn test_incremental_overflow_counter_monotonic_beyond_500_history_cap() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn test_metrics_scrape_does_not_block_on_sqlite_writer_mutex() {
     let tmp = tempfile::TempDir::new().unwrap();
     let cfg = AppConfig::default();
     let state = build_test_api_state(tmp.path(), &cfg);
 
-    // Hold an active SQLite write transaction on Database.writer
-    let writer_guard = state.coord.db.lock_writer_raw();
-    writer_guard.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // Hold an active SQLite write transaction on Database.writer from a dedicated OS thread
+    // so no MutexGuard is held across an async suspension point.
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let db_holder = state.coord.db.clone();
+    let holder = std::thread::spawn(move || {
+        let writer_guard = db_holder.lock_writer_raw();
+        writer_guard.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+        writer_guard.execute_batch("ROLLBACK").unwrap();
+    });
+    locked_rx.await.unwrap();
 
     let mut req = Request::builder()
         .method("GET")
@@ -604,12 +613,12 @@ async fn test_metrics_scrape_does_not_block_on_sqlite_writer_mutex() {
         .await
         .expect("GET /metrics must not block on held SQLite writer Mutex");
 
+    let _ = release_tx.send(());
+    holder.join().unwrap();
+
     assert_eq!(st, StatusCode::OK);
     assert!(body.contains("strmflow_sqlite_wal_size_bytes"));
     assert!(body.contains("strmflow_process_uptime_seconds"));
-
-    writer_guard.execute_batch("ROLLBACK").unwrap();
-    drop(writer_guard);
 }
 
 #[tokio::test]

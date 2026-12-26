@@ -1075,3 +1075,153 @@ async fn test_post_drives_test_source_handles_success_auth_failure_and_missing_r
 
     server.abort();
 }
+
+#[tokio::test]
+async fn test_openlist_and_drive_http_error_boundaries() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.server.block_private_outbound = true;
+    let token = cfg.auth.api_token.clone();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    // Google Drive creation without drive_id or account_id returns 422 Unprocessable Entity.
+    let (st_422, _, body_422) = call_router(
+        state.clone(),
+        build_json_request(
+            "POST",
+            "/api/drives",
+            Some(&token),
+            json!({
+                "drive_id": "",
+                "account_id": "",
+                "drive_name": "Missing Ids"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(st_422, StatusCode::UNPROCESSABLE_ENTITY, "body={body_422}");
+
+    // Missing required drive_name field triggers Axum JSON deserialization 422.
+    let (st_missing_name, _, body_missing_name) = call_router(
+        state.clone(),
+        build_json_request(
+            "POST",
+            "/api/drives",
+            Some(&token),
+            json!({
+                "provider_type": "openlist",
+                "provider_config_json": r#"{"host":"https://example.com"}"#
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(
+        st_missing_name,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "body={body_missing_name}"
+    );
+
+    // OpenList creation with empty host, malformed config JSON, or SSRF private host returns 400.
+    for (label, payload) in [
+        (
+            "empty host",
+            json!({
+                "drive_name": "OL Empty",
+                "provider_type": "openlist",
+                "provider_config_json": r#"{"host":"   "}"#
+            })
+            .to_string(),
+        ),
+        (
+            "malformed provider_config_json",
+            json!({
+                "drive_name": "OL Bad Json",
+                "provider_type": "openlist",
+                "provider_config_json": "{broken-json"
+            })
+            .to_string(),
+        ),
+        (
+            "private loopback SSRF host",
+            json!({
+                "drive_name": "OL SSRF",
+                "provider_type": "openlist",
+                "provider_config_json": r#"{"host":"http://127.0.0.1:5244","token":"tok"}"#
+            })
+            .to_string(),
+        ),
+        ("malformed request body", "{not-json".to_string()),
+    ] {
+        let (st, _, body) = call_router(
+            state.clone(),
+            build_json_request("POST", "/api/drives", Some(&token), payload),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "case={label} body={body}");
+    }
+
+    // POST /api/drives/test-source rejects malformed JSON and SSRF hosts with 400.
+    for (label, payload) in [
+        (
+            "malformed provider_config_json",
+            json!({
+                "provider_type": "openlist",
+                "provider_config_json": "{bad"
+            })
+            .to_string(),
+        ),
+        (
+            "ssrf loopback host",
+            json!({
+                "provider_type": "openlist",
+                "provider_config_json": r#"{"host":"http://127.0.0.1:5244","token":"tok"}"#
+            })
+            .to_string(),
+        ),
+    ] {
+        let (st, _, body) = call_router(
+            state.clone(),
+            build_json_request("POST", "/api/drives/test-source", Some(&token), payload),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "case={label} body={body}");
+    }
+
+    // POST /api/drives/test-source for google_drive returns 200 guidance payload.
+    let (st_gd, _, body_gd) = call_router(
+        state.clone(),
+        build_json_request(
+            "POST",
+            "/api/drives/test-source",
+            Some(&token),
+            json!({
+                "provider_type": "google_drive",
+                "drive_id": "gd-1"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(st_gd, StatusCode::OK, "body={body_gd}");
+    let gd_json: serde_json::Value = serde_json::from_str(&body_gd).unwrap();
+    assert_eq!(gd_json["ok"], true);
+    assert_eq!(gd_json["provider_type"], "google_drive");
+
+    // Missing drive IDs return 404 Not Found on update, recalibrate, and dedupe endpoints.
+    for (method, uri, body) in [
+        ("PUT", "/api/drives/no-such-drive", r#"{"remark":"x"}"#),
+        ("POST", "/api/drives/no-such-drive/recalibrate", "{}"),
+        ("POST", "/api/drives/no-such-drive/dedupe", "{}"),
+    ] {
+        let (st, _, resp_body) = call_router(
+            state.clone(),
+            build_json_request(method, uri, Some(&token), body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{method} {uri} body={resp_body}");
+    }
+
+    state.coord.shutdown_log_writer().await;
+}
