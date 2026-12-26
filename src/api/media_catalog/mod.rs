@@ -59,7 +59,10 @@ fn validate_catalog_id<'a>(
 
 fn has_windows_drive_prefix(path: &str) -> bool {
     let bytes = path.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'/' || bytes[2] == b'\\')
 }
 
 fn validate_optional_safe_rel_path(
@@ -95,6 +98,17 @@ fn validate_release_group(raw: &str) -> Result<(), (StatusCode, Json<serde_json:
         || trimmed.contains("..")
     {
         return Err(bad_request_err("目标制作组名称无效"));
+    }
+    Ok(())
+}
+
+fn validate_release_group_filter(
+    raw: &str,
+    err_msg: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.len() > MAX_CATALOG_RELEASE_GROUP_BYTES || raw.chars().any(char::is_control) {
+        return Err(bad_request_err(err_msg));
     }
     Ok(())
 }
@@ -241,9 +255,7 @@ async fn migrate_entries(
             return Err(bad_request_err("源制作组数量超出限制"));
         }
         for grp in &item.merge_source_groups {
-            if !grp.trim().is_empty() {
-                validate_release_group(grp)?;
-            }
+            validate_release_group_filter(grp, "源制作组名称无效")?;
         }
         total_file_ids = total_file_ids.saturating_add(item.file_ids.len());
         if item.file_ids.len() > MAX_CATALOG_BATCH_ITEMS
@@ -277,9 +289,7 @@ async fn merge_versions(
         return Err(bad_request_err("源制作组数量超出限制"));
     }
     for grp in &req.source_release_groups {
-        if !grp.trim().is_empty() {
-            validate_release_group(grp)?;
-        }
+        validate_release_group_filter(grp, "源制作组名称无效")?;
     }
     if req.file_ids.is_empty() {
         return Err(bad_request_err("请至少包含一个待重命名文件"));
@@ -381,9 +391,8 @@ fn validate_rule(rule: &MediaMigrationRule) -> Result<(), String> {
         return Err("偏好制作组数量超出限制".to_string());
     }
     for grp in &rule.preferred_groups {
-        if !grp.trim().is_empty() {
-            validate_release_group(grp).map_err(|_| "偏好制作组名称无效".to_string())?;
-        }
+        validate_release_group_filter(grp, "偏好制作组名称无效")
+            .map_err(|_| "偏好制作组名称无效".to_string())?;
     }
     if rule.last_summary.len() > MAX_CATALOG_SUMMARY_BYTES {
         return Err("规则摘要长度超限".to_string());
@@ -508,10 +517,20 @@ mod hardening_tests {
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            validate_optional_safe_rel_path("D:secret", "rel_path")
+            validate_optional_safe_rel_path("C:/foo", "rel_path")
                 .unwrap_err()
                 .0,
             StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_optional_safe_rel_path("C:", "rel_path")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_optional_safe_rel_path("B: The Beginning (2018)", "rel_path").unwrap(),
+            "B: The Beginning (2018)"
         );
         assert_eq!(
             validate_catalog_id(&"a".repeat(MAX_CATALOG_ID_BYTES + 1), "task_id")
@@ -548,10 +567,43 @@ mod hardening_tests {
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
+            validate_release_group("GroupA/GroupB").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
             validate_release_group("..").unwrap_err().0,
             StatusCode::BAD_REQUEST
         );
         assert!(validate_release_group("SubGroup-A").is_ok());
+
+        assert!(validate_release_group_filter("GroupA/GroupB", "源制作组名称无效").is_ok());
+        assert!(validate_release_group_filter("   ", "源制作组名称无效").is_ok());
+        assert_eq!(
+            validate_release_group_filter("GroupA\nGroupB", "源制作组名称无效")
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_release_group_filter(
+                &"g".repeat(MAX_CATALOG_RELEASE_GROUP_BYTES + 1),
+                "源制作组名称无效"
+            )
+            .unwrap_err()
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut rule = MediaMigrationRule {
+            name: "Anime Archive".into(),
+            src_task_id: "src-1".into(),
+            dst_task_id: "dst-1".into(),
+            preferred_groups: vec!["GroupA/GroupB".into()],
+            ..Default::default()
+        };
+        assert!(validate_rule(&rule).is_ok());
+        rule.preferred_groups = vec!["GroupA\0GroupB".into()];
+        assert!(validate_rule(&rule).is_err());
 
         let (code, body) = sanitized_internal_err("sqlite error: table secret_kv");
         assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
@@ -560,6 +612,14 @@ mod hardening_tests {
 
     #[test]
     fn poster_query_rejects_traversal_and_oversized_title() {
+        let valid_colon_title = PosterQuery {
+            task_id: "task-1".into(),
+            rel_path: "B: The Beginning (2018)".into(),
+            title: "B: The Beginning".into(),
+            ..Default::default()
+        };
+        assert!(validate_poster_query(&valid_colon_title).is_ok());
+
         let traversal = PosterQuery {
             task_id: "task-1".into(),
             rel_path: "../../etc/passwd".into(),
