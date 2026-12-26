@@ -47,7 +47,7 @@ impl DriveRateLimiter {
     }
 
     /// Waits for the next token slot plus jitter while honoring `JobControl` pause and cancel.
-    /// Returns `Ok(true)` if permitted to proceed, `Ok(false)` if cancelled.
+    /// Returns `true` if permitted to proceed, `false` if cancelled.
     pub async fn acquire(&self, control: Option<&JobControl>) -> bool {
         if let Some(ctrl) = control {
             if ctrl.wait_if_paused_or_cancelled().await {
@@ -255,6 +255,154 @@ mod tests {
             bounded <= Duration::from_secs(MAX_BACKOFF_SECS + 1),
             "backoff_until must be clamped to MAX_BACKOFF_SECS, got {:?}",
             bounded
+        );
+    }
+
+    #[test]
+    fn test_sanitize_limits_clamps_qps_and_jitter_boundaries() {
+        assert_eq!(sanitize_limits(f64::NAN, 0, 0), (1.0, 0, 0));
+        assert_eq!(sanitize_limits(f64::INFINITY, 10, 20), (1.0, 10, 20));
+        assert_eq!(sanitize_limits(f64::NEG_INFINITY, 10, 20), (1.0, 10, 20));
+        assert_eq!(sanitize_limits(0.0, 10, 20), (1.0, 10, 20));
+        assert_eq!(sanitize_limits(-5.0, 10, 20), (1.0, 10, 20));
+
+        assert_eq!(sanitize_limits(0.01, 5, 15), (MIN_QPS, 5, 15));
+        assert_eq!(sanitize_limits(100.0, 5, 15), (MAX_QPS, 5, 15));
+
+        assert_eq!(sanitize_limits(2.5, 500, 100), (2.5, 500, 500));
+        assert_eq!(sanitize_limits(2.5, 40_000, 90_000), (2.5, 30_000, 60_000));
+        assert_eq!(sanitize_limits(2.5, 40_000, 100), (2.5, 30_000, 30_000));
+    }
+
+    #[test]
+    fn test_sample_jitter_ms_bounds_and_degenerate_ranges() {
+        assert_eq!(sample_jitter_ms(0, 0), 0);
+        assert_eq!(sample_jitter_ms(50, 50), 50);
+        assert_eq!(sample_jitter_ms(100, 20), 100);
+        for _ in 0..32 {
+            let v = sample_jitter_ms(10, 25);
+            assert!((10..=25).contains(&v), "jitter {} out of [10, 25]", v);
+        }
+    }
+
+    #[test]
+    fn test_registry_reuses_and_updates_per_drive_limiters() {
+        let registry = RateLimiterRegistry::new();
+        let a1 = registry.for_drive("drv-a", 2.0, 10, 20);
+        let a2 = registry.for_drive("drv-a", 15.0, 5, 10);
+        let b1 = registry.for_drive("drv-b", 3.0, 0, 0);
+
+        assert!(Arc::ptr_eq(&a1, &a2));
+        assert!(!Arc::ptr_eq(&a1, &b1));
+
+        let st_a = a1.state.lock();
+        assert_eq!(st_a.qps_limit, 15.0);
+        assert_eq!(st_a.jitter_min_ms, 5);
+        assert_eq!(st_a.jitter_max_ms, 10);
+        drop(st_a);
+
+        let st_b = b1.state.lock();
+        assert_eq!(st_b.qps_limit, 3.0);
+        assert_eq!(st_b.jitter_min_ms, 0);
+        assert_eq!(st_b.jitter_max_ms, 0);
+    }
+
+    #[tokio::test]
+    async fn test_sleep_cancellable_zero_and_precancelled_paths() {
+        assert!(sleep_cancellable(Duration::ZERO, None).await);
+
+        let active = JobControl::new();
+        assert!(sleep_cancellable(Duration::ZERO, Some(&active)).await);
+        assert!(sleep_cancellable(Duration::from_millis(5), Some(&active)).await);
+
+        active.cancel();
+        assert!(!sleep_cancellable(Duration::ZERO, Some(&active)).await);
+        assert!(!sleep_cancellable(Duration::from_secs(10), Some(&active)).await);
+    }
+
+    #[tokio::test]
+    async fn test_acquire_respects_precancelled_and_pause_resume() {
+        let limiter = Arc::new(DriveRateLimiter::new(20.0, 0, 0));
+
+        let cancelled = JobControl::new();
+        cancelled.cancel();
+        assert!(!limiter.acquire(Some(&cancelled)).await);
+
+        let paused = Arc::new(JobControl::new());
+        paused.pause();
+        let limiter_bg = Arc::clone(&limiter);
+        let paused_bg = Arc::clone(&paused);
+        let handle = tokio::spawn(async move { limiter_bg.acquire(Some(&paused_bg)).await });
+
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert!(
+            !handle.is_finished(),
+            "acquire must wait while JobControl is paused"
+        );
+        paused.resume();
+
+        let acquired = tokio::time::timeout(Duration::from_millis(600), handle)
+            .await
+            .expect("resume must unblock acquire promptly")
+            .expect("task join");
+        assert!(acquired);
+    }
+
+    #[tokio::test]
+    async fn test_backoff_exponential_schedule_and_monotonic_window() {
+        let cancelled = JobControl::new();
+        cancelled.cancel();
+
+        let cases = [
+            (0usize, 1u64),
+            (1, 2),
+            (2, 4),
+            (3, 8),
+            (4, 16),
+            (5, 30),
+            (99, 30),
+        ];
+        for (attempt, expected_secs) in cases {
+            let limiter = DriveRateLimiter::new(10.0, 0, 0);
+            let before = Instant::now();
+            let completed = limiter
+                .backoff_on_rate_limit(attempt, None, Some(&cancelled))
+                .await;
+            assert!(!completed);
+
+            let backoff_until = limiter
+                .state
+                .lock()
+                .backoff_until
+                .expect("backoff_until must be recorded");
+            let delta = backoff_until.saturating_duration_since(before);
+            assert!(
+                delta >= Duration::from_secs(expected_secs)
+                    && delta <= Duration::from_secs(expected_secs + 1),
+                "attempt {} expected ~{}s backoff, got {:?}",
+                attempt,
+                expected_secs,
+                delta
+            );
+        }
+
+        let limiter = DriveRateLimiter::new(10.0, 0, 0);
+        assert!(
+            !limiter
+                .backoff_on_rate_limit(0, Some(Duration::from_secs(10)), Some(&cancelled))
+                .await
+        );
+        let first_until = limiter.state.lock().backoff_until.unwrap();
+
+        assert!(
+            !limiter
+                .backoff_on_rate_limit(0, Some(Duration::from_secs(1)), Some(&cancelled))
+                .await
+        );
+        let second_until = limiter.state.lock().backoff_until.unwrap();
+        assert!(
+            second_until >= first_until,
+            "shorter retry_after must not shrink existing backoff_until"
         );
     }
 }
