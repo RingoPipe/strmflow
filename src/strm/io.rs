@@ -58,6 +58,8 @@ pub enum StrmWriteOutcome {
     Unchanged,
 }
 
+const MAX_EXISTING_STRM_COMPARE_BYTES: u64 = 64 * 1024;
+
 /// Idempotent atomic write: skips touching disk if `.strm` already has the exact same link.
 pub fn write_strm_if_changed(
     strm_path: &Path,
@@ -66,11 +68,26 @@ pub fn write_strm_if_changed(
     dry_run: bool,
 ) -> Result<StrmWriteOutcome> {
     let io_strm = to_windows_io_path(strm_path);
-    let existed = io_strm.exists();
-    if existed && !force_overwrite {
-        if let Ok(existing) = std::fs::read_to_string(io_strm.as_ref()) {
-            if existing.trim() == content.trim() {
-                return Ok(StrmWriteOutcome::Unchanged);
+    let existing_meta = match std::fs::symlink_metadata(io_strm.as_ref()) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!("拒绝写入符号链接目标 '{}'", strm_path.display());
+            }
+            Some(meta)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let existed = existing_meta.is_some();
+    if let Some(meta) = existing_meta {
+        if !force_overwrite
+            && meta.file_type().is_file()
+            && meta.len() <= MAX_EXISTING_STRM_COMPARE_BYTES
+        {
+            if let Ok(existing) = std::fs::read_to_string(io_strm.as_ref()) {
+                if existing.trim() == content.trim() {
+                    return Ok(StrmWriteOutcome::Unchanged);
+                }
             }
         }
     }

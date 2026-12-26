@@ -196,4 +196,27 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn http_delivery_metrics_record_extreme_durations_and_counts_without_panicking() {
+        let _handle = crate::metrics::install_prometheus_recorder().expect("install recorder");
+        record_http_request(
+            normalize_http_method("PROPFIND"),
+            "/api/boundary".to_string(),
+            http_status_class(0),
+            Duration::ZERO,
+        );
+        record_http_request(
+            normalize_http_method("GET"),
+            "/api/boundary".to_string(),
+            http_status_class(u16::MAX),
+            Duration::MAX,
+        );
+        record_integration_request("boundary_target", "timeout", Duration::ZERO);
+        record_integration_request("boundary_target", "timeout", Duration::MAX);
+        set_notify_queue_depth(0);
+        set_notify_queue_depth(usize::MAX);
+        record_sse_dropped_events(0);
+        record_sse_dropped_events(1);
+    }
 }

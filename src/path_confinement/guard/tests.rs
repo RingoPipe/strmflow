@@ -352,3 +352,113 @@ fn test_symlinks_to_protected_paths_and_data_dir_detected_canonically() {
     ));
     assert!(overlaps_data_dir_path(Some(&data_dir), &link_to_parent));
 }
+
+#[test]
+fn test_hardening_lexical_normalize_windows_namespaces_and_bidi_controls() {
+    assert_eq!(
+        lexical_normalize(Path::new("../../etc/passwd")),
+        PathBuf::from("../../etc/passwd")
+    );
+    assert_eq!(
+        lexical_normalize(Path::new("a/../../b")),
+        PathBuf::from("../b")
+    );
+    assert_eq!(
+        lexical_normalize(Path::new("../../../")),
+        PathBuf::from("../../..")
+    );
+
+    assert_eq!(
+        strip_trailing_separators(Path::new(r"\\.\C:\")),
+        PathBuf::from(r"\\.\C:\")
+    );
+    assert_eq!(
+        strip_trailing_separators(Path::new("//./C:/")),
+        PathBuf::from("//./C:/")
+    );
+
+    for blocked in [
+        r"\??\C:\Windows\System32",
+        "/??/C:/Windows",
+        r"\\?\GLOBALROOT\Device\HarddiskVolume1\Windows",
+        r"\\.\GLOBALROOT\Device\HarddiskVolume1",
+        r"\\?\Global\C:\Windows\System32",
+        r"\\.\Global\pipe\docker_engine",
+        r"\\?\Global\GLOBALROOT\Device\HarddiskVolume1",
+        r"\\?\Device\HarddiskVolume1",
+        r"\\.\HarddiskVolume1",
+        r"\\.\COM1",
+        r"\\?\UNC",
+        r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\Windows",
+        r"\\.\PhysicalDrive0",
+        r"\\.\pipe\docker_engine",
+        "//./pipe/docker_engine",
+        r"\\.\C:\Media\strm\Anime",
+        r"\\.\UNC\nas\media\strm\movies",
+        "//./C:/Media/strm",
+        r"\\.\UNC\..\C:\Windows\System32",
+        r"\\.\C:\..\Global\C:\Windows\System32",
+        "//?/C:/../Global/C:/Windows/System32",
+        "//?/UNC/../C:/Windows/System32",
+        r"\\?\C:\..\Global\C:\Windows\System32",
+        r"\\?\UNC\..\C:\Windows\System32",
+        r"\\.\C:\..\pipe\docker_engine",
+        r"\\.\C:\..\PhysicalDrive0",
+        r"\\.\C:\..\GLOBALROOT\Device\HarddiskVolume1",
+        r"\\.\UNC\\server\share",
+        r"\\?\UNC\\server\share",
+        "//?/UNC//server/share",
+        r"\\?\UNC\",
+        "//?/UNC/",
+    ] {
+        assert!(
+            is_protected_system_path_lexical(Path::new(blocked)),
+            "expected Windows device/NT namespace to be blocked: {:?}",
+            blocked
+        );
+        assert!(
+            is_protected_system_path(Path::new(blocked)),
+            "expected Windows device/NT namespace to be blocked by full check: {:?}",
+            blocked
+        );
+    }
+
+    for bad_name in [
+        "movie\nforged.mkv",
+        "movie\rforged.mkv",
+        "movie\x1b[31m.mkv",
+        "movie\u{202E}vkm.exe",
+        "movie\u{2066}hidden.mkv",
+    ] {
+        assert!(
+            validate_single_name(bad_name).is_err(),
+            "expected validate_single_name to reject {:?}",
+            bad_name
+        );
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut validator = crate::path_confinement::ScopedRootValidator::new(tmp.path()).unwrap();
+    for bad_rel in [
+        "C:",
+        "C:/Windows/win.ini",
+        r"D:\secret.txt",
+        "dir/file\nline.mkv",
+        "dir/\x07bell.mkv",
+    ] {
+        assert!(
+            validator.safe_join_with_mode(bad_rel, true).is_err(),
+            "expected windows-mode safe_join to reject {:?}",
+            bad_rel
+        );
+    }
+    assert!(validator
+        .safe_join_with_mode("A: Movie/ep.mkv", true)
+        .is_ok());
+    assert!(validator
+        .safe_join_with_mode("dir/file\nline.mkv", false)
+        .is_err());
+    assert!(validator
+        .safe_join_with_mode("dir/\r\n.mkv", false)
+        .is_err());
+}

@@ -12,6 +12,15 @@ pub fn is_strmflow_log_file(file_name: &str) -> bool {
 pub(super) fn parse_log_file_date(file_name: &str) -> Option<NaiveDate> {
     let rest = file_name.strip_prefix("strmflow-")?;
     let date_prefix = rest.get(..10)?;
+    let tail = rest.get(10..)?;
+    let valid_tail = tail == ".log"
+        || tail
+            .strip_prefix('.')
+            .and_then(|s| s.strip_suffix(".log"))
+            .is_some_and(|idx| !idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()));
+    if !valid_tail {
+        return None;
+    }
     NaiveDate::parse_from_str(date_prefix, "%Y-%m-%d").ok()
 }
 
@@ -211,5 +220,31 @@ mod tests {
         assert_eq!(cleanup_expired_logs_in_dir(&trailing, 7, Utc::now()), 0);
         assert_eq!(clear_log_files_in_dir(&trailing), 0);
         assert!(old_log.exists());
+    }
+
+    #[test]
+    fn test_parse_log_file_date_validates_rotated_and_rejects_malformed_suffixes() {
+        assert_eq!(
+            parse_log_file_date("strmflow-2026-05-01.log"),
+            NaiveDate::from_ymd_opt(2026, 5, 1)
+        );
+        assert_eq!(
+            parse_log_file_date("strmflow-2026-05-01.42.log"),
+            NaiveDate::from_ymd_opt(2026, 5, 1)
+        );
+        for bad in [
+            "strmflow-2026-05-01-notes.log",
+            "strmflow-2026-05-01.abc.log",
+            "strmflow-2026-05-01..log",
+            "strmflow-2026-05-01.log.bak",
+            "strmflow-2026-05-01",
+        ] {
+            assert_eq!(
+                parse_log_file_date(bad),
+                None,
+                "expected {:?} to fail dated log parsing",
+                bad
+            );
+        }
     }
 }

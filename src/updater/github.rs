@@ -5,9 +5,37 @@ use super::version::is_newer_semver;
 use crate::outbound::OutboundPolicy;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
+use futures::StreamExt;
 use serde_json::Value;
 
 pub(super) const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+const MAX_GITHUB_API_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+async fn read_bounded_json(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    parse_context: &'static str,
+) -> Result<Value> {
+    if let Some(cl) = resp.content_length() {
+        if cl > max_bytes as u64 {
+            bail!("GitHub API 响应大小 {} 字节超过上限 {} 字节", cl, max_bytes);
+        }
+    }
+    let mut buf = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format_request_error("读取 GitHub API 响应失败", e))?;
+        let next_len = buf
+            .len()
+            .checked_add(chunk.len())
+            .ok_or_else(|| anyhow!("GitHub API 响应大小计算溢出"))?;
+        if next_len > max_bytes {
+            bail!("GitHub API 响应大小超过上限 {} 字节", max_bytes);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).context(parse_context)
+}
 
 pub(super) async fn fetch_latest_stable(
     github_api_base: &str,
@@ -35,7 +63,12 @@ pub(super) async fn fetch_latest_stable(
             resp.status().as_u16()
         );
     }
-    let body: Value = resp.json().await.context("解析 GitHub Release JSON 失败")?;
+    let body = read_bounded_json(
+        resp,
+        MAX_GITHUB_API_RESPONSE_BYTES,
+        "解析 GitHub Release JSON 失败",
+    )
+    .await?;
     let tag = body
         .get("tag_name")
         .and_then(Value::as_str)
@@ -132,7 +165,12 @@ pub(super) async fn fetch_latest_dev(
             resp.status().as_u16()
         );
     }
-    let body: Value = resp.json().await.context("解析 GitHub Commit JSON 失败")?;
+    let body = read_bounded_json(
+        resp,
+        MAX_GITHUB_API_RESPONSE_BYTES,
+        "解析 GitHub Commit JSON 失败",
+    )
+    .await?;
     let full_sha = body.get("sha").and_then(Value::as_str).unwrap_or("").trim();
     if full_sha.is_empty() {
         bail!("GitHub dev 提交响应缺少 sha");
@@ -174,4 +212,72 @@ pub(super) async fn fetch_latest_dev(
         checksums_url: None,
         checked_at: Utc::now(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_read_bounded_json_rejects_oversized_response() {
+        use axum::body::Body;
+        use axum::routing::get;
+        use axum::Router;
+
+        let app = Router::new()
+            .route("/small", get(|| async { r#"{"tag_name":"v1.0.0"}"# }))
+            .route(
+                "/large",
+                get(|| async { format!(r#"{{"body":"{}"}}"#, "a".repeat(256)) }),
+            )
+            .route(
+                "/large-stream",
+                get(|| async {
+                    Body::from_stream(futures::stream::iter(vec![
+                        Ok::<_, std::io::Error>(format!(r#"{{"body":"{}"#, "a".repeat(80))),
+                        Ok(format!(r#"{}"}}"#, "b".repeat(80))),
+                    ]))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let ok_resp = client
+            .get(format!("http://{}/small", addr))
+            .send()
+            .await
+            .unwrap();
+        let parsed = read_bounded_json(ok_resp, 128, "parse")
+            .await
+            .expect("small JSON must succeed");
+        assert_eq!(parsed["tag_name"].as_str(), Some("v1.0.0"));
+
+        let big_resp = client
+            .get(format!("http://{}/large", addr))
+            .send()
+            .await
+            .unwrap();
+        let err = read_bounded_json(big_resp, 128, "parse")
+            .await
+            .expect_err("oversized JSON must be rejected");
+        assert!(err.to_string().contains("超过上限"));
+
+        let streamed_resp = client
+            .get(format!("http://{}/large-stream", addr))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            streamed_resp.content_length().is_none(),
+            "chunked JSON response must omit Content-Length to exercise streaming cap"
+        );
+        let err = read_bounded_json(streamed_resp, 128, "parse")
+            .await
+            .expect_err("oversized streamed JSON must be rejected");
+        assert!(err.to_string().contains("超过上限"));
+    }
 }

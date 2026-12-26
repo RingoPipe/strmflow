@@ -483,3 +483,67 @@ async fn test_strm_io_whitespace_equivalence_directory_error_and_async_rejection
         .await
         .is_err());
 }
+
+#[test]
+fn test_strm_hardening_cloud_url_traversal_strip_prefix_boundary_and_oversized_file() {
+    let alist = CloudUrlCodec::new(CloudLinkType::Alist, "https://alist.example.com", "/d");
+    for malicious in [
+        "https://alist.example.com/d/movies/%2e%2e/secret.mkv",
+        "https://alist.example.com/d/movies/./secret.mkv",
+        "https://alist.example.com/d/movies/file%00.mkv",
+        "https://alist.example.com/d/movies/file%0Ainjected.mkv",
+        "https://alist.example.com/d/movies/..%5Csecret.mkv",
+    ] {
+        assert_eq!(
+            alist.parse_cloud_path(malicious),
+            None,
+            "expected parse_cloud_path to reject {:?}",
+            malicious
+        );
+    }
+
+    let mut cloud = fixture_task(StrmMode::Cloud, CloudLinkType::Custom);
+    cloud.cloud_base_url = "https://cdn.example.com".into();
+    cloud.cloud_url_suffix = "/play".into();
+    cloud.strm_strip_prefix = "/media".into();
+    assert_eq!(
+        build_strm_content(&cloud, "/media/Movies/A.mkv", "Movies/A.mkv"),
+        "https://cdn.example.com/play/Movies/A.mkv"
+    );
+    assert_eq!(
+        build_strm_content(&cloud, "/media2/Movies/A.mkv", "Movies/A.mkv"),
+        "https://cdn.example.com/play/media2/Movies/A.mkv"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let oversized_strm = tmp.path().join("huge.strm");
+    std::fs::write(&oversized_strm, "x".repeat(70 * 1024)).unwrap();
+    assert_eq!(
+        write_strm_if_changed(
+            &oversized_strm,
+            "https://cdn.example.com/a.mkv",
+            false,
+            false
+        )
+        .unwrap(),
+        StrmWriteOutcome::Updated
+    );
+    assert_eq!(
+        std::fs::read_to_string(&oversized_strm).unwrap(),
+        "https://cdn.example.com/a.mkv"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real_target = tmp.path().join("outside.txt");
+        std::fs::write(&real_target, "keep").unwrap();
+        let link_strm = tmp.path().join("link.strm");
+        symlink(&real_target, &link_strm).unwrap();
+        assert!(
+            write_strm_if_changed(&link_strm, "https://cdn.example.com/a.mkv", false, false)
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&real_target).unwrap(), "keep");
+    }
+}

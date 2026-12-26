@@ -13,7 +13,14 @@ pub(crate) fn lexical_normalize(p: &Path) -> PathBuf {
             Component::RootDir => out.push(comp.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() && !p.is_absolute() {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !p.is_absolute()
+                    && !matches!(
+                        out.components().next_back(),
+                        Some(Component::RootDir | Component::Prefix(_))
+                    )
+                {
                     out.push("..");
                 }
             }
@@ -121,6 +128,8 @@ pub fn strip_trailing_separators(p: &Path) -> PathBuf {
         || cur
             .strip_prefix(r"\\?\")
             .or_else(|| cur.strip_prefix("//?/"))
+            .or_else(|| cur.strip_prefix(r"\\.\"))
+            .or_else(|| cur.strip_prefix("//./"))
             .is_some_and(is_windows_drive_root_str)
     {
         if let Some(rest) = s.get(cur.len()..) {

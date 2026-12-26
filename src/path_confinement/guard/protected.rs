@@ -1,6 +1,7 @@
 use super::normalize::{lexical_normalize, path_to_display_slash, resolve_best_effort_canonical};
 use crate::path_utils::{
-    canonicalize_clean, path_eq, path_eq_or_starts_with, strip_windows_verbatim_prefix,
+    canonicalize_clean, has_windows_unc_device_prefix, path_eq, path_eq_or_starts_with,
+    strip_windows_verbatim_prefix,
 };
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -123,7 +124,53 @@ fn is_protected_windows_path_str(display_slash: &str) -> bool {
     false
 }
 
+fn is_windows_device_or_nt_namespace(p: &Path) -> bool {
+    let raw = p.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let slash = trimmed.replace('\\', "/");
+    let lower = slash.to_ascii_lowercase();
+    if lower == "/??" || lower.starts_with("/??/") {
+        return true;
+    }
+    // Reject all Win32 device namespace paths (`\\.\`, `//./`, and mixed-slash variants)
+    // unconditionally; canonicalization only emits `\\?\`, never `\\.\`.
+    if lower == "//." || lower.starts_with("//./") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("//?/") {
+        let has_standard_prefix = trimmed.starts_with(r"\\?\") || trimmed.starts_with("//?/");
+        if !has_standard_prefix {
+            return true;
+        }
+        if rest.split('/').any(|seg| seg == "..") {
+            return true;
+        }
+        let bytes = rest.as_bytes();
+        let is_drive_target = bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'/');
+        let is_unc_target = has_windows_unc_device_prefix(trimmed)
+            && trimmed.get(8..).is_some_and(|unc_rest| {
+                !unc_rest.is_empty() && !unc_rest.starts_with('\\') && !unc_rest.starts_with('/')
+            });
+        #[cfg(not(windows))]
+        let is_unix_verbatim_target =
+            rest.starts_with('/') && rest != "/??" && !rest.starts_with("/??/");
+        #[cfg(windows)]
+        let is_unix_verbatim_target = false;
+        return !(is_drive_target || is_unc_target || is_unix_verbatim_target);
+    }
+    false
+}
+
 fn is_protected_display_str(p: &Path) -> bool {
+    if is_windows_device_or_nt_namespace(p) {
+        return true;
+    }
     let s = path_to_display_slash(p);
     let norm_str = s.trim().trim_end_matches('/');
     norm_str.is_empty() || norm_str == "/" || is_protected_windows_path_str(&s)

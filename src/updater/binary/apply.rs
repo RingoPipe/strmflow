@@ -1,5 +1,5 @@
-use super::archive::extract_binary_from_archive;
-use super::assets::verify_sha256_hex;
+use super::archive::{extract_binary_from_archive, is_single_safe_filename};
+use super::assets::{find_expected_sha256, verify_sha256_hex};
 use super::cleanup::{SyncTempDirGuard, TempDirGuard, SELF_UPDATE_TEMP_DIR_PREFIX};
 use super::download::{
     download_file_with_sha256_cancellable, download_text_with_limit_cancellable,
@@ -10,8 +10,14 @@ use super::swap::{
 };
 use crate::outbound::OutboundPolicy;
 use anyhow::{anyhow, bail, Context, Result};
-use std::path::Path;
 use std::time::Instant;
+
+fn validate_asset_filename(asset_name: &str) -> Result<String> {
+    if !is_single_safe_filename(asset_name) {
+        bail!("无效的更新包文件名: {}", asset_name);
+    }
+    Ok(asset_name.to_string())
+}
 
 #[derive(Clone, Copy)]
 pub struct BinaryUpdateSpec<'a> {
@@ -72,6 +78,7 @@ async fn fetch_update_responses(
         shutdown_rx,
     )
     .await?;
+    let _ = find_expected_sha256(&sums_text, asset_name)?;
 
     let asset_resp = tokio::select! {
         biased;
@@ -124,23 +131,18 @@ pub async fn apply_native_binary_update_with_cancel(
         .validate_url(asset_url)
         .map_err(|e| anyhow!("更新包 {} 下载地址无效: {}", asset_name, e))?;
 
+    let safe_asset_name = validate_asset_filename(asset_name)?;
+
     let current_exe = resolve_canonical_current_exe()?;
 
     let (sums_text, asset_resp) = fetch_update_responses(
         client,
         validated_checksums_url,
         validated_asset_url,
-        asset_name,
+        &safe_asset_name,
         &mut shutdown_rx,
     )
     .await?;
-
-    let safe_asset_name = Path::new(asset_name)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-        .ok_or_else(|| anyhow!("无效的更新包文件名: {}", asset_name))?
-        .to_string();
 
     let tmp_dir = std::env::temp_dir().join(format!(
         "{}{}",

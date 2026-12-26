@@ -7,9 +7,25 @@ pub(in crate::updater::binary) fn copy_reader_to_synced_file<R: Read>(
     reader: &mut R,
     dest: &Path,
 ) -> io::Result<()> {
+    match std::fs::symlink_metadata(dest) {
+        Ok(meta) => {
+            if meta.file_type().is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    "staging destination is a directory",
+                ));
+            }
+            std::fs::remove_file(dest)?;
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
     // Declare guard before writer so the file handle closes before unlink on Windows.
     let mut guard = TempFileGuard::new(dest.to_path_buf());
-    let mut writer = std::fs::File::create(dest)?;
+    let mut writer = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)?;
     io::copy(reader, &mut writer)?;
     writer.flush()?;
     writer.sync_all()?;

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 const SMOKE_TEST_TIMEOUT: Duration = Duration::from_secs(10);
 const SMOKE_TEST_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const MAX_SMOKE_TEST_OUTPUT_BYTES: u64 = 16 * 1024;
 
 /// Executes `<binary_path> --version` with a bounded timeout to verify the extracted binary is
 /// runnable and matches StrmFlow before replacing the installed executable.
@@ -36,12 +37,12 @@ pub(crate) fn smoke_test_binary_with_timeout(
             )
         })?;
 
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                if Instant::now() >= deadline {
+                if started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
                     bail!(
@@ -60,12 +61,16 @@ pub(crate) fn smoke_test_binary_with_timeout(
     };
 
     let mut stdout_buf = Vec::new();
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_end(&mut stdout_buf);
+    if let Some(out) = child.stdout.take() {
+        let _ = out
+            .take(MAX_SMOKE_TEST_OUTPUT_BYTES)
+            .read_to_end(&mut stdout_buf);
     }
     let mut stderr_buf = Vec::new();
-    if let Some(mut err_out) = child.stderr.take() {
-        let _ = err_out.read_to_end(&mut stderr_buf);
+    if let Some(err_out) = child.stderr.take() {
+        let _ = err_out
+            .take(MAX_SMOKE_TEST_OUTPUT_BYTES)
+            .read_to_end(&mut stderr_buf);
     }
 
     let stdout_text = String::from_utf8_lossy(&stdout_buf).trim().to_string();
