@@ -178,7 +178,7 @@ describe('AccountsListTab', () => {
     await user.click(screen.getByRole('button', { name: '更多操作：Primary OAuth' }));
     await user.click(await screen.findByRole('menuitem', { name: '扫描共享盘' }));
     await waitFor(() => {
-      expect(discoverSpy).toHaveBeenCalledWith('oauth-1');
+      expect(discoverSpy).toHaveBeenCalledWith('oauth-1', { signal: expect.any(AbortSignal) });
     });
     expect(onDiscoveredDrives).toHaveBeenCalledWith({
       accountId: 'oauth-1',

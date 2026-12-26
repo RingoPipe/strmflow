@@ -64,8 +64,9 @@ export function AccountMobileCard(props: AccountTableRowProps) {
         </div>
         <button
           type="button"
+          aria-label={`编辑 ${account.name}`}
           onClick={() => onEdit(account)}
-          className="inline-flex items-center justify-center min-h-[44px] px-3 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary"
+          className="inline-flex items-center justify-center min-h-[44px] px-3 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring text-xs font-medium text-ink-secondary hover:text-ink-primary"
         >
           编辑
         </button>

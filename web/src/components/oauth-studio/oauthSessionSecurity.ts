@@ -1,3 +1,4 @@
+import type { AppConfig } from '../../types/config';
 import type { AddOAuthSessionState } from '../accounts/modals/add-account/types';
 import type { EditReauthSessionState } from '../accounts/modals/edit-account/editAccountTypes';
 
@@ -7,7 +8,23 @@ const SENSITIVE_CALLBACK_PARAMS = new Set([
   'refresh_token',
   'id_token',
   'client_secret',
+  'token',
+  'secret',
+  'api_key',
+  'key',
+  'private_key',
+  'authorization',
 ]);
+
+const PEM_PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const URL_IN_TEXT_RE = /https?:\/\/[^\s"'<>]+/gi;
+const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi;
+const GOOGLE_SECRET_TOKEN_RE = /\b(?:ya29\.|1\/\/|GOCSPX-)[A-Za-z0-9\-._~+/]+/g;
+const JSON_SECRET_FIELD_RE =
+  /("(?:client_secret|refresh_token|access_token|id_token|private_key)"\s*:\s*")([^"]*)(")/gi;
+const KV_SECRET_FIELD_RE =
+  /(\b(?:client_secret|refresh_token|access_token|id_token|private_key)\s*[=:]\s*)([^\s,&;'"]+)/gi;
 
 function stripControlChars(value: string): string {
   let out = '';
@@ -65,11 +82,34 @@ export function sanitizeEditReauthSession(session: EditReauthSessionState): Edit
   };
 }
 
+export function sanitizeOAuthConfigForModal(config: AppConfig): AppConfig {
+  const safeRedirectUri = sanitizeOAuthRedirectUri(config.server.oauth_redirect_uri ?? '');
+  const safeDraft = config.oauth_draft
+    ? {
+        ...config.oauth_draft,
+        redirect_uri: sanitizeOAuthRedirectUri(config.oauth_draft.redirect_uri ?? ''),
+      }
+    : config.oauth_draft;
+
+  return {
+    ...config,
+    server: {
+      ...config.server,
+      oauth_redirect_uri: safeRedirectUri,
+    },
+    oauth_draft: safeDraft,
+  };
+}
+
 export function maskSensitiveCallbackUrl(input: string): string {
   const trimmed = input.trim();
   if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      parsed.username = '';
+      parsed.password = '';
+    }
     for (const key of Array.from(parsed.searchParams.keys())) {
       if (SENSITIVE_CALLBACK_PARAMS.has(key.toLowerCase())) {
         parsed.searchParams.set(key, '***');
@@ -92,4 +132,33 @@ export function maskSensitiveCallbackUrl(input: string): string {
   } catch {
     return '***';
   }
+}
+
+export function redactSensitiveErrorText(message: string): string {
+  if (!message) return '';
+  return message
+    .replace(PEM_PRIVATE_KEY_RE, '[REDACTED_PRIVATE_KEY]')
+    .replace(URL_IN_TEXT_RE, (match) => {
+      try {
+        const parsed = new URL(match);
+        const hasCreds = Boolean(parsed.username || parsed.password);
+        const hasSensitiveQuery = Array.from(parsed.searchParams.keys()).some((k) =>
+          SENSITIVE_CALLBACK_PARAMS.has(k.toLowerCase())
+        );
+        const hasSensitiveHash =
+          parsed.hash.length > 1 &&
+          Array.from(new URLSearchParams(parsed.hash.slice(1)).keys()).some((k) =>
+            SENSITIVE_CALLBACK_PARAMS.has(k.toLowerCase())
+          );
+        return hasCreds || hasSensitiveQuery || hasSensitiveHash
+          ? maskSensitiveCallbackUrl(match)
+          : match;
+      } catch {
+        return match;
+      }
+    })
+    .replace(BEARER_TOKEN_RE, 'Bearer ***')
+    .replace(GOOGLE_SECRET_TOKEN_RE, '***')
+    .replace(JSON_SECRET_FIELD_RE, '$1***$3')
+    .replace(KV_SECRET_FIELD_RE, '$1***');
 }

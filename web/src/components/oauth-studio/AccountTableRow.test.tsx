@@ -86,7 +86,7 @@ describe('AccountTableRow', () => {
     await user.click(await screen.findByRole('menuitem', { name: '挂载个人盘' }));
     expect(props.onAddPersonalDrive).toHaveBeenCalledWith('oauth-1');
 
-    await user.click(screen.getByRole('button', { name: '编辑' }));
+    await user.click(screen.getByRole('button', { name: '编辑 Studio Admin' }));
     expect(props.onEdit).toHaveBeenCalledWith(oauthAccount);
 
     await user.click(screen.getByRole('button', { name: '更多操作：Studio Admin' }));
@@ -208,6 +208,7 @@ describe('AccountTableRow', () => {
     const resetBtn = screen.getByRole('button', { name: '重置冷却/异常状态' });
     expect(resetBtn.className).toContain('min-h-[44px]');
     expect(resetBtn.className).toContain('min-w-[44px]');
+    expect(resetBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
 
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },

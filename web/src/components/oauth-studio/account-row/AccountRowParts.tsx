@@ -52,7 +52,7 @@ export function AccountHealthStatus({
           }}
           className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md text-ink-muted hover:text-ink-primary"
         >
-          <RotateCcw className="h-3.5 w-3.5" />
+          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
         </IconButton>
       )}
     </>

@@ -229,4 +229,47 @@ describe('useOAuthStudioState', () => {
     expect(clearSaSelection).not.toHaveBeenCalled();
     expect(refreshSpy).not.toHaveBeenCalled();
   });
+
+  it('deduplicates concurrent onDirectCleanupCompleted calls and prevents stale editingAccountId from reopening', async () => {
+    const acc1 = makeAccount({ id: 'acc-1', name: 'Primary OAuth' });
+    const clearSaSelection = vi.fn();
+    let resolveRefresh!: () => void;
+    const refreshPromise = new Promise<void>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const refreshSpy = vi
+      .spyOn(appDomainsStore, 'refreshAccountsDomain')
+      .mockReturnValueOnce(refreshPromise);
+
+    const { result, rerender } = renderHook(
+      ({ accounts }: { accounts: GoogleAccount[] }) =>
+        useOAuthStudioState(accounts, clearSaSelection),
+      { initialProps: { accounts: [acc1] } }
+    );
+
+    act(() => {
+      result.current.openEditAccount(acc1);
+    });
+    expect(result.current.modalState.editingAccount).toEqual(acc1);
+
+    // Removing acc-1 scrubs editingAccountId so a re-added account with the same ID does not pop open the modal.
+    rerender({ accounts: [] });
+    expect(result.current.modalState.editingAccount).toBeNull();
+    rerender({ accounts: [acc1] });
+    expect(result.current.modalState.editingAccount).toBeNull();
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.modalActions.onDirectCleanupCompleted();
+      p2 = result.current.modalActions.onDirectCleanupCompleted();
+    });
+    expect(clearSaSelection).toHaveBeenCalledTimes(1);
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRefresh();
+      await Promise.all([p1, p2]);
+    });
+  });
 });

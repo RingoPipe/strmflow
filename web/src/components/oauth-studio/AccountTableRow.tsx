@@ -75,8 +75,9 @@ export function AccountTableRow(props: AccountTableRowProps) {
         <div className="inline-flex items-center justify-center gap-1">
           <button
             type="button"
+            aria-label={`编辑 ${account.name}`}
             onClick={() => onEdit(account)}
-            className="lg:opacity-0 lg:group-hover/row:opacity-100 focus:opacity-100 inline-flex items-center h-7 px-2 rounded-md border border-transparent hover:border-border-default hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary transition-[opacity,color,background-color,border-color] duration-150"
+            className="lg:opacity-0 lg:group-hover/row:opacity-100 focus:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring inline-flex items-center h-7 px-2 rounded-md border border-transparent hover:border-border-default hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary transition-[opacity,color,background-color,border-color] duration-150"
           >
             编辑
           </button>

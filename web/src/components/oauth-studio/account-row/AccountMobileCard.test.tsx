@@ -63,7 +63,7 @@ describe('AccountMobileCard', () => {
     expect(screen.getByText('OAuth')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制 Studio Admin 邮箱' })).toBeInTheDocument();
 
-    const editButton = screen.getByRole('button', { name: '编辑' });
+    const editButton = screen.getByRole('button', { name: '编辑 Studio Admin' });
     expect(editButton.className).toContain('min-h-[44px]');
     await user.click(editButton);
     expect(props.onEdit).toHaveBeenCalledWith(props.account);

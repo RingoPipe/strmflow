@@ -265,4 +265,34 @@ describe('useAccountListState', () => {
     expect(result.current.allPagedSasChecked).toBe(true);
     expect(result.current.somePagedSasChecked).toBe(false);
   });
+
+  it('normalizes non-finite page values and resets stale poolFilter to all when pool is deleted', () => {
+    const accounts = [makeSa(1), makeSa(2)];
+    const poolA = makePool({ id: 'pool-a', name: 'Pool A', account_ids: ['sa-1'] });
+    const { result, rerender } = renderHook(
+      ({ pools }: { pools: AccountPool[] }) => useAccountListState(accounts, pools),
+      { initialProps: { pools: [poolA] } }
+    );
+
+    act(() => {
+      result.current.setPage(Number.NaN);
+    });
+    expect(result.current.safeAccPage).toBe(1);
+    expect(result.current.pagedAccounts).toHaveLength(2);
+
+    act(() => {
+      result.current.setPage(Number.POSITIVE_INFINITY);
+    });
+    expect(result.current.safeAccPage).toBe(1);
+
+    act(() => {
+      result.current.setPoolFilter('pool-a');
+    });
+    expect(result.current.accPoolFilter).toBe('pool-a');
+    expect(result.current.filteredAccounts).toHaveLength(1);
+
+    rerender({ pools: [] });
+    expect(result.current.accPoolFilter).toBe('all');
+    expect(result.current.filteredAccounts).toHaveLength(2);
+  });
 });

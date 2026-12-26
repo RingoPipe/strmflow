@@ -179,4 +179,128 @@ describe('useAccountListActions', () => {
     expect(getToasts().length).toBe(beforeCount);
     expect(result.current.busyAccountId).toBe('');
   });
+
+  it('aborts superseded discoverDrives requests and aborts in-flight scan on unmount', async () => {
+    const signals: AbortSignal[] = [];
+    const first = createDeferred<{
+      email: string;
+      shared_drives: Array<{ id: string; name: string }>;
+    }>();
+    const second = createDeferred<{
+      email: string;
+      shared_drives: Array<{ id: string; name: string }>;
+    }>();
+
+    vi.spyOn(accountsApi, 'discoverDrives')
+      .mockImplementationOnce((_id, opts) => {
+        if (opts?.signal) signals.push(opts.signal);
+        return first.promise;
+      })
+      .mockImplementationOnce((_id, opts) => {
+        if (opts?.signal) signals.push(opts.signal);
+        return second.promise;
+      });
+
+    const { result, unmount } = renderHook(
+      () => useAccountListActions({ onDiscoveredDrives: vi.fn() }),
+      { wrapper: makeWrapper() }
+    );
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.handleScanDrives('acc-1');
+    });
+    expect(signals[0]?.aborted).toBe(false);
+
+    act(() => {
+      p2 = result.current.handleScanDrives('acc-2');
+    });
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+
+    unmount();
+    expect(signals[1]?.aborted).toBe(true);
+
+    await act(async () => {
+      first.reject(new DOMException('Aborted', 'AbortError'));
+      second.reject(new DOMException('Aborted', 'AbortError'));
+      await Promise.all([p1, p2]);
+    });
+  });
+
+  it('redacts sensitive tokens from error toasts and suppresses error toasts after unmount', async () => {
+    const failedMutation = createDeferred<{ ok: boolean }>();
+    vi.spyOn(accountsApi, 'discoverDrives').mockRejectedValueOnce(
+      new Error(
+        'Exchange failed at http://localhost:8686/cb?code=4/secret-code&state=s1 with client_secret=GOCSPX-topsecret and Bearer ya29.secret-token'
+      )
+    );
+    vi.spyOn(accountsApi, 'resetAccountHealth').mockReturnValueOnce(failedMutation.promise);
+
+    const { result, unmount } = renderHook(
+      () => useAccountListActions({ onDiscoveredDrives: vi.fn() }),
+      { wrapper: makeWrapper() }
+    );
+
+    await act(async () => {
+      await result.current.handleScanDrives('acc-leak');
+    });
+
+    const latestToast = getToasts().at(-1);
+    expect(latestToast?.type).toBe('error');
+    expect(latestToast?.text).toContain('code=***');
+    expect(latestToast?.text).toContain('Bearer ***');
+    expect(latestToast?.text).not.toContain('4/secret-code');
+    expect(latestToast?.text).not.toContain('GOCSPX-topsecret');
+    expect(latestToast?.text).not.toContain('ya29.secret-token');
+
+    const countBeforeUnmount = getToasts().length;
+    let resetPromise!: Promise<void>;
+    act(() => {
+      resetPromise = result.current.handleResetHealth(makeAccount({ id: 'acc-late-err' }));
+    });
+    unmount();
+
+    await act(async () => {
+      failedMutation.reject(new Error('late failure after unmount'));
+      await resetPromise;
+    });
+    expect(getToasts().length).toBe(countBeforeUnmount);
+  });
+
+  it('scopes personal drive removal exclusivity per account rather than globally by root drive_id', async () => {
+    const firstDelete = createDeferred<{ ok: boolean }>();
+    const secondDelete = createDeferred<{ ok: boolean }>();
+    const deleteDriveSpy = vi
+      .spyOn(drivesApi, 'deleteDrive')
+      .mockReturnValueOnce(firstDelete.promise)
+      .mockReturnValueOnce(secondDelete.promise);
+    vi.spyOn(appDomainsStore, 'refreshAccountsDomain').mockResolvedValue(undefined);
+
+    const { result } = renderHook(() => useAccountListActions({ onDiscoveredDrives: vi.fn() }), {
+      wrapper: makeWrapper(),
+    });
+
+    const driveA = makeDrive({ drive_id: 'root', account_id: 'acc-a', is_team_drive: false });
+    const driveB = makeDrive({ drive_id: 'root', account_id: 'acc-b', is_team_drive: false });
+
+    let pA1!: Promise<void>;
+    let pA2!: Promise<void>;
+    let pB!: Promise<void>;
+    await act(async () => {
+      pA1 = result.current.handleRemovePersonalDrive(driveA);
+      pA2 = result.current.handleRemovePersonalDrive(driveA);
+      pB = result.current.handleRemovePersonalDrive(driveB);
+      await Promise.resolve();
+    });
+
+    expect(deleteDriveSpy).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      firstDelete.resolve({ ok: true });
+      secondDelete.resolve({ ok: true });
+      await Promise.all([pA1, pA2, pB]);
+    });
+  });
 });

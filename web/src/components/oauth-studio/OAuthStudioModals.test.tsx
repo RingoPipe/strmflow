@@ -38,8 +38,24 @@ vi.mock('../accounts/modals/EditAccountModal', () => ({
 }));
 
 vi.mock('../accounts/modals/AddAccountModal', () => ({
-  AddAccountModal: ({ open, initialScopeMode }: { open: boolean; initialScopeMode?: string }) =>
-    open ? <div data-testid="mock-add-modal">{initialScopeMode ?? 'default'}</div> : null,
+  AddAccountModal: ({
+    open,
+    initialScopeMode,
+    config,
+  }: {
+    open: boolean;
+    initialScopeMode?: string;
+    config: { server: { oauth_redirect_uri?: string }; oauth_draft?: { redirect_uri?: string } };
+  }) =>
+    open ? (
+      <div
+        data-testid="mock-add-modal"
+        data-server-redirect-uri={config.server.oauth_redirect_uri ?? ''}
+        data-draft-redirect-uri={config.oauth_draft?.redirect_uri ?? ''}
+      >
+        {initialScopeMode ?? 'default'}
+      </div>
+    ) : null,
 }));
 
 vi.mock('../accounts/maintenance/InvalidAccountAuditModal', () => ({
@@ -163,13 +179,20 @@ describe('OAuthStudioModals', () => {
     expect(screen.queryByTestId('mock-direct-cleanup-modal')).not.toBeInTheDocument();
   });
 
-  it('sanitizes unsafe config.server.oauth_redirect_uri before passing to EditAccountModal', async () => {
+  it('sanitizes unsafe config redirect URIs before passing to EditAccountModal and AddAccountModal', async () => {
     const account = makeAccount({ id: 'acc-1', name: '主账号' });
-    const base = makeBaseProps({ editingAccount: account });
+    const base = makeBaseProps({ editingAccount: account, showAddModal: true });
     base.domain.config = makeConfig({
       server: {
         ...base.domain.config.server,
         oauth_redirect_uri: 'javascript:alert(1)',
+      },
+      oauth_draft: {
+        account_remark: '',
+        client_id: 'cid',
+        client_secret: '',
+        redirect_uri: 'data:text/html,evil',
+        scope_mode: 'readonly',
       },
     });
 
@@ -177,5 +200,9 @@ describe('OAuthStudioModals', () => {
 
     const editModal = await screen.findByTestId('mock-edit-modal');
     expect(editModal).toHaveAttribute('data-default-redirect-uri', '');
+
+    const addModal = await screen.findByTestId('mock-add-modal');
+    expect(addModal).toHaveAttribute('data-server-redirect-uri', '');
+    expect(addModal).toHaveAttribute('data-draft-redirect-uri', '');
   });
 });

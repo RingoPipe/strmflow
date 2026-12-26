@@ -56,20 +56,26 @@ export function useAccountListState(
 
   const pooledAccountIdSet = useMemo(() => buildPooledAccountIdSet(pools), [pools]);
 
+  const effectivePoolFilter = useMemo(() => {
+    if (accPoolFilter === 'all' || accPoolFilter === '__unpooled__') return accPoolFilter;
+    return pools.some((p) => p.id === accPoolFilter) ? accPoolFilter : 'all';
+  }, [accPoolFilter, pools]);
+
   const filteredAccounts = useMemo(
     () =>
       filterAccountsList(accounts, {
         typeFilter: accTypeFilter,
-        poolFilter: accPoolFilter,
+        poolFilter: effectivePoolFilter,
         search: accSearch,
         pools,
         pooledAccountIdSet,
       }),
-    [accounts, accTypeFilter, accPoolFilter, accSearch, pools, pooledAccountIdSet]
+    [accounts, accTypeFilter, effectivePoolFilter, accSearch, pools, pooledAccountIdSet]
   );
 
   const totalPages = Math.max(1, Math.ceil(filteredAccounts.length / accPageSize));
-  const safeAccPage = Math.min(Math.max(1, accPage), totalPages);
+  const normalizedAccPage = Number.isFinite(accPage) ? Math.floor(accPage) : 1;
+  const safeAccPage = Math.min(Math.max(1, normalizedAccPage), totalPages);
 
   const pagedAccounts = useMemo(() => {
     const start = (safeAccPage - 1) * accPageSize;
@@ -154,7 +160,7 @@ export function useAccountListState(
     oauthAccountsCount,
     saAccountsCount,
     accTypeFilter,
-    accPoolFilter,
+    accPoolFilter: effectivePoolFilter,
     accSearch,
     accPageSize,
     safeAccPage,
