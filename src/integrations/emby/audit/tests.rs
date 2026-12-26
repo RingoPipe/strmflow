@@ -313,7 +313,8 @@ fn symlinked_audit_root_preserves_logical_prefix_for_local_scan_and_mapping() {
     let link_root = tmp.path().join("link_strm");
     symlink(&real_root, &link_root).expect("create symlink");
 
-    let allowed = vec![tmp.path().to_path_buf()];
+    let allowed =
+        vec![crate::path_utils::canonicalize_clean(tmp.path()).expect("canonicalize tmp")];
     let scoped =
         super::resolve_confined_audit_roots(std::slice::from_ref(&link_root), None, &allowed);
     assert_eq!(scoped.len(), 1);
@@ -358,7 +359,8 @@ fn local_scan_classifies_strm_variants_ignores_non_strm_and_honors_cancellation(
     std::fs::write(root_dir.join("bad_utf8.strm"), [0xFFu8, 0xFE, 0xFD]).unwrap();
     std::fs::write(root_dir.join("ignore.nfo"), "<movie/>").unwrap();
 
-    let allowed = vec![tmp.path().to_path_buf()];
+    let allowed =
+        vec![crate::path_utils::canonicalize_clean(tmp.path()).expect("canonicalize tmp")];
     let file_path = root_dir.join("ignore.nfo");
     let scoped = super::resolve_confined_audit_roots(
         &[
