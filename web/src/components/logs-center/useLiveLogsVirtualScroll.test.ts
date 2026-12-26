@@ -164,4 +164,51 @@ describe('useLiveLogsVirtualScroll', () => {
     expect(result.current.rowVirtualizer.options.getItemKey(0)).toBe('1:2026-01-02T10:00:01Z:sync');
     expect(result.current.rowVirtualizer.options.getItemKey(99)).toBe(99);
   });
+
+  it('cancels pending programmatic scroll rAF when paused or switching to newestFirst', () => {
+    const queued: FrameRequestCallback[] = [];
+    const rafSpy = vi.fn((cb: FrameRequestCallback) => {
+      queued.push(cb);
+      return queued.length;
+    });
+    const cancelSpy = vi.fn();
+    globalThis.requestAnimationFrame = rafSpy;
+    globalThis.cancelAnimationFrame = cancelSpy;
+
+    const logs = [makeLog(1), makeLog(2)];
+    const { result, rerender } = renderHook(
+      ({ newestFirst, paused }: { newestFirst: boolean; paused: boolean }) =>
+        useLiveLogsVirtualScroll({
+          filteredLogs: logs,
+          newestFirst,
+          autoScrollLock: true,
+          paused,
+          onUnlockAutoScroll: vi.fn(),
+        }),
+      { initialProps: { newestFirst: false, paused: false } }
+    );
+
+    const el = createScrollElement(1000, 300, 0);
+    result.current.scrollContainerRef.current = el;
+
+    act(() => {
+      result.current.scrollToBottom();
+    });
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+
+    rerender({ newestFirst: false, paused: true });
+    expect(cancelSpy).toHaveBeenCalledWith(1);
+
+    rerender({ newestFirst: false, paused: false });
+    cancelSpy.mockClear();
+    const rafCallsBefore = rafSpy.mock.calls.length;
+    act(() => {
+      result.current.scrollToBottom();
+    });
+    expect(rafSpy).toHaveBeenCalledTimes(rafCallsBefore + 1);
+    const pendingRafId = queued.length;
+
+    rerender({ newestFirst: true, paused: false });
+    expect(cancelSpy).toHaveBeenCalledWith(pendingRafId);
+  });
 });

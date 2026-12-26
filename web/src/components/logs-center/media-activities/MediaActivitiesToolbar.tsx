@@ -34,7 +34,7 @@ export function MediaActivitiesToolbar({
                 key={k}
                 pressed={mediaKindFilter === k}
                 onClick={() => onMediaKindFilterChange(k)}
-                className={`flex-1 sm:flex-initial rounded-[6px] px-2.5 sm:px-3 min-h-[40px] lg:min-h-0 py-1 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 ${
+                className={`flex-1 sm:flex-initial rounded-[6px] px-2.5 sm:px-3 max-lg:min-h-[44px] lg:min-h-0 py-1 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 ${
                   mediaKindFilter === k
                     ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
                     : 'text-ink-secondary hover:text-ink-primary'

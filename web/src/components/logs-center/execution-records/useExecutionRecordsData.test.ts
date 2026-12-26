@@ -275,4 +275,24 @@ describe('useExecutionRecordsData', () => {
       getMediaSpy.mockRestore();
     }
   });
+
+  it('ignores loadRecords calls invoked after unmount without firing network requests', async () => {
+    const calls = installFetchRouter({
+      'GET /api/history': () => [],
+      'GET /api/dashboard/media?include_emby=false&limit=200': () => makeUnenrichedMedia(''),
+    });
+
+    const { result, unmount } = renderHook(() => useExecutionRecordsData('batches'));
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    const callsBeforeUnmount = calls.length;
+    unmount();
+
+    act(() => {
+      result.current.loadRecords(true);
+    });
+    expect(calls.length).toBe(callsBeforeUnmount);
+  });
 });

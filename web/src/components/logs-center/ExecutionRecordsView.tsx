@@ -79,11 +79,12 @@ export function ExecutionRecordsView() {
         actions={
           <button
             type="button"
+            aria-busy={loading}
             onClick={() => loadRecords(recordTab === 'media')}
             className={btnSecondaryCls}
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+              className={`h-3.5 w-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`}
               aria-hidden="true"
             />
             刷新

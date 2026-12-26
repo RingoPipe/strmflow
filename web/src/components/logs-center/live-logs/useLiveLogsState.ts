@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getSseLogArrivalCount,
   useSseLogArrivalCount,
@@ -20,6 +20,14 @@ export function useLiveLogsState() {
   const [paused, setPaused] = useState(false);
   const [pausedAtCount, setPausedAtCount] = useState(arrivalCount);
   const [frozen, setFrozen] = useState<DisplayLogEvent[]>(logs);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!paused) setFrozen(logs);
@@ -69,10 +77,13 @@ export function useLiveLogsState() {
     setPaused(false);
   };
 
-  const resetBufferState = () => {
+  const isMounted = useCallback(() => mountedRef.current, []);
+
+  const resetBufferState = useCallback(() => {
+    if (!mountedRef.current) return;
     setFrozen([]);
     setPausedAtCount(getSseLogArrivalCount());
-  };
+  }, []);
 
   return {
     sseStatus,
@@ -91,6 +102,7 @@ export function useLiveLogsState() {
     handleToggleSortOrder,
     handleToggleAutoScrollLock,
     handleTogglePause,
+    isMounted,
     resetBufferState,
   };
 }

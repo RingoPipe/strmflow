@@ -140,14 +140,17 @@ describe('ExecutionRecordsView', () => {
 
     await user.type(screen.getByLabelText('按剧名、文件名或任务搜索'), 'sev');
     expect(screen.getByText('Severance')).toBeInTheDocument();
+    expect(await screen.findByText('当前显示 1 条媒体增删记录')).toBeInTheDocument();
 
     // Manual refresh triggers API calls again
     const prevHistoryCalls = calls.filter((c) => c.url === '/api/history').length;
-    await user.click(screen.getByRole('button', { name: /刷新/ }));
+    const refreshBtn = screen.getByRole('button', { name: /刷新/ });
+    await user.click(refreshBtn);
     await waitFor(() => {
       expect(calls.filter((c) => c.url === '/api/history').length).toBeGreaterThan(
         prevHistoryCalls
       );
+      expect(refreshBtn).toHaveAttribute('aria-busy', 'false');
     });
 
     const results = await axe.run(container, {

@@ -174,6 +174,8 @@ describe('logsCenterHelpers', () => {
     expect(filterMediaActivities(media, 'ALL', '').map((r) => r.id)).toEqual([20, 10]);
     expect(filterMediaActivities(media, 'added', '').map((r) => r.id)).toEqual([10]);
     expect(filterMediaActivities(media, 'deleted', 'sev').map((r) => r.id)).toEqual([20]);
+    expect(filterMediaActivities(media, 'ALL', '  severance  ').map((r) => r.id)).toEqual([20]);
+    expect(filterMediaActivities(media, 'ALL', '   ').map((r) => r.id)).toEqual([20, 10]);
     expect(filterMediaActivities(media, 'ALL', 'nonexistent')).toEqual([]);
     expect(filterMediaActivities(null, 'ALL', '')).toEqual([]);
   });

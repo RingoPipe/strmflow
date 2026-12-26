@@ -15,7 +15,7 @@ export function LiveLogsSseMeta({ sseStatus, onReconnect }: LiveLogsSseMetaProps
       {onReconnect && (
         <button type="button" onClick={onReconnect} className={COMPACT_BTN_CLS}>
           <RefreshCw
-            className={`h-3.5 w-3.5${sseStatus === 'reconnecting' ? ' animate-spin' : ''}`}
+            className={`h-3.5 w-3.5${sseStatus === 'reconnecting' ? ' animate-spin motion-reduce:animate-none' : ''}`}
             aria-hidden="true"
           />
           <span>重新连接</span>

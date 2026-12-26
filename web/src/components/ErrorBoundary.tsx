@@ -27,6 +27,8 @@ function isChunkLoadErrorMessage(msg: string): boolean {
 }
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  private readonly headingRef = React.createRef<HTMLHeadingElement>();
+
   constructor(props: ErrorBoundaryProps) {
     super(props);
     this.state = { hasError: false, errorMessage: '' };
@@ -42,12 +44,15 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   componentDidCatch(error: unknown, info: React.ErrorInfo): void {
     console.error('[StrmFlow ErrorBoundary]', error, info.componentStack);
+    this.headingRef.current?.focus();
     const msg = error instanceof Error ? `${error.name} ${error.message}` : String(error || '');
     if (isChunkLoadErrorMessage(msg) && typeof window !== 'undefined') {
       try {
         const last = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0');
         const now = Date.now();
-        if (!(now - last < CHUNK_RELOAD_WINDOW_MS)) {
+        const withinCooldown =
+          Number.isFinite(last) && now >= last && now - last < CHUNK_RELOAD_WINDOW_MS;
+        if (!withinCooldown) {
           window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(now));
           window.location.reload();
         }
@@ -67,6 +72,12 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     this.setState({ hasError: false, errorMessage: '' });
   };
 
+  handleReload = () => {
+    if (typeof window !== 'undefined') {
+      window.location.reload();
+    }
+  };
+
   render() {
     if (!this.state.hasError) {
       return this.props.children;
@@ -76,7 +87,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
     return (
       <div
-        role={isPanel ? 'alert' : undefined}
+        role="alert"
         className={
           isPanel
             ? 'mx-auto my-8 flex items-center justify-center p-4 text-ink-primary'
@@ -90,9 +101,21 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             </div>
             <div className="min-w-0">
               {isPanel ? (
-                <h2 className="text-sm font-semibold text-ink-primary">当前面板加载或渲染失败</h2>
+                <h2
+                  ref={this.headingRef}
+                  tabIndex={-1}
+                  className="text-sm font-semibold text-ink-primary"
+                >
+                  当前面板加载或渲染失败
+                </h2>
               ) : (
-                <h1 className="text-sm font-semibold text-ink-primary">界面发生意外错误</h1>
+                <h1
+                  ref={this.headingRef}
+                  tabIndex={-1}
+                  className="text-sm font-semibold text-ink-primary"
+                >
+                  界面发生意外错误
+                </h1>
               )}
               <p className="mt-1 text-xs text-ink-muted leading-relaxed">
                 {isPanel
@@ -110,14 +133,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <button
               type="button"
               onClick={this.handleRetry}
-              className="inline-flex items-center gap-1.5 h-8 rounded-lg border border-border-default bg-surface-card px-3 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 lg:h-8 max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-default bg-surface-card px-3 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
             >
               重试渲染
             </button>
             <button
               type="button"
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-1.5 h-8 rounded-lg bg-surface-accent px-3 text-xs font-medium text-ink-accent hover:bg-surface-accent-hover transition-colors"
+              onClick={this.handleReload}
+              className="inline-flex items-center justify-center gap-1.5 lg:h-8 max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg bg-surface-accent px-3 text-xs font-medium text-ink-accent hover:bg-surface-accent-hover transition-colors"
             >
               <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
               刷新页面

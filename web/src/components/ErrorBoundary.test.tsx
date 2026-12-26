@@ -298,4 +298,51 @@ describe('ErrorBoundary', () => {
     });
     expect(panelAxe.violations).toEqual([]);
   });
+
+  it('exposes role=alert, focuses the fallback heading, and enforces 44px mobile touch targets in page scope', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    render(
+      <ErrorBoundary scope="page">
+        <ThrowingChild error={new Error('页面崩溃')} />
+      </ErrorBoundary>
+    );
+
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    const heading = screen.getByRole('heading', { level: 1, name: '界面发生意外错误' });
+    expect(heading).toHaveAttribute('tabindex', '-1');
+    expect(heading).toHaveFocus();
+
+    const retryBtn = screen.getByRole('button', { name: '重试渲染' });
+    const reloadBtn = screen.getByRole('button', { name: '刷新页面' });
+    expect(retryBtn).toHaveClass('lg:h-8', 'max-lg:min-h-[44px]', 'max-lg:min-w-[44px]');
+    expect(reloadBtn).toHaveClass('lg:h-8', 'max-lg:min-h-[44px]', 'max-lg:min-w-[44px]');
+  });
+
+  it('reloads when stored chunk-reload timestamp is corrupt or ahead of current clock', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { reloadSpy, restore } = mockLocationReload();
+
+    try {
+      window.sessionStorage.setItem('strmflow_chunk_reload_at', 'not-a-number');
+      const { unmount } = render(
+        <ErrorBoundary>
+          <ThrowingChild error={new Error('Loading chunk 7 failed')} />
+        </ErrorBoundary>
+      );
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      unmount();
+
+      reloadSpy.mockClear();
+      window.sessionStorage.setItem('strmflow_chunk_reload_at', String(Date.now() + 60_000));
+      render(
+        <ErrorBoundary>
+          <ThrowingChild error={new Error('Loading chunk 8 failed')} />
+        </ErrorBoundary>
+      );
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
+  });
 });
