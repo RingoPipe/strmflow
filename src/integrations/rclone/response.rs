@@ -25,6 +25,15 @@ pub(super) fn inspect_rclone_json_body(
             ));
         }
     };
+    if !val.is_object() {
+        return Err(redact_rclone_secret(
+            &format!(
+                "unexpected non-object JSON: {}",
+                truncate_body_for_log(body, 128)
+            ),
+            password,
+        ));
+    }
     if let Some(err_msg) = val
         .get("error")
         .and_then(|v| v.as_str())

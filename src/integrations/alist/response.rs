@@ -18,6 +18,11 @@ pub(super) fn check_alist_json_code(
     val: &serde_json::Value,
     token: &str,
 ) -> std::result::Result<(), (i64, String)> {
+    if !val.is_object() {
+        let raw = val.to_string();
+        let safe_msg = redact_alist_secret(&truncate_body_for_log(&raw, 128), token);
+        return Err((-1, format!("unexpected non-object JSON: {}", safe_msg)));
+    }
     if let Some(code) = val.get("code").and_then(|v| v.as_i64()) {
         if code != 200 {
             let msg = val

@@ -97,6 +97,14 @@ fn merge_deferred_enrichment(
     }
 }
 
+pub(super) struct UpsertBatchOutcome {
+    pub(super) created: bool,
+    pub(super) sleep_dur: Duration,
+    pub(super) first_seen: Instant,
+    pub(super) expected_gen: u64,
+    pub(super) evicted: Option<(EmbyAggregateKey, PendingEmbyBatch)>,
+}
+
 pub(super) fn upsert_pending_emby_batch(
     dispatcher: &IntegrationDispatcher,
     cfg: AppConfig,
@@ -104,12 +112,32 @@ pub(super) fn upsert_pending_emby_batch(
     card: EmbyMediaNotifyCard,
     key: &EmbyAggregateKey,
     enrichment: Option<DeferredEmbyEnrichment>,
-) -> (Duration, u64) {
+) -> UpsertBatchOutcome {
     let now = Instant::now();
     let window = Duration::from_secs(cfg.telegram.emby_aggregate_window_secs.min(30));
     let mut map = dispatcher.notify_runtime.emby_batches.lock();
     let incoming_needs_enrichment = card.item_path.trim().is_empty();
-    let entry = match map.entry(key.clone()) {
+    let mut evicted = None;
+    let is_new_key = !map.contains_key(key);
+    if is_new_key {
+        let max_batches = dispatcher
+            .notify_runtime
+            .max_pending_emby_batches
+            .load(Ordering::Acquire)
+            .max(1);
+        if map.len() >= max_batches {
+            if let Some(evict_key) = map
+                .iter()
+                .min_by_key(|(_, b)| (b.deadline, b.first_seen, b.generation))
+                .map(|(k, _)| k.clone())
+            {
+                if let Some(evicted_batch) = map.remove(&evict_key) {
+                    evicted = Some((evict_key, evicted_batch));
+                }
+            }
+        }
+    }
+    let (entry, created) = match map.entry(key.clone()) {
         Entry::Occupied(o) => {
             let entry = o.into_mut();
             entry.cfg = cfg;
@@ -119,23 +147,26 @@ pub(super) fn upsert_pending_emby_batch(
             for &ep in &card.episode_numbers {
                 entry.episodes.insert(ep);
             }
-            entry
+            (entry, false)
         }
         Entry::Vacant(v) => {
             let mut specs_consensus = SpecsConsensus::default();
             specs_consensus.fold(&specs_from_card(&card));
             let episodes: BTreeSet<u32> = card.episode_numbers.iter().copied().collect();
-            v.insert(PendingEmbyBatch {
-                cfg,
-                proxy_client,
-                card,
-                specs_consensus,
-                episodes,
-                first_seen: now,
-                deadline: now + window,
-                generation: 0,
-                enrichment: None,
-            })
+            (
+                v.insert(PendingEmbyBatch {
+                    cfg,
+                    proxy_client,
+                    card,
+                    specs_consensus,
+                    episodes,
+                    first_seen: now,
+                    deadline: now + window,
+                    generation: 0,
+                    enrichment: None,
+                }),
+                true,
+            )
         }
     };
     apply_specs_to_card(&mut entry.card, entry.specs_consensus.resolved_specs());
@@ -159,5 +190,11 @@ pub(super) fn upsert_pending_emby_batch(
     let max_deadline = entry.first_seen + AGGREGATOR_MAX_WAIT;
     entry.deadline = (now + window).min(max_deadline);
     let wait = entry.deadline.saturating_duration_since(now);
-    (wait, entry.generation)
+    UpsertBatchOutcome {
+        created,
+        sleep_dur: wait,
+        first_seen: entry.first_seen,
+        expected_gen: entry.generation,
+        evicted,
+    }
 }

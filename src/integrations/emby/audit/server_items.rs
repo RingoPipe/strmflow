@@ -1,6 +1,6 @@
 use crate::integrations::emby::client::{EmbyClient, EMBY_ITEMS_QUERY_TIMEOUT};
 use crate::integrations::http::{
-    drain_and_discard, outcome_for_body_error, read_bounded_json, IntegrationOutcome,
+    drain_and_discard, outcome_for_body_error, read_bounded_json, CancelSignal, IntegrationOutcome,
     MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
 };
 use crate::integrations::mapping::reverse_apply_prefix_rules_with_score;
@@ -42,11 +42,15 @@ pub(super) async fn fetch_server_strm_items(
         bail!("请先配置 {} 地址与 API Key", srv.server_type.display_name());
     }
 
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
     let parent_id = library_id.map(str::trim).filter(|s| !s.is_empty());
     let mut items = Vec::new();
     let mut start_index = 0usize;
 
     for _page in 0..AUDIT_MAX_PAGES {
+        if cancel.is_cancelled() {
+            bail!("{} 媒体库审计已取消", srv.server_type.display_name());
+        }
         let start_str = start_index.to_string();
         let limit_str = AUDIT_PAGE_SIZE.to_string();
         let mut query: Vec<(&str, &str)> = vec![
@@ -60,19 +64,30 @@ pub(super) async fn fetch_server_strm_items(
             query.push(("ParentId", pid));
         }
 
-        let (resp, mut pending) = client
-            .get("/emby/Items", &query, Some(EMBY_ITEMS_QUERY_TIMEOUT))
-            .await?;
+        let (resp, mut pending) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("{} 媒体库审计已取消", srv.server_type.display_name()),
+            res = client.get("/emby/Items", &query, Some(EMBY_ITEMS_QUERY_TIMEOUT)) => res?,
+        };
         let status = resp.status();
         if !status.is_success() {
-            drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => bail!("{} 媒体库审计已取消", srv.server_type.display_name()),
+                _ = drain_and_discard(resp, MAX_DRAIN_BYTES) => {}
+            }
             bail!(
                 "查询 {} 媒体库条目失败 (HTTP {})",
                 srv.server_type.display_name(),
                 status.as_u16()
             );
         }
-        let body: serde_json::Value = match read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await {
+        let read_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("{} 媒体库审计已取消", srv.server_type.display_name()),
+            res = read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES) => res,
+        };
+        let body: serde_json::Value = match read_res {
             Ok(val) => {
                 if let Some(m) = pending.take() {
                     m.record(IntegrationOutcome::Success);

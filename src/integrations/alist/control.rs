@@ -1,6 +1,7 @@
 use super::super::http::{
     join_url, outcome_for_body_error, read_bounded_json, read_bounded_text, send_measured_deferred,
-    validate_target_url, IntegrationOutcome, IntegrationTarget, MAX_CONTROL_RESPONSE_BYTES,
+    validate_target_url, CancelSignal, IntegrationOutcome, IntegrationTarget,
+    MAX_CONTROL_RESPONSE_BYTES,
 };
 use super::super::IntegrationDispatcher;
 use super::response::{check_alist_json_code, redact_alist_secret};
@@ -13,20 +14,29 @@ pub(in super::super) async fn test_alist(
     dispatcher: &IntegrationDispatcher,
     target: &AlistTarget,
 ) -> Result<String> {
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
+    if cancel.is_cancelled() {
+        bail!("Alist [{}] 连接测试已取消", target.name);
+    }
     let url = join_url(&target.host, "/api/public/settings");
     validate_target_url(dispatcher, IntegrationTarget::Alist, &url)?;
     let req = dispatcher
         .lan_client
         .get(&url)
         .timeout(Duration::from_secs(15));
-    let (resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::Alist, req)
-        .await
-        .map_err(|e| e.without_url())?;
+    let send_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("Alist [{}] 连接测试已取消", target.name),
+        res = send_measured_deferred(IntegrationTarget::Alist, req) => res,
+    };
+    let (resp, mut pending_metric) = send_res.map_err(|e| e.without_url())?;
     let status = resp.status();
     if !status.is_success() {
-        let txt = read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES)
-            .await
-            .unwrap_or_default();
+        let txt = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("Alist [{}] 连接测试已取消", target.name),
+            res = read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES) => res.unwrap_or_default(),
+        };
         tracing::warn!(
             target_name = %target.name,
             status = status.as_u16(),
@@ -39,7 +49,12 @@ pub(in super::super) async fn test_alist(
             status.as_u16()
         );
     }
-    let val: serde_json::Value = match read_bounded_json(resp, MAX_CONTROL_RESPONSE_BYTES).await {
+    let read_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("Alist [{}] 连接测试已取消", target.name),
+        res = read_bounded_json(resp, MAX_CONTROL_RESPONSE_BYTES) => res,
+    };
+    let val: serde_json::Value = match read_res {
         Ok(v) => v,
         Err(e) => {
             if let Some(m) = pending_metric.take() {

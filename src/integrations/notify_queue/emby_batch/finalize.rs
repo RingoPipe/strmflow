@@ -14,32 +14,40 @@ use crate::models::AppConfig;
 use reqwest::Client;
 use tokio::sync::watch;
 
+pub(in super::super) fn flush_single_pending_emby_batch(
+    dispatcher: &IntegrationDispatcher,
+    key: &EmbyAggregateKey,
+    mut batch: PendingEmbyBatch,
+) {
+    apply_uploaded_image_fallback(
+        &mut batch.card,
+        batch.enrichment.and_then(|e| e.uploaded_image),
+    );
+    if !batch.episodes.is_empty() {
+        batch.card.episode_label = format_episode_set(key.season_number, &batch.episodes);
+        batch.card.episode_numbers = batch.episodes.into_iter().collect();
+    }
+    apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
+    if batch.specs_consensus.has_any_conflict() {
+        batch.card.suppress_path_spec_fallback = true;
+    }
+    enqueue_notify_job(
+        dispatcher,
+        QueuedNotifyJob::EmbyMedia {
+            cfg: batch.cfg,
+            proxy_client: batch.proxy_client,
+            card: Box::new(batch.card),
+        },
+    );
+}
+
 pub(in super::super) fn flush_pending_emby_batches(dispatcher: &IntegrationDispatcher) {
     let pending_batches: Vec<(EmbyAggregateKey, PendingEmbyBatch)> = {
         let mut map = dispatcher.notify_runtime.emby_batches.lock();
         map.drain().collect()
     };
-    for (key, mut batch) in pending_batches {
-        apply_uploaded_image_fallback(
-            &mut batch.card,
-            batch.enrichment.and_then(|e| e.uploaded_image),
-        );
-        if !batch.episodes.is_empty() {
-            batch.card.episode_label = format_episode_set(key.season_number, &batch.episodes);
-            batch.card.episode_numbers = batch.episodes.into_iter().collect();
-        }
-        apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
-        if batch.specs_consensus.has_any_conflict() {
-            batch.card.suppress_path_spec_fallback = true;
-        }
-        enqueue_notify_job(
-            dispatcher,
-            QueuedNotifyJob::EmbyMedia {
-                cfg: batch.cfg,
-                proxy_client: batch.proxy_client,
-                card: Box::new(batch.card),
-            },
-        );
+    for (key, batch) in pending_batches {
+        flush_single_pending_emby_batch(dispatcher, &key, batch);
     }
 }
 

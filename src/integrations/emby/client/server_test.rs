@@ -1,7 +1,7 @@
 use super::EmbyClient;
 use crate::integrations::emby_dashboard::parse_virtual_folders;
 use crate::integrations::http::{
-    drain_and_discard, outcome_for_body_error, read_bounded_json, read_bounded_text,
+    drain_and_discard, outcome_for_body_error, read_bounded_json, read_bounded_text, CancelSignal,
     IntegrationOutcome, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
 };
 use crate::integrations::IntegrationDispatcher;
@@ -25,23 +25,36 @@ async fn fetch_system_info(
     client: &EmbyClient<'_>,
     server_name_for_log: &str,
 ) -> Result<serde_json::Value> {
-    let (info_resp, mut info_pending) = client
-        .get("/emby/System/Info", &[], Some(EMBY_TEST_REQUEST_TIMEOUT))
-        .await?;
+    let mut cancel = CancelSignal::from_dispatcher(client.dispatcher, None);
+    if cancel.is_cancelled() {
+        bail!("连接 Emby 测试已取消");
+    }
+    let (info_resp, mut info_pending) = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("连接 Emby 测试已取消"),
+        res = client.get("/emby/System/Info", &[], Some(EMBY_TEST_REQUEST_TIMEOUT)) => res?,
+    };
     let info_status = info_resp.status();
     if !info_status.is_success() {
-        let txt = read_bounded_text(info_resp, MAX_CONTROL_RESPONSE_BYTES)
-            .await
-            .unwrap_or_default();
+        let txt = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("连接 Emby 测试已取消"),
+            res = read_bounded_text(info_resp, MAX_CONTROL_RESPONSE_BYTES) => res.unwrap_or_default(),
+        };
         tracing::warn!(
             server_name = %server_name_for_log,
             status = info_status.as_u16(),
-            body_snippet = %truncate_body_for_log(&txt, 256),
+            body_snippet = %client.redact_secret(&truncate_body_for_log(&txt, 256)),
             "Emby System/Info test returned non-success status"
         );
         bail!("连接 Emby 失败 (HTTP {})", info_status.as_u16());
     }
-    match read_bounded_json(info_resp, MAX_JSON_RESPONSE_BYTES).await {
+    let read_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => bail!("连接 Emby 测试已取消"),
+        res = read_bounded_json(info_resp, MAX_JSON_RESPONSE_BYTES) => res,
+    };
+    match read_res {
         Ok(val) => {
             if let Some(m) = info_pending.take() {
                 m.record(IntegrationOutcome::Success);
@@ -58,18 +71,27 @@ async fn fetch_system_info(
 }
 
 async fn fetch_virtual_folders(client: &EmbyClient<'_>) -> Vec<EmbyLibraryBrief> {
-    match client
-        .get(
+    let mut cancel = CancelSignal::from_dispatcher(client.dispatcher, None);
+    if cancel.is_cancelled() {
+        return Vec::new();
+    }
+    let resp_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Vec::new(),
+        res = client.get(
             "/emby/Library/VirtualFolders",
             &[],
             Some(EMBY_TEST_REQUEST_TIMEOUT),
-        )
-        .await
-    {
+        ) => res,
+    };
+    match resp_res {
         Ok((vf_resp, mut vf_pending)) if vf_resp.status().is_success() => {
-            match read_bounded_json::<Vec<serde_json::Value>>(vf_resp, MAX_JSON_RESPONSE_BYTES)
-                .await
-            {
+            let read_res = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Vec::new(),
+                res = read_bounded_json::<Vec<serde_json::Value>>(vf_resp, MAX_JSON_RESPONSE_BYTES) => res,
+            };
+            match read_res {
                 Ok(arr) => {
                     if let Some(m) = vf_pending.take() {
                         m.record(IntegrationOutcome::Success);
@@ -85,7 +107,11 @@ async fn fetch_virtual_folders(client: &EmbyClient<'_>) -> Vec<EmbyLibraryBrief>
             }
         }
         Ok((vf_resp, _)) => {
-            drain_and_discard(vf_resp, MAX_DRAIN_BYTES).await;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = drain_and_discard(vf_resp, MAX_DRAIN_BYTES) => {}
+            }
             Vec::new()
         }
         Err(_) => Vec::new(),

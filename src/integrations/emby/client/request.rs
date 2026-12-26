@@ -30,6 +30,14 @@ impl<'a> EmbyClient<'a> {
         self.server_type == MediaServerType::Jellyfin
     }
 
+    pub(in crate::integrations::emby) fn redact_secret(&self, raw: &str) -> String {
+        if self.api_key.is_empty() {
+            raw.to_string()
+        } else {
+            raw.replace(self.api_key, "***")
+        }
+    }
+
     pub(in crate::integrations) fn normalize_path<'p>(&self, path: &'p str) -> Cow<'p, str> {
         match self.server_type {
             MediaServerType::Emby => Cow::Borrowed(path),

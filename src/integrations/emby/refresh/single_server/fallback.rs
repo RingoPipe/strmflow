@@ -28,7 +28,7 @@ pub(super) async fn trigger_media_updated_fallback(
         tracing::warn!(
             server_name = %server_name,
             status = status.as_u16(),
-            body_snippet = %truncate_body_for_log(&body, 256),
+            body_snippet = %client.redact_secret(&truncate_body_for_log(&body, 256)),
             "Emby /Library/Media/Updated returned non-success status"
         );
         bail!("Emby [{}] 刷新失败 (HTTP {})", server_name, status.as_u16());

@@ -477,3 +477,148 @@ async fn probe_302_enforces_outbound_ssrf_policy_and_handles_status_categories_a
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn fetch_server_strm_items_stops_promptly_on_dispatcher_shutdown() {
+    use super::server_items::fetch_server_strm_items;
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::watch;
+
+    let page_hits = Arc::new(AtomicUsize::new(0));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let page_hits_srv = Arc::clone(&page_hits);
+
+    let app = Router::new().route(
+        "/emby/Items",
+        get(move || {
+            let hits = Arc::clone(&page_hits_srv);
+            let tx = shutdown_tx.clone();
+            async move {
+                let n = hits.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    tx.send_replace(true);
+                }
+                let batch: Vec<serde_json::Value> = (0..500)
+                    .map(|i| {
+                        json!({
+                            "Id": format!("id-{}", i),
+                            "Name": format!("Item {}", i),
+                            "Path": format!("/media/show/ep{:03}.strm", i)
+                        })
+                    })
+                    .collect();
+                Json(json!({
+                    "Items": batch,
+                    "TotalRecordCount": 2000
+                }))
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(shutdown_rx);
+    let srv = make_server(format!("http://{}", addr), MediaServerType::Emby);
+
+    let err = match tokio::time::timeout(
+        Duration::from_millis(600),
+        fetch_server_strm_items(&dispatcher, &srv, None),
+    )
+    .await
+    .expect("paginated Emby audit should cancel promptly")
+    {
+        Err(err) => err,
+        Ok(items) => panic!("expected cancellation error, got {} items", items.len()),
+    };
+    assert!(
+        err.to_string().contains("已取消"),
+        "expected cancellation error, got: {}",
+        err
+    );
+    assert_eq!(
+        page_hits.load(Ordering::SeqCst),
+        1,
+        "audit must stop after page 1 once shutdown is signalled"
+    );
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn emby_client_redacts_api_key_and_server_test_cancels_stalled_response() {
+    use axum::body::Body;
+    use axum::routing::get;
+    use futures::stream;
+    use std::time::Duration;
+    use tokio::sync::{watch, Notify};
+
+    let body_started = Arc::new(Notify::new());
+    let body_started_srv = Arc::clone(&body_started);
+    let app = Router::new().route(
+        "/emby/System/Info",
+        get(move || {
+            let notify = Arc::clone(&body_started_srv);
+            async move {
+                let body = Body::from_stream(stream::unfold(Some(notify), |state| async move {
+                    if let Some(n) = state {
+                        n.notify_one();
+                        return Some((Ok::<Vec<u8>, std::io::Error>(b"{".to_vec()), None));
+                    }
+                    std::future::pending::<Option<(Result<Vec<u8>, std::io::Error>, _)>>().await
+                }));
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .body(body)
+                    .unwrap()
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(shutdown_rx);
+    let srv = make_server(format!("http://{}", addr), MediaServerType::Emby);
+
+    let client = EmbyClient::from_server(&dispatcher, &srv);
+    assert_eq!(
+        client.redact_secret("upstream rejected key secret-key-123 in query"),
+        "upstream rejected key *** in query"
+    );
+
+    let body_wait = Arc::clone(&body_started);
+    let canceller = tokio::spawn(async move {
+        body_wait.notified().await;
+        shutdown_tx.send_replace(true);
+    });
+
+    let err = tokio::time::timeout(
+        Duration::from_millis(600),
+        test_emby_server(&dispatcher, &srv),
+    )
+    .await
+    .expect("stalled Emby System/Info test should cancel promptly")
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("已取消"),
+        "expected cancellation error, got: {}",
+        err
+    );
+
+    canceller.await.unwrap();
+    handle.abort();
+}
