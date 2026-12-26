@@ -11,13 +11,13 @@ export const SA_JSON_PLACEHOLDER = `{
   "private_key": "-----BEGIN PRIVATE KEY-----\\n...\\n-----END PRIVATE KEY-----\\n"
 }`;
 
-export interface ParsedSaFilesResult {
+interface ParsedSaFilesResult {
   jsonText: string;
   fileCount: number;
   recordCount: number;
 }
 
-export interface BuildSaImportPayloadInput {
+interface BuildSaImportPayloadInput {
   saText: string;
   namePrefix: string;
   readOnlyLock: boolean;
@@ -27,7 +27,7 @@ export interface BuildSaImportPayloadInput {
   newPoolName: string;
 }
 
-export interface SaImportRequestPayload {
+interface SaImportRequestPayload {
   sa_json_text: string;
   name_prefix: string;
   read_only_lock: boolean;

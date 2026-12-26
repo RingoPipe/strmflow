@@ -374,4 +374,92 @@ describe('useInvalidAccountAudit', () => {
     expect(onCleaned).not.toHaveBeenCalled();
     expect(auditSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('skips follow-up audit when unmounted during onCleaned and suppresses stale cleanup error toasts', async () => {
+    const onCleanedDeferred = createDeferred<void>();
+    const auditSpy = vi.spyOn(accountsApi, 'auditAccounts').mockResolvedValueOnce(
+      makeAuditResp({
+        pool_id: 'pool-a',
+        pool_name: 'Pool A',
+        total: 0,
+        dangling_account_ids: ['dangling-a'],
+      })
+    );
+    vi.spyOn(accountsApi, 'cleanupInvalidAccounts').mockResolvedValueOnce({
+      ok: true,
+      mode: 'remove_from_pool',
+      deleted_count: 0,
+      removed_from_pool: 0,
+      dangling_pruned: 1,
+      skipped_bound: [],
+    });
+
+    const { result, unmount } = renderHook(
+      () =>
+        useInvalidAccountAudit({
+          poolId: 'pool-a',
+          poolName: 'Pool A',
+          onCleaned: () => onCleanedDeferred.promise,
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    let cleanupPromise!: Promise<void>;
+    act(() => {
+      cleanupPromise = result.current.handleExecuteCleanup();
+    });
+
+    await waitFor(() => {
+      expect(result.current.cleanRes?.dangling_pruned).toBe(1);
+    });
+
+    unmount();
+    onCleanedDeferred.resolve(undefined);
+    await act(async () => {
+      await cleanupPromise;
+    });
+    expect(auditSpy).toHaveBeenCalledTimes(1);
+
+    const errDeferred = createDeferred<CleanupInvalidAccountsResp>();
+    vi.spyOn(accountsApi, 'auditAccounts').mockResolvedValueOnce(
+      makeAuditResp({
+        pool_id: 'pool-b',
+        pool_name: 'Pool B',
+        total: 0,
+        dangling_account_ids: ['dangling-b'],
+      })
+    );
+    vi.spyOn(accountsApi, 'cleanupInvalidAccounts').mockReturnValueOnce(errDeferred.promise);
+
+    const hook2 = renderHook(
+      () =>
+        useInvalidAccountAudit({
+          poolId: 'pool-b',
+          poolName: 'Pool B',
+          onCleaned: vi.fn().mockResolvedValue(undefined),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(hook2.result.current.loading).toBe(false);
+    });
+
+    let errCleanupPromise!: Promise<void>;
+    act(() => {
+      errCleanupPromise = hook2.result.current.handleExecuteCleanup();
+    });
+    hook2.unmount();
+
+    const toastsBefore = getToasts().length;
+    errDeferred.reject(new Error('late cleanup failure'));
+    await act(async () => {
+      await errCleanupPromise;
+    });
+    expect(getToasts()).toHaveLength(toastsBefore);
+  });
 });

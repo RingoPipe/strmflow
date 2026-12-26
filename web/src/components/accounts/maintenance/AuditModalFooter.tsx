@@ -33,7 +33,7 @@ export function AuditModalFooter({
       <div className="text-xs text-ink-muted">
         {audit && (
           <>
-            已勾选 <b className="text-slate-800 dark:text-zinc-100">{selectedCount}</b> 个账号
+            已勾选 <b className="text-ink-primary">{selectedCount}</b> 个账号
             {hasDangling && (
               <span className="ml-2 text-ink-warning">
                 + {audit.dangling_account_ids.length} 条悬空池引用将自动修剪
@@ -46,10 +46,14 @@ export function AuditModalFooter({
         <button
           type="button"
           disabled={loading || cleaning}
+          aria-busy={loading || undefined}
           onClick={onRerunAudit}
           className={btnSecondaryCls}
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+            aria-hidden="true"
+          />
           重新检测
         </button>
         <button type="button" disabled={cleaning} onClick={onClose} className={btnSecondaryCls}>
@@ -58,13 +62,14 @@ export function AuditModalFooter({
         <button
           type="button"
           disabled={!canExecute}
+          aria-busy={cleaning || undefined}
           onClick={onExecuteCleanup}
           className={btnDangerCls}
         >
           {cleaning ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           )}
           {cleaning
             ? '清理中...'

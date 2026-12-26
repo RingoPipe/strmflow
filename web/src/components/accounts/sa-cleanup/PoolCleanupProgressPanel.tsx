@@ -25,17 +25,21 @@ export function PoolCleanupProgressPanel({
       : 0;
 
   return (
-    <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3.5 space-y-2">
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-lg border border-border-default bg-surface-subtle/70 p-3.5 space-y-2"
+    >
       <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-100">
-          <Loader2 className="h-4 w-4 animate-spin shrink-0 text-ink-success" />
+        <div className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
+          <Loader2 className="h-4 w-4 animate-spin shrink-0 text-ink-success" aria-hidden="true" />
           <span>
             {isExecute
               ? '正在执行云端与本地清理，请勿关闭窗口…'
               : '正在扫描云端与本地待清理清单（只读 Dry-Run）…'}
           </span>
         </div>
-        <span className="font-mono text-xs font-semibold text-slate-600 dark:text-zinc-300 whitespace-nowrap">
+        <span className="font-mono tabular-nums text-xs font-semibold text-ink-secondary whitespace-nowrap">
           已耗时 {elapsedSec}s
         </span>
       </div>

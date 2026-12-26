@@ -7,7 +7,11 @@ interface PoolTestReportBannerProps {
 
 export function PoolTestReportBanner({ report }: PoolTestReportBannerProps) {
   return (
-    <div className="px-4 py-2.5 bg-surface-subtle/80 border-b border-border-subtle space-y-1.5">
+    <div
+      role="status"
+      aria-live="polite"
+      className="px-4 py-2.5 bg-surface-subtle/80 border-b border-border-subtle space-y-1.5"
+    >
       <div className="text-xs font-medium text-ink-primary">
         最近测活结果：正常 {report.ok_count} / {report.total}
       </div>

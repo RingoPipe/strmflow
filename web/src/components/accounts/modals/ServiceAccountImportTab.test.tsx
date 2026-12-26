@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { installFetchRouter, jsonResponse, makePool } from '../../../test/fixtures';
 import { getToasts } from '../../../stores/toastStore';
@@ -228,5 +229,38 @@ describe('ServiceAccountImportTab', () => {
       pool_id: '',
       new_pool_name: '自定义 SA 号池',
     });
+  });
+
+  it('auto-selects first pool when pools arrive after mount, keeps file input keyboard-accessible, and passes axe-core', async () => {
+    const user = userEvent.setup();
+    const onImported = vi.fn().mockResolvedValue(undefined);
+    const { container, rerender } = render(
+      <ServiceAccountImportTab pools={[]} onImported={onImported} />
+    );
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toHaveClass('sr-only');
+    expect(fileInput).not.toHaveClass('hidden');
+
+    const latePool = makePool({ id: 'pool-late', name: '延迟加载号池', account_ids: [] });
+    rerender(<ServiceAccountImportTab pools={[latePool]} onImported={onImported} />);
+
+    const radios = screen.getAllByRole('radio');
+    await user.click(radios[1]);
+    expect(screen.getByLabelText('选择目标号池')).toHaveValue('pool-late');
+
+    const file = makeJsonFile(
+      JSON.stringify({ client_email: 'sa-late@proj.iam.gserviceaccount.com' }),
+      'late.json'
+    );
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    const statusBadge = await screen.findByRole('status');
+    expect(statusBadge).toHaveAttribute('aria-live', 'polite');
+    expect(statusBadge).toHaveTextContent('已载入 1 个文件');
+
+    expect(
+      (await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })).violations
+    ).toEqual([]);
   });
 });

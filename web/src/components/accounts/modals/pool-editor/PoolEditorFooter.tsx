@@ -1,6 +1,6 @@
 import { btnPrimaryCls, btnSecondaryCls } from '../../../ui/styles';
 
-export interface PoolEditorFooterProps {
+interface PoolEditorFooterProps {
   saving: boolean;
   canSave: boolean;
   onCancel: () => void;

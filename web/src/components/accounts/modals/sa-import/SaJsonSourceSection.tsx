@@ -23,19 +23,21 @@ export function SaJsonSourceSection({
     <>
       <FormRow label="选择 JSON 文件" tip="支持多选 .json 文件本地合并导入" group>
         <div className="flex flex-wrap items-center gap-2.5">
-          <label className={`${btnSecondaryCls} cursor-pointer`}>
-            <FolderUp className="h-3.5 w-3.5" />
+          <label
+            className={`${btnSecondaryCls} cursor-pointer has-[:focus-visible]:border-ink-success has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-emerald-500/25`}
+          >
+            <FolderUp className="h-3.5 w-3.5" aria-hidden="true" />
             批量选择 .json 文件
             <input
               type="file"
               multiple
               accept=".json,application/json"
               onChange={(e) => void onFilesSelected(e)}
-              className="hidden"
+              className="sr-only"
             />
           </label>
           {loadedFileCount > 0 && (
-            <span className="text-xs text-ink-info font-medium">
+            <span role="status" aria-live="polite" className="text-xs text-ink-info font-medium">
               已载入 {loadedFileCount} 个文件
             </span>
           )}

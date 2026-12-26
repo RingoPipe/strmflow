@@ -2,7 +2,7 @@ import type { GoogleAccount } from '../../../../types/accounts';
 import { FormRow } from '../../../ui/FormControls';
 import { isServiceAccount } from '../../accountFilters';
 
-export interface PoolMemberAccountsSectionProps {
+interface PoolMemberAccountsSectionProps {
   accounts: GoogleAccount[];
   selectedAccountIds: string[];
   onToggleMember: (aid: string) => void;

@@ -25,7 +25,7 @@ export function SaPoolTargetSection({
   return (
     <FormRow label="自动加入号池" group>
       <div className="space-y-2">
-        <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-zinc-300 pt-1">
+        <div className="flex flex-wrap gap-4 text-xs text-ink-secondary pt-1">
           <label className="inline-flex items-center gap-1.5 cursor-pointer">
             <input
               type="radio"

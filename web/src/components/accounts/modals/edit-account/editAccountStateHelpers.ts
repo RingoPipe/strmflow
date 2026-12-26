@@ -3,14 +3,14 @@ import { parseAccountOAuthPerms } from '../../oauthScopeHelpers';
 import { hasOAuthPermsChanged } from './editAccountHelpers';
 import type { EditingAccountState, EditReauthSessionState } from './editAccountTypes';
 
-export interface LiveAccountSnapshot {
+interface LiveAccountSnapshot {
   id: string;
   oauth_scopes: GoogleAccount['oauth_scopes'];
   read_only_lock: boolean;
   email: GoogleAccount['email'];
 }
 
-export const REAUTH_SESSION_KEYS: ReadonlyArray<keyof EditingAccountState> = [
+const REAUTH_SESSION_KEYS: ReadonlyArray<keyof EditingAccountState> = [
   'driveScope',
   'gcpSaBuilder',
   'orgGroupAdmin',
@@ -61,7 +61,7 @@ export function toLiveAccountSnapshot(account: GoogleAccount): LiveAccountSnapsh
   };
 }
 
-export interface LiveAccountReconcileParams {
+interface LiveAccountReconcileParams {
   account: GoogleAccount;
   scopesChanged: boolean;
   lockChanged: boolean;
@@ -117,7 +117,7 @@ export function reconcileLiveAccountState(
   return next;
 }
 
-export interface EditAccountDirtyContext {
+interface EditAccountDirtyContext {
   defaultRedirectUri: string;
   editPermsChanged: boolean;
   hasLiftedActiveReauth: boolean;

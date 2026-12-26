@@ -78,7 +78,7 @@ export function AuditResultsTable({
                   />
                 </td>
                 <td className={`${tableTdCls} whitespace-nowrap`}>
-                  <div className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-zinc-100">
+                  <div className="flex items-center gap-1.5 font-medium text-ink-primary">
                     <span>{it.name}</span>
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
@@ -108,7 +108,7 @@ export function AuditResultsTable({
                       it.pool_names.map((pn) => (
                         <span
                           key={pn}
-                          className="rounded bg-surface-subtle px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-zinc-300"
+                          className="rounded bg-surface-subtle px-1.5 py-0.5 text-[10px] text-ink-secondary"
                         >
                           池：{pn}
                         </span>
@@ -127,7 +127,7 @@ export function AuditResultsTable({
                   </div>
                 </td>
                 <td className={`${tableTdCls} max-w-md`}>
-                  <div className="text-[11px] text-slate-600 dark:text-zinc-300 break-words leading-relaxed">
+                  <div className="text-[11px] text-ink-secondary break-words leading-relaxed">
                     {it.reason}
                   </div>
                 </td>
