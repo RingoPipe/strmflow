@@ -451,7 +451,7 @@ describe('WorkflowCanvas', () => {
     const { rerender, ...callbacks } = renderCanvas();
 
     await user.click(screen.getByRole('button', { name: '从 变更判断 的 False 分支连线' }));
-    expect(screen.getByText(/正在从「变更判断」/)).toBeInTheDocument();
+    expect(screen.getByText(/正在从「变更判断」 \(False 分支\)连线/)).toBeInTheDocument();
 
     rerender(
       <WorkflowCanvas
@@ -466,7 +466,7 @@ describe('WorkflowCanvas', () => {
       />
     );
 
-    expect(screen.queryByText(/正在从「变更判断」/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/正在从「变更判断」 \(False 分支\)连线/)).not.toBeInTheDocument();
   });
 
   it('supports background pointer drag panning and passes axe accessibility checks', async () => {
@@ -486,7 +486,7 @@ describe('WorkflowCanvas', () => {
     expect(transformLayer.style.transform).toBe('translate(108px, 93px) scale(1)');
 
     await user.click(screen.getByRole('button', { name: '从 变更判断 的 False 分支连线' }));
-    expect(screen.getByText(/正在从「变更判断」/)).toBeInTheDocument();
+    expect(screen.getByText(/正在从「变更判断」 \(False 分支\)连线/)).toBeInTheDocument();
 
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
