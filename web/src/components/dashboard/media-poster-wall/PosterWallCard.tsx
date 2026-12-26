@@ -13,16 +13,12 @@ interface PosterWallCardProps {
 export function PosterWallCard({ item, isExpanded, imgBroken, onImageError }: PosterWallCardProps) {
   const posterSrc = item.poster_url || undefined;
   const hasRealPoster = Boolean(posterSrc && !imgBroken);
+  const cardClassName = `group block space-y-1.5 rounded-lg ${
+    isExpanded ? 'min-w-0' : 'w-[116px] shrink-0'
+  }`;
 
-  return (
-    <a
-      href={item.emby_web_url || '#'}
-      target="_blank"
-      rel="noreferrer"
-      className={`group block space-y-1.5 rounded-lg ${
-        isExpanded ? 'min-w-0' : 'w-[116px] shrink-0'
-      }`}
-    >
+  const content = (
+    <>
       <div className="relative aspect-[2/3] w-full overflow-hidden rounded-[9px] border border-border-subtle bg-surface-subtle transition-transform duration-200 ease-[var(--ease-out-expo)] group-hover:-translate-y-0.5">
         {hasRealPoster ? (
           <img
@@ -78,7 +74,9 @@ export function PosterWallCard({ item, isExpanded, imgBroken, onImageError }: Po
 
       <div className="space-y-0.5 px-0.5">
         <div
-          className="text-xs font-medium leading-snug text-ink-primary truncate group-hover:underline"
+          className={`text-xs font-medium leading-snug text-ink-primary truncate${
+            item.emby_web_url ? ' group-hover:underline' : ''
+          }`}
           title={item.name}
         >
           {item.name}
@@ -88,6 +86,16 @@ export function PosterWallCard({ item, isExpanded, imgBroken, onImageError }: Po
           <span>{item.item_type === 'Movie' ? '电影' : '剧集'}</span>
         </div>
       </div>
-    </a>
+    </>
   );
+
+  if (item.emby_web_url) {
+    return (
+      <a href={item.emby_web_url} target="_blank" rel="noreferrer" className={cardClassName}>
+        {content}
+      </a>
+    );
+  }
+
+  return <div className={cardClassName}>{content}</div>;
 }

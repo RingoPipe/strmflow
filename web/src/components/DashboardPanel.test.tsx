@@ -11,26 +11,15 @@ const sectionRenderCounts = vi.hoisted(() => ({
 }));
 
 async function wrapTrackedMemo<P extends object>(
-  Component: React.ComponentType<P>,
+  Component: React.MemoExoticComponent<(props: P) => React.ReactNode>,
   onRender: () => void
-): Promise<React.ComponentType<P>> {
+) {
   const { memo } = await import('react');
-  const maybeMemo = Component as unknown as {
-    $$typeof?: symbol;
-    type?: React.ComponentType<P>;
-    compare?: ((prev: P, next: P) => boolean) | null;
-  };
-  if (maybeMemo.$$typeof === Symbol.for('react.memo') && maybeMemo.type) {
-    const Inner = maybeMemo.type;
-    return memo(function TrackedMemo(props: P) {
-      onRender();
-      return <Inner {...props} />;
-    }, maybeMemo.compare ?? undefined) as unknown as React.ComponentType<P>;
-  }
-  return function TrackedPlain(props: P) {
+  const Inner = Component.type;
+  return memo(function TrackedMemo(props: P) {
     onRender();
-    return <Component {...props} />;
-  };
+    return <Inner {...props} />;
+  });
 }
 
 vi.mock('./dashboard/DashboardKpiGrid', async (importOriginal) => {
@@ -375,6 +364,69 @@ describe('DashboardPanel decomposed sections', () => {
       screen.getByRole('button', { name: /Push 通道与同步任务/ }).click();
     });
     expect(onNavigate).toHaveBeenCalledWith('tasks');
+  });
+
+  it('returns null when app config is not yet loaded', () => {
+    installFetchRouter({
+      'GET /api/dashboard/media': () => makeMediaResp(),
+    });
+    setAppDomainsStateForTest({
+      config: null,
+      drives: [],
+      tasks: [],
+      approvals: [],
+    });
+
+    const { container } = render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('passes loadingOverview when overview is null and forwards onOpenApprovalsModal', async () => {
+    const onOpenApprovalsModal = vi.fn();
+    installFetchRouter({
+      'GET /api/dashboard/media': () => ({
+        emby_connected: false,
+        emby_summaries: [],
+        latest_items: [],
+        recent_added: [],
+        recent_deleted: [],
+        today_added_count: 0,
+        today_deleted_count: 0,
+      }),
+    });
+
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      drives: [],
+      tasks: [],
+      approvals: [
+        {
+          id: 'batch-1',
+          task_id: 'task-1',
+          task_name: 'Movies Sync',
+          created_at: '2026-05-01T10:00:00Z',
+          reason: 'circuit_breaker',
+          delete_strm_paths: ['/Movies/a.strm'],
+          delete_folder_paths: [],
+        },
+      ],
+    });
+
+    render(
+      <DashboardPanel
+        overview={null}
+        onOpenApprovalsModal={onOpenApprovalsModal}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('加载实时推送与任务...')).toBeInTheDocument();
+
+    const approvalBtn = await screen.findByRole('button', { name: /防炸库熔断审批/ });
+    await act(async () => {
+      approvalBtn.click();
+    });
+    expect(onOpenApprovalsModal).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -6,7 +6,8 @@ const SKELETON_SLOTS = [0, 1, 2, 3, 4, 5, 6, 7];
 
 export function PosterWallLoadingSkeleton() {
   return (
-    <div className="flex gap-3.5 overflow-hidden pb-1.5">
+    <div role="status" aria-busy="true" className="flex gap-3.5 overflow-hidden pb-1.5">
+      <span className="sr-only">加载媒体库海报墙...</span>
       {SKELETON_SLOTS.map((idx) => (
         <div key={idx} className="w-[116px] shrink-0 space-y-2">
           <Skeleton className="aspect-[2/3] w-full rounded-lg" />

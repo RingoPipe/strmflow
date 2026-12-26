@@ -101,11 +101,85 @@ describe('dashboardHelpers', () => {
     });
   });
 
-  it('filters visible poster wall items by selected library or ALL', () => {
-    const media = makeMediaResp();
+  it('filters visible poster wall items by selected library or ALL and deduplicates normalized titles', () => {
+    const media = makeMediaResp({
+      latest_items: [
+        {
+          server_id: 'emby-1',
+          server_name: 'Main Emby',
+          emby_server_uid: 'uid-1',
+          item_id: 'item-1',
+          name: 'Frieren',
+          item_type: 'Series',
+          year: 2023,
+          library_id: 'lib-2',
+          library_name: '动漫',
+          date_created: '2026-05-01T10:00:00Z',
+          has_primary_image: true,
+        },
+        {
+          server_id: 'emby-1',
+          server_name: 'Main Emby',
+          emby_server_uid: 'uid-1',
+          item_id: 'item-2',
+          name: 'Dune (2021)',
+          item_type: 'Movie',
+          year: 2021,
+          library_id: 'lib-1',
+          library_name: '电影',
+          date_created: '2026-05-01T09:00:00Z',
+          has_primary_image: true,
+        },
+        {
+          server_id: 'emby-2',
+          server_name: 'Backup Emby',
+          emby_server_uid: 'uid-2',
+          item_id: 'item-2b',
+          name: 'dune',
+          item_type: 'movie',
+          year: 2021,
+          library_id: 'lib-1b',
+          library_name: '电影',
+          date_created: '2026-05-01T08:00:00Z',
+          has_primary_image: true,
+        },
+        {
+          server_id: 'emby-1',
+          server_name: 'Main Emby',
+          emby_server_uid: 'uid-1',
+          item_id: 'item-punct-1',
+          name: '!!! (2024)',
+          item_type: 'Movie',
+          year: 2024,
+          library_id: 'lib-1',
+          library_name: '电影',
+          date_created: '2026-05-01T07:00:00Z',
+          has_primary_image: false,
+        },
+        {
+          server_id: 'emby-2',
+          server_name: 'Backup Emby',
+          emby_server_uid: 'uid-2',
+          item_id: 'item-punct-2',
+          name: '???',
+          item_type: 'Movie',
+          year: 2024,
+          library_id: 'lib-1',
+          library_name: '电影',
+          date_created: '2026-05-01T06:00:00Z',
+          has_primary_image: false,
+        },
+      ],
+    });
     expect(filterVisibleWall(null, 'ALL')).toEqual([]);
-    expect(filterVisibleWall(media, 'ALL')).toHaveLength(2);
+    expect(filterVisibleWall(media, 'ALL').map((it) => it.item_id)).toEqual([
+      'item-1',
+      'item-2',
+      'item-punct-1',
+      'item-punct-2',
+    ]);
     expect(filterVisibleWall(media, '动漫').map((it) => it.name)).toEqual(['Frieren']);
+    expect(filterVisibleWall(media, '电影')).toHaveLength(4);
     expect(filterVisibleWall(media, '不存在')).toEqual([]);
   });
 
@@ -219,17 +293,17 @@ describe('dashboardHelpers', () => {
       ...overrides,
     });
 
-    // 1. Prefers backend MP/regex release_summary when available
+    // Prefers backend MP/regex release_summary when available
     expect(
       formatActivitySecondaryLabel(baseRec({ release_summary: '简繁内封 · 桜都字幕组' }))
     ).toBe('简繁内封 · 桜都字幕组');
 
-    // 2. Fallback strips duplicate title + episode + resolution tokens when release_summary is absent
+    // Fallback strips duplicate title + episode + resolution tokens when release_summary is absent
     expect(formatActivitySecondaryLabel(baseRec({ release_summary: null }))).toBe(
       '简繁内封.桜都字幕组'
     );
 
-    // 3. Preserves original filename when stripping removes everything except extension
+    // Preserves original filename when stripping removes everything except extension
     expect(
       formatActivitySecondaryLabel(
         baseRec({
@@ -241,7 +315,7 @@ describe('dashboardHelpers', () => {
       )
     ).toBe('Frieren.S01E01.mkv');
 
-    // 4. Middle-truncates very long unparsed fallback names while keeping tail
+    // Middle-truncates very long unparsed fallback names while keeping tail
     const longFallback = formatActivitySecondaryLabel(
       baseRec({
         media_title: 'Test',
@@ -253,7 +327,7 @@ describe('dashboardHelpers', () => {
     expect(longFallback).toContain('…');
     expect(longFallback.endsWith('终极剪辑版2026')).toBe(true);
 
-    // 5. Keeps directory name intact on folder_deleted
+    // Keeps directory name intact on folder_deleted and middle-truncates overly long directory names
     expect(
       formatActivitySecondaryLabel(
         baseRec({
@@ -265,5 +339,36 @@ describe('dashboardHelpers', () => {
         })
       )
     ).toBe('Season 7');
+    const longFolder = formatActivitySecondaryLabel(
+      baseRec({
+        action: 'folder_deleted',
+        file_name: 'VeryLongSeriesDirectoryNameWithExtraSeasonMetadata2026',
+        release_summary: null,
+      })
+    );
+    expect(longFolder).toContain('…');
+    expect(longFolder.endsWith('Metadata2026')).toBe(true);
+
+    // Falls back to rel_path when file_name is empty, and returns empty string when both are empty
+    expect(
+      formatActivitySecondaryLabel(
+        baseRec({
+          media_title: '',
+          episode_label: 'S02E05',
+          file_name: '',
+          rel_path: 'Anime/Special.Episode.mkv',
+          release_summary: null,
+        })
+      )
+    ).toBe('Anime/Special.Episode');
+    expect(
+      formatActivitySecondaryLabel(
+        baseRec({
+          file_name: '',
+          rel_path: '',
+          release_summary: '   ',
+        })
+      )
+    ).toBe('');
   });
 });
