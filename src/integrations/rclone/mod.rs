@@ -5,6 +5,9 @@ mod dispatch;
 mod plan;
 mod response;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) use control::{
     full_refresh_rclone_targets, full_refresh_rclone_targets_report, test_or_full_refresh_rclone,
 };

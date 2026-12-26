@@ -102,7 +102,7 @@ pub(super) fn plan_rclone_refreshes_with_compiled(
         non_rec = folded.into_iter().collect();
     }
 
-    let mut out: Vec<(String, bool)> = kept_recursive.iter().map(|d| (d.clone(), true)).collect();
+    let mut out: Vec<(String, bool)> = kept_recursive.into_iter().map(|d| (d, true)).collect();
     non_rec.sort();
     for d in non_rec {
         out.push((d, false));

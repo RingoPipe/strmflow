@@ -497,3 +497,498 @@ async fn test_recognize_media_fallback_circuit_breaker_fast_fails_distinct_title
 
     server.abort();
 }
+
+#[test]
+fn test_extract_env_string_precedence_trimming_and_non_string_values() {
+    let all_levels = json!({
+        "data": { "KEY": "  from_data  " },
+        "env": { "KEY": "from_env" },
+        "KEY": "from_root"
+    });
+    assert_eq!(extract_env_string(&all_levels, "KEY"), "from_data");
+
+    let whitespace_data = json!({
+        "data": { "KEY": "   " },
+        "env": { "KEY": "  from_env  " },
+        "KEY": "from_root"
+    });
+    assert_eq!(extract_env_string(&whitespace_data, "KEY"), "from_env");
+
+    let non_string_and_missing = json!({
+        "data": { "KEY": 12345 },
+        "env": { "KEY": true },
+        "KEY": ["array"]
+    });
+    assert_eq!(extract_env_string(&non_string_and_missing, "KEY"), "");
+    assert_eq!(extract_env_string(&non_string_and_missing, "MISSING"), "");
+}
+
+#[test]
+fn test_parse_recognize_payload_edge_cases_aliases_and_boundaries() {
+    assert!(parse_recognize_payload(&json!({})).is_none());
+    assert!(parse_recognize_payload(&json!({
+        "data": { "meta_info": null, "media_info": [] }
+    }))
+    .is_none());
+
+    let wrapped = json!({
+        "data": {
+            "meta_info": {
+                "resource_pix": "2160p",
+                "edition": "Remux",
+                "resource_effect": "DV HDR10",
+                "releaseGroup": "  Framestor  "
+            },
+            "media_info": {
+                "tmdbid": 0,
+                "imdbid": "  tt1234567  ",
+                "vote_average": 10.0,
+                "year": 1900,
+                "backdrop_image": "https://img.example/bg.jpg",
+                "poster_image": "https://img.example/poster.jpg"
+            }
+        }
+    });
+    let parsed = parse_recognize_payload(&wrapped).expect("wrapped data payload must parse");
+    assert_eq!(parsed.specs.resolution, "2160p");
+    assert_eq!(parsed.specs.release_group, "Framestor");
+    assert_eq!(parsed.tmdb_id, "");
+    assert_eq!(parsed.imdb_id, "tt1234567");
+    assert_eq!(parsed.rating, Some(10.0));
+    assert_eq!(parsed.year, Some(1900));
+    assert_eq!(parsed.backdrop_url, "https://img.example/bg.jpg");
+    assert_eq!(parsed.poster_url, "https://img.example/poster.jpg");
+
+    let out_of_bounds = json!({
+        "data": "non-object-falls-back-to-root",
+        "media_info": {
+            "tmdb_id": -5,
+            "vote_average": 0.0,
+            "year": "1899",
+            "poster_path": "/p.jpg"
+        }
+    });
+    let parsed_oob = parse_recognize_payload(&out_of_bounds).expect("media-only payload parses");
+    assert_eq!(parsed_oob.tmdb_id, "");
+    assert_eq!(parsed_oob.rating, None);
+    assert_eq!(parsed_oob.year, None);
+    assert_eq!(parsed_oob.poster_url, "/p.jpg");
+
+    let upper_oob = json!({
+        "media_info": {
+            "vote_average": 10.1,
+            "year": "2101"
+        }
+    });
+    let parsed_upper = parse_recognize_payload(&upper_oob).expect("upper bounds payload parses");
+    assert_eq!(parsed_upper.rating, None);
+    assert_eq!(parsed_upper.year, None);
+
+    let upper_valid = json!({
+        "meta_info": { "release_group": "TeamA" },
+        "media_info": { "year": "2100", "vote_average": -1.5 }
+    });
+    let parsed_valid = parse_recognize_payload(&upper_valid).expect("upper valid year parses");
+    assert_eq!(parsed_valid.specs.release_group, "TeamA");
+    assert_eq!(parsed_valid.year, Some(2100));
+    assert_eq!(parsed_valid.rating, None);
+}
+
+#[test]
+fn test_normalized_base_url_rejects_malformed_and_preserves_ipv6() {
+    assert!(normalized_base_url("   ").is_err());
+    assert!(normalized_base_url("not-a-url").is_err());
+    assert!(normalized_base_url("ws://127.0.0.1:3000").is_err());
+    assert!(normalized_base_url("file:///etc/passwd").is_err());
+    assert_eq!(
+        normalized_base_url("http://127.0.0.1:3000///").unwrap(),
+        "http://127.0.0.1:3000"
+    );
+    assert_eq!(
+        normalized_base_url("http://[::1]:3000/mp/?q=1#h").unwrap(),
+        "http://[::1]:3000/mp"
+    );
+}
+
+#[test]
+fn test_moviepilot_test_result_serialization_fields() {
+    use super::client::MoviePilotTestResult;
+
+    let res = MoviePilotTestResult {
+        connected: true,
+        movie_rename_format: "{{title}}".into(),
+        tv_rename_format: "{{title}} S{{season}}".into(),
+        message: "ok".into(),
+    };
+    let val = serde_json::to_value(&res).expect("MoviePilotTestResult must serialize");
+    assert_eq!(val["connected"], true);
+    assert_eq!(val["movie_rename_format"], "{{title}}");
+    assert_eq!(val["tv_rename_format"], "{{title}} S{{season}}");
+    assert_eq!(val["message"], "ok");
+}
+
+#[test]
+fn test_moviepilot_cache_ttl_eviction_and_lock_pruning() {
+    use super::cache::{
+        get_moviepilot_recognize_lock, read_cached_moviepilot_recognize,
+        write_cached_moviepilot_recognize, CachedMoviePilotRecognize, MoviePilotRecognizeKey,
+        MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES,
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let expired_key = MoviePilotRecognizeKey {
+        base_url: "http://127.0.0.1:3000".into(),
+        query_title: "expired".into(),
+    };
+    dispatcher.moviepilot_recognize_cache.write().insert(
+        expired_key.clone(),
+        CachedMoviePilotRecognize {
+            value: None,
+            cached_at: Instant::now() - Duration::from_secs(120),
+            ttl: Duration::from_secs(60),
+        },
+    );
+    assert!(read_cached_moviepilot_recognize(&dispatcher, &expired_key).is_none());
+
+    for i in 0..(MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES + 8) {
+        let key = MoviePilotRecognizeKey {
+            base_url: "http://127.0.0.1:3000".into(),
+            query_title: format!("title-{}", i),
+        };
+        write_cached_moviepilot_recognize(&dispatcher, key, None, Duration::from_secs(60));
+    }
+    assert_eq!(
+        dispatcher.moviepilot_recognize_cache.read().len(),
+        MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES
+    );
+
+    // Updating an existing key at capacity must not shrink the cache.
+    let existing_key = MoviePilotRecognizeKey {
+        base_url: "http://127.0.0.1:3000".into(),
+        query_title: format!("title-{}", MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES + 7),
+    };
+    write_cached_moviepilot_recognize(
+        &dispatcher,
+        existing_key.clone(),
+        None,
+        Duration::from_secs(60),
+    );
+    assert_eq!(
+        dispatcher.moviepilot_recognize_cache.read().len(),
+        MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES
+    );
+    assert!(read_cached_moviepilot_recognize(&dispatcher, &existing_key).is_some());
+
+    // Lock table prunes unheld locks once it reaches capacity.
+    for i in 0..=MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES {
+        let key = MoviePilotRecognizeKey {
+            base_url: "http://127.0.0.1:3000".into(),
+            query_title: format!("lock-{}", i),
+        };
+        let _lock = get_moviepilot_recognize_lock(&dispatcher, &key);
+    }
+    assert!(
+        dispatcher.moviepilot_recognize_locks.lock().len()
+            <= MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES
+    );
+}
+
+#[tokio::test]
+async fn test_fetch_rename_formats_error_paths_headers_and_template_counts() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::{routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let forbidden_hits = Arc::new(AtomicUsize::new(0));
+    let seen_key = Arc::new(parking_lot::Mutex::new(Option::<String>::None));
+
+    let app = Router::new()
+        .route(
+            "/forbidden/api/v1/system/env",
+            get({
+                let hits = Arc::clone(&forbidden_hits);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::FORBIDDEN
+                }
+            }),
+        )
+        .route(
+            "/notfound/api/v1/system/env",
+            get(|| async { (StatusCode::NOT_FOUND, "missing endpoint") }),
+        )
+        .route(
+            "/invalid-json/api/v1/system/env",
+            get(|| async { (StatusCode::OK, "not-json") }),
+        )
+        .route(
+            "/rejected/api/v1/system/env",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({ "success": false, "message": "token invalid" })),
+                )
+            }),
+        )
+        .route(
+            "/rejected-default/api/v1/system/env",
+            get(|| async { (StatusCode::OK, Json(json!({ "success": false }))) }),
+        )
+        .route(
+            "/both/api/v1/system/env",
+            get({
+                let seen_key = Arc::clone(&seen_key);
+                move |headers: HeaderMap| async move {
+                    *seen_key.lock() = headers
+                        .get("x-api-key")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "success": true,
+                            "data": {
+                                "MOVIE_RENAME_FORMAT": "{{title}}",
+                                "TV_RENAME_FORMAT": "{{title}} S{{season}}"
+                            }
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/empty/api/v1/system/env",
+            get({
+                let seen_key = Arc::clone(&seen_key);
+                move |headers: HeaderMap| async move {
+                    *seen_key.lock() = headers
+                        .get("x-api-key")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    (StatusCode::OK, Json(json!({ "success": true, "data": {} }))).into_response()
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let make_cfg = |prefix: &str, api_key: &str| MoviePilotConfig {
+        enabled: true,
+        host: format!("http://{}{}", addr, prefix),
+        api_key: api_key.into(),
+        timeout_seconds: 5,
+        ..Default::default()
+    };
+
+    let err_403 = fetch_rename_formats(&dispatcher, &make_cfg("/forbidden", "k"))
+        .await
+        .unwrap_err();
+    assert!(err_403.to_string().contains("403"));
+    assert_eq!(forbidden_hits.load(Ordering::SeqCst), 1);
+
+    let err_404 = fetch_rename_formats(&dispatcher, &make_cfg("/notfound", "k"))
+        .await
+        .unwrap_err();
+    assert!(err_404.to_string().contains("404"));
+
+    let err_json = fetch_rename_formats(&dispatcher, &make_cfg("/invalid-json", "k"))
+        .await
+        .unwrap_err();
+    assert!(err_json.to_string().contains("解析 MoviePilot 响应失败"));
+
+    let err_rej = fetch_rename_formats(&dispatcher, &make_cfg("/rejected", "k"))
+        .await
+        .unwrap_err();
+    assert!(err_rej.to_string().contains("token invalid"));
+
+    let err_rej_def = fetch_rename_formats(&dispatcher, &make_cfg("/rejected-default", "k"))
+        .await
+        .unwrap_err();
+    assert!(err_rej_def.to_string().contains("接口返回失败"));
+
+    let both = fetch_rename_formats(&dispatcher, &make_cfg("/both", "  trimmed-key  "))
+        .await
+        .unwrap();
+    assert!(both.connected);
+    assert!(both.message.contains("2 套重命名模板"));
+    assert_eq!(seen_key.lock().as_deref(), Some("trimmed-key"));
+
+    let empty = fetch_rename_formats(&dispatcher, &make_cfg("/empty", "   "))
+        .await
+        .unwrap();
+    assert!(empty.connected);
+    assert!(empty.message.contains("未在 /api/v1/system/env"));
+    assert_eq!(*seen_key.lock(), None);
+
+    dispatcher.update_outbound_policy(true, &[]);
+    let err_policy = fetch_rename_formats(&dispatcher, &make_cfg("/both", "k"))
+        .await
+        .unwrap_err();
+    assert!(!err_policy.to_string().is_empty());
+
+    dispatcher.update_outbound_policy(false, &[]);
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(true);
+    dispatcher.set_shutdown_rx(shutdown_rx);
+    let err_cancel = fetch_rename_formats(&dispatcher, &make_cfg("/both", "k"))
+        .await
+        .unwrap_err();
+    assert!(err_cancel.to_string().contains("已取消"));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_recognize_media_fallback_guards_encoding_and_degradation() {
+    use axum::extract::Query;
+    use axum::http::{header::RETRY_AFTER, HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::{routing::get, Json, Router};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen_title = Arc::new(parking_lot::Mutex::new(String::new()));
+    let seen_key = Arc::new(parking_lot::Mutex::new(Option::<String>::None));
+
+    let app = Router::new().route(
+        "/api/v1/media/recognize",
+        get({
+            let hits = Arc::clone(&hits);
+            let seen_title = Arc::clone(&seen_title);
+            let seen_key = Arc::clone(&seen_key);
+            move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let title = params.get("title").cloned().unwrap_or_default();
+                *seen_title.lock() = title.clone();
+                *seen_key.lock() = headers
+                    .get("x-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                match title.as_str() {
+                    "bad-json.mkv" => (StatusCode::OK, "{invalid").into_response(),
+                    "rate-limited.mkv" => {
+                        (StatusCode::TOO_MANY_REQUESTS, [(RETRY_AFTER, "45")]).into_response()
+                    }
+                    _ => (
+                        StatusCode::OK,
+                        Json(json!({ "media_info": { "tmdb_id": 777 } })),
+                    )
+                        .into_response(),
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let base_cfg = MoviePilotConfig {
+        enabled: true,
+        host: format!("http://{}", addr),
+        api_key: "   ".into(),
+        enable_recognize_fallback: true,
+        timeout_seconds: 5,
+        ..Default::default()
+    };
+
+    // Guard short-circuits must not issue any HTTP requests.
+    let disabled_cfg = MoviePilotConfig {
+        enabled: false,
+        ..base_cfg.clone()
+    };
+    assert!(
+        recognize_media_fallback(&dispatcher, &disabled_cfg, "a.mkv")
+            .await
+            .is_none()
+    );
+    let no_fallback_cfg = MoviePilotConfig {
+        enable_recognize_fallback: false,
+        ..base_cfg.clone()
+    };
+    assert!(
+        recognize_media_fallback(&dispatcher, &no_fallback_cfg, "a.mkv")
+            .await
+            .is_none()
+    );
+    assert!(recognize_media_fallback(&dispatcher, &base_cfg, "   ")
+        .await
+        .is_none());
+    let bad_host_cfg = MoviePilotConfig {
+        host: "ftp://invalid".into(),
+        ..base_cfg.clone()
+    };
+    assert!(
+        recognize_media_fallback(&dispatcher, &bad_host_cfg, "a.mkv")
+            .await
+            .is_none()
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // Unicode and query-reserved characters must be URL-encoded cleanly, and blank API key omitted.
+    let unicode_title = "葬送的芙莉莲 & 特别篇 #1.mkv";
+    let ok = recognize_media_fallback(&dispatcher, &base_cfg, unicode_title)
+        .await
+        .expect("unicode title should succeed");
+    assert_eq!(ok.tmdb_id, "777");
+    assert_eq!(*seen_title.lock(), unicode_title);
+    assert_eq!(*seen_key.lock(), None);
+
+    // Invalid JSON degrades to None and negative-caches the result.
+    assert!(
+        recognize_media_fallback(&dispatcher, &base_cfg, "bad-json.mkv")
+            .await
+            .is_none()
+    );
+    let hits_after_bad_json = hits.load(Ordering::SeqCst);
+    assert!(
+        recognize_media_fallback(&dispatcher, &base_cfg, "bad-json.mkv")
+            .await
+            .is_none()
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), hits_after_bad_json);
+
+    // HTTP 429 with Retry-After clamps negative cache TTL between 15s and 60s.
+    assert!(
+        recognize_media_fallback(&dispatcher, &base_cfg, "rate-limited.mkv")
+            .await
+            .is_none()
+    );
+    {
+        let cache = dispatcher.moviepilot_recognize_cache.read();
+        let entry = cache
+            .iter()
+            .find(|(k, _)| k.query_title == "rate-limited.mkv")
+            .map(|(_, v)| v.ttl)
+            .expect("rate-limited title must be negative-cached");
+        assert!(entry >= Duration::from_secs(40) && entry <= Duration::from_secs(60));
+    }
+
+    // Outbound policy block and cancellation both degrade cleanly to None.
+    dispatcher.update_outbound_policy(true, &[]);
+    assert!(
+        recognize_media_fallback(&dispatcher, &base_cfg, "blocked.mkv")
+            .await
+            .is_none()
+    );
+    dispatcher.update_outbound_policy(false, &[]);
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(true);
+    dispatcher.set_shutdown_rx(shutdown_rx);
+    assert!(
+        recognize_media_fallback(&dispatcher, &base_cfg, "cancelled.mkv")
+            .await
+            .is_none()
+    );
+
+    server.abort();
+}

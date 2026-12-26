@@ -5,7 +5,11 @@ use super::response::{handle_dir_refresh_result, DirRefreshOutcome};
 use super::RcloneDirRequest;
 use serde_json::json;
 
-pub(super) fn build_rclone_refresh_url(host: &str, endpoint: &str, sync_mode: bool) -> String {
+pub(in super::super) fn build_rclone_refresh_url(
+    host: &str,
+    endpoint: &str,
+    sync_mode: bool,
+) -> String {
     let ep = if endpoint.trim().is_empty() {
         "/vfs/refresh"
     } else {

@@ -2,8 +2,10 @@ mod cache;
 mod fetch;
 mod parse;
 
+#[cfg(test)]
+pub(in crate::integrations) use cache::WECHAT_TOKEN_CACHE_MAX_ENTRIES;
 pub(in crate::integrations) use cache::{
-    invalidate_wechat_token, CachedWeChatToken, WeChatTokenKey, WECHAT_TOKEN_CACHE_MAX_ENTRIES,
+    invalidate_wechat_token, CachedWeChatToken, WeChatTokenKey,
 };
 pub(super) use parse::{is_wechat_rate_limit_errcode, is_wechat_token_expired_errcode};
 

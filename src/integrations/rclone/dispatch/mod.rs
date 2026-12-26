@@ -19,3 +19,5 @@ struct RcloneDirRequest<'a> {
 }
 
 pub(in super::super) use batch::{notify_rclone, notify_rclone_report_with_control};
+#[cfg(test)]
+pub(super) use request::build_rclone_refresh_url;

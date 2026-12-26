@@ -123,3 +123,74 @@ pub(in crate::integrations) fn invalidate_wechat_token(
         guard.remove(&key);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_wechat_secrets() {
+        let key = WeChatTokenKey {
+            proxy: "https://qyapi.weixin.qq.com".into(),
+            corpid: "ww123".into(),
+            appsecret: "super-secret-value".into(),
+        };
+        let key_dbg = format!("{:?}", key);
+        assert!(key_dbg.contains("[REDACTED]"));
+        assert!(!key_dbg.contains("super-secret-value"));
+
+        let cached = CachedWeChatToken {
+            access_token: "live-access-token-xyz".into(),
+            expires_at: Instant::now() + Duration::from_secs(600),
+        };
+        let cached_dbg = format!("{:?}", cached);
+        assert!(cached_dbg.contains("[REDACTED]"));
+        assert!(!cached_dbg.contains("live-access-token-xyz"));
+    }
+
+    #[test]
+    fn cache_skips_short_ttl_and_filters_failed_tokens() {
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let key = WeChatTokenKey {
+            proxy: "https://qyapi.weixin.qq.com".into(),
+            corpid: "corp-a".into(),
+            appsecret: "sec-a".into(),
+        };
+
+        // TTL at or below the 300s safety margin must not be cached.
+        store_cached_wechat_token(&dispatcher, key.clone(), "short-tok", 300);
+        assert!(read_cached_wechat_token(&dispatcher, &key, None).is_none());
+
+        store_cached_wechat_token(&dispatcher, key.clone(), "good-tok", 7200);
+        assert_eq!(
+            read_cached_wechat_token(&dispatcher, &key, None).as_deref(),
+            Some("good-tok")
+        );
+        assert_eq!(
+            read_cached_wechat_token(&dispatcher, &key, Some("other-tok")).as_deref(),
+            Some("good-tok")
+        );
+        assert!(read_cached_wechat_token(&dispatcher, &key, Some("good-tok")).is_none());
+
+        // Invalidation only removes the entry when failed_token matches.
+        invalidate_wechat_token(
+            &dispatcher,
+            &key.proxy,
+            &key.corpid,
+            &key.appsecret,
+            "wrong",
+        );
+        assert_eq!(
+            read_cached_wechat_token(&dispatcher, &key, None).as_deref(),
+            Some("good-tok")
+        );
+        invalidate_wechat_token(
+            &dispatcher,
+            &key.proxy,
+            &key.corpid,
+            &key.appsecret,
+            "good-tok",
+        );
+        assert!(read_cached_wechat_token(&dispatcher, &key, None).is_none());
+    }
+}
