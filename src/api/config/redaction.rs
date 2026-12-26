@@ -41,11 +41,19 @@ pub(super) fn redact_proxy_url(raw: &str) -> String {
     }
     match url::Url::parse(trimmed) {
         Ok(mut parsed) => {
+            if parsed.cannot_be_a_base() {
+                return if trimmed.contains('@') {
+                    String::new()
+                } else {
+                    trimmed.to_string()
+                };
+            }
             if parsed.password().is_none() && parsed.username().is_empty() {
                 return trimmed.to_string();
             }
-            let _ = parsed.set_password(None);
-            let _ = parsed.set_username("");
+            if parsed.set_password(None).is_err() || parsed.set_username("").is_err() {
+                return String::new();
+            }
             let mut out = parsed.to_string();
             if !trimmed.ends_with('/')
                 && parsed.path() == "/"

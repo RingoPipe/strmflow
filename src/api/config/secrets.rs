@@ -9,10 +9,11 @@ pub(in crate::api) fn merge_preserved_headers(
 ) {
     for (k, v) in incoming.iter_mut() {
         if is_sensitive_header_name(k) && v.trim().is_empty() {
+            let trimmed_k = k.trim();
             if let Some(prev) = existing.get(k).or_else(|| {
                 existing
                     .iter()
-                    .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
+                    .find(|(ek, _)| ek.trim().eq_ignore_ascii_case(trimmed_k))
                     .map(|(_, ev)| ev)
             }) {
                 *v = prev.clone();
@@ -112,11 +113,12 @@ pub(in crate::api) fn merge_preserved_workflow_node_headers(
         };
         for (k, v) in inc_headers.iter_mut() {
             if is_sensitive_header_name(k) && v.as_str().is_some_and(|s| s.trim().is_empty()) {
+                let trimmed_k = k.trim();
                 if let Some(prev_val) =
                     prev_headers.get(k).and_then(|ev| ev.as_str()).or_else(|| {
                         prev_headers
                             .iter()
-                            .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
+                            .find(|(ek, _)| ek.trim().eq_ignore_ascii_case(trimmed_k))
                             .and_then(|(_, ev)| ev.as_str())
                     })
                 {
@@ -152,20 +154,31 @@ pub(in crate::api) async fn resolve_oauth_draft_secrets(
         draft.reuse_account_id.trim().to_string()
     };
     if !source_id.is_empty() {
-        if let Ok(Some(src)) = st.coord.db.get_account(&source_id).await {
-            if !src.is_service_account() {
-                if draft.client_id.trim().is_empty() && !src.client_id.trim().is_empty() {
-                    draft.client_id = src.client_id;
+        match st.coord.db.get_account(&source_id).await {
+            Ok(Some(src)) => {
+                if !src.is_service_account() {
+                    if draft.client_id.trim().is_empty() && !src.client_id.trim().is_empty() {
+                        draft.client_id = src.client_id;
+                    }
+                    if draft.client_secret.trim().is_empty() && !src.client_secret.trim().is_empty()
+                    {
+                        draft.client_secret = src.client_secret;
+                    }
+                    if !target_id.is_empty()
+                        && draft.login_hint.trim().is_empty()
+                        && !src.email.trim().is_empty()
+                    {
+                        draft.login_hint = src.email;
+                    }
                 }
-                if draft.client_secret.trim().is_empty() && !src.client_secret.trim().is_empty() {
-                    draft.client_secret = src.client_secret;
-                }
-                if !target_id.is_empty()
-                    && draft.login_hint.trim().is_empty()
-                    && !src.email.trim().is_empty()
-                {
-                    draft.login_hint = src.email;
-                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(
+                    account_id = %source_id,
+                    error = %err,
+                    "Failed to load OAuth draft source account; falling back to existing draft secrets"
+                );
             }
         }
     }

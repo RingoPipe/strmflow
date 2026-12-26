@@ -12,11 +12,16 @@ pub(super) async fn collect_overview(st: &ApiState, summary: bool) -> Result<Ove
     let warn_hours = if summary {
         0
     } else {
-        st.coord
-            .db
-            .load_config()
-            .map(|c| c.health_monitor.watch_expiry_warn_hours)
-            .unwrap_or(12)
+        match st.coord.db.load_config() {
+            Ok(c) => c.health_monitor.watch_expiry_warn_hours,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "collect_overview failed to load configuration; falling back to default watch_expiry_warn_hours"
+                );
+                12
+            }
+        }
     };
     let warn_window_ms =
         i64::try_from(warn_hours.saturating_mul(3600).saturating_mul(1000)).unwrap_or(i64::MAX);
@@ -32,10 +37,26 @@ pub(super) async fn collect_overview(st: &ApiState, summary: bool) -> Result<Ove
                 (Vec::new(), Vec::new(), 0)
             } else {
                 let history = db.list_history(15)?;
-                let expiring_watches = db
-                    .list_expiring_watch_drives(max_expiration_ms)
-                    .unwrap_or_default();
-                let failed_wf = db.count_recent_failed_workflows(24).unwrap_or(0);
+                let expiring_watches = match db.list_expiring_watch_drives(max_expiration_ms) {
+                    Ok(watches) => watches,
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "collect_overview failed to query expiring watch drives"
+                        );
+                        Vec::new()
+                    }
+                };
+                let failed_wf = match db.count_recent_failed_workflows(24) {
+                    Ok(count) => count,
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "collect_overview failed to count recent failed workflows"
+                        );
+                        0
+                    }
+                };
                 (history, expiring_watches, failed_wf)
             };
             Ok((counts, history, expiring_watches, recent_failed_workflows))
@@ -111,21 +132,29 @@ pub(super) async fn collect_dashboard_media_without_emby(
         .await?;
 
     let mut emby_cache_hit = false;
-    if let Ok(cfg) = st.coord.db.load_config() {
-        let title_poster_map = st
-            .coord
-            .dispatcher
-            .peek_cached_emby_title_posters(&cfg.emby_servers, 16);
-        if title_poster_map.is_some() {
-            emby_cache_hit = cfg.emby_servers.iter().any(|s| s.enabled);
+    match st.coord.db.load_config() {
+        Ok(cfg) => {
+            let title_poster_map = st
+                .coord
+                .dispatcher
+                .peek_cached_emby_title_posters(&cfg.emby_servers, 16);
+            if title_poster_map.is_some() {
+                emby_cache_hit = cfg.emby_servers.iter().any(|s| s.enabled);
+            }
+            enrich_media_activities(
+                &mut recent_added,
+                &mut recent_deleted,
+                &cfg.moviepilot.movie_rename_format,
+                &cfg.moviepilot.tv_rename_format,
+                title_poster_map.as_ref(),
+            );
         }
-        enrich_media_activities(
-            &mut recent_added,
-            &mut recent_deleted,
-            &cfg.moviepilot.movie_rename_format,
-            &cfg.moviepilot.tv_rename_format,
-            title_poster_map.as_ref(),
-        );
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "collect_dashboard_media_without_emby failed to load configuration; skipping enrichment"
+            );
+        }
     }
 
     Ok(DashboardMediaResp {

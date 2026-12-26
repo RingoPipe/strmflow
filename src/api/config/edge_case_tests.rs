@@ -143,6 +143,16 @@ fn test_redact_proxy_url_edge_cases() {
     // Malformed URLs with embedded '@' fail closed to avoid leaking credentials.
     assert_eq!(redact_proxy_url("http://user:pass@bad host:8080"), "");
     assert_eq!(redact_proxy_url("not-a-valid-url"), "not-a-valid-url");
+    // Opaque cannot-be-a-base URLs containing '@' also fail closed.
+    assert_eq!(redact_proxy_url("mailto:user:pass@example.com"), "");
+    assert_eq!(
+        redact_proxy_url("urn:example:animal:ferret:nose"),
+        "urn:example:animal:ferret:nose"
+    );
+    assert_eq!(
+        redact_proxy_url("socks5://user:secret@proxy.internal:1080"),
+        "socks5://proxy.internal:1080"
+    );
 }
 
 #[test]
@@ -185,11 +195,13 @@ fn test_merge_preserved_headers_and_proxy_url_edge_cases() {
     let existing = HashMap::from([
         ("Authorization".to_string(), "Bearer old-token".to_string()),
         ("X-Custom-Key".to_string(), "old-key".to_string()),
+        ("X-Padded-Token".to_string(), "old-padded".to_string()),
         ("X-Plain".to_string(), "old-plain".to_string()),
     ]);
     let mut incoming = HashMap::from([
         ("authorization".to_string(), "   ".to_string()),
         ("X-Custom-Key".to_string(), "new-key".to_string()),
+        (" x-padded-token ".to_string(), "".to_string()),
         ("X-Missing-Token".to_string(), "".to_string()),
         ("X-Plain".to_string(), "".to_string()),
     ]);
@@ -197,6 +209,7 @@ fn test_merge_preserved_headers_and_proxy_url_edge_cases() {
     merge_preserved_headers(&mut incoming, &existing);
     assert_eq!(incoming["authorization"], "Bearer old-token");
     assert_eq!(incoming["X-Custom-Key"], "new-key");
+    assert_eq!(incoming[" x-padded-token "], "old-padded");
     assert_eq!(incoming["X-Missing-Token"], "");
     assert_eq!(incoming["X-Plain"], "");
 
@@ -470,6 +483,7 @@ fn test_validate_sync_task_numeric_and_path_boundaries() {
             t.full_sync_interval_hours = 8_761
         }),
         ("min_video_size_mb", |t| t.min_video_size_mb = 1_048_577),
+        ("max_meta_size_mb", |t| t.max_meta_size_mb = 1_048_577),
         ("empty strm_output_dir", |t| {
             t.strm_output_dir = "   ".into()
         }),
@@ -482,8 +496,14 @@ fn test_validate_sync_task_numeric_and_path_boundaries() {
         ("traversal cloud_monitor_path", |t| {
             t.cloud_monitor_path = "/media/../root".into()
         }),
+        ("traversal strm_strip_prefix", |t| {
+            t.strm_strip_prefix = "/media/../secret".into()
+        }),
         ("invalid cloud_base_url", |t| {
             t.cloud_base_url = "smb://nas.local/media\r\ninjected".into()
+        }),
+        ("invalid cloud_url_suffix", |t| {
+            t.cloud_url_suffix = "/d\r\nhttp://evil.example/x.mkv".into()
         }),
         ("traversal folder_mappings.cloud_path", |t| {
             t.folder_mappings = vec![TaskFolderMapping {
@@ -519,4 +539,64 @@ fn test_validate_sync_task_numeric_and_path_boundaries() {
             "expected validate_sync_task to reject {label}"
         );
     }
+}
+
+#[tokio::test]
+async fn test_config_http_routes_redaction_and_malformed_json_rejection() {
+    use crate::api::build_router;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request, StatusCode};
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "cfg-edge-token".into();
+    cfg.google.proxy_url = "http://alice:supersecret@proxy.example.com:8080".into();
+    cfg.telegram.bot_token = "123456:telegram-secret".into();
+    cfg.update.watchtower_token = "wt-secret-token".into();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state.clone());
+
+    let get_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/config")
+                .header(header::AUTHORIZATION, "Bearer cfg-edge-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let body = to_bytes(get_resp.into_body(), usize::MAX).await.unwrap();
+    let body_text = String::from_utf8_lossy(&body);
+    assert!(!body_text.contains("supersecret"));
+    assert!(!body_text.contains("telegram-secret"));
+    assert!(!body_text.contains("wt-secret-token"));
+    let parsed: AppConfig = serde_json::from_slice(&body).unwrap();
+    assert_eq!(parsed.google.proxy_url, "http://proxy.example.com:8080");
+    assert!(parsed.auth.api_token.is_empty());
+    assert!(parsed.telegram.bot_token.is_empty());
+    assert!(parsed.update.watchtower_token.is_empty());
+
+    // Malformed JSON payload on PUT /api/config must fail with 400.
+    let bad_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::AUTHORIZATION, "Bearer cfg-edge-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{invalid-json"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_put.status(), StatusCode::BAD_REQUEST);
+
+    state.coord.shutdown_log_writer().await;
 }

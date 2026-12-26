@@ -15,7 +15,7 @@ pub(super) async fn healthz() -> impl IntoResponse {
 }
 
 pub(super) async fn readyz(State(st): State<ApiState>) -> impl IntoResponse {
-    if *st.shutdown_rx.borrow() {
+    if st.is_shutting_down() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "status": "draining" })),
@@ -35,7 +35,7 @@ pub(super) async fn readyz(State(st): State<ApiState>) -> impl IntoResponse {
 
 pub(super) async fn get_system_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let up_secs = st.coord.started_at.elapsed().as_secs();
-    let buffered_logs = st.coord.get_buffered_logs().len();
+    let buffered_logs = st.coord.log_ring.lock().len();
     let dropped_log_events = st.coord.dropped_log_events();
     let disk_log_write_errors = st.coord.disk_log_write_errors();
     match st.coord.db.count_completed_runs().await {
