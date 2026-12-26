@@ -116,3 +116,53 @@ pub(in crate::integrations) fn is_retryable_reqwest_error(err: &reqwest::Error) 
     }
     err.is_timeout() || err.is_connect() || err.is_request()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_retryable_status_classifies_429_and_5xx_only() {
+        for status in [
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            assert!(is_retryable_status(status), "expected retryable: {status}");
+        }
+
+        for status in [
+            StatusCode::OK,
+            StatusCode::FOUND,
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+            StatusCode::REQUEST_TIMEOUT,
+        ] {
+            assert!(
+                !is_retryable_status(status),
+                "expected non-retryable: {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn policy_presets_have_expected_bounds() {
+        let no_retry = RetryPolicy::no_retry();
+        assert_eq!(no_retry.max_attempts, 1);
+        assert_eq!(no_retry.base_delay, Duration::ZERO);
+
+        let outbound = RetryPolicy::outbound_default();
+        assert!(outbound.max_attempts >= 2);
+        assert!(outbound.base_delay <= outbound.max_delay);
+
+        let rclone = ResiliencePolicy::rclone_default();
+        assert!(rclone.breaker.base_cooldown <= rclone.breaker.max_cooldown);
+
+        let mp_fallback = ResiliencePolicy::moviepilot_fallback();
+        assert_eq!(mp_fallback.retry.max_attempts, 1);
+    }
+}

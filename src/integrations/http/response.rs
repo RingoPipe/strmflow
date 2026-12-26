@@ -17,7 +17,7 @@ pub(in crate::integrations) async fn read_bounded_text(
         .unwrap_or(0)
         .min(64 * 1024);
     let mut buf = Vec::with_capacity(cap);
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
+    while let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
         if buf.len() >= max_bytes {
             break;
         }
@@ -51,7 +51,7 @@ pub(in crate::integrations) async fn read_bounded_json<T: DeserializeOwned>(
         .unwrap_or(0)
         .min(64 * 1024);
     let mut buf = Vec::with_capacity(cap);
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
+    while let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
             bail!("response body exceeds {} byte limit", max_bytes);
         }

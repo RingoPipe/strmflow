@@ -216,3 +216,69 @@ pub(crate) fn format_tree_summary(
 ) -> String {
     format_tree_summary_plain(title, stats, events)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_chars_with_ellipsis_handles_exact_cjk_and_small_limits() {
+        assert_eq!(truncate_chars_with_ellipsis("  hello  ", 5), "hello");
+        assert_eq!(truncate_chars_with_ellipsis("你好世界和平", 5), "你好...");
+        assert_eq!(truncate_chars_with_ellipsis("abcdef", 2), "...");
+    }
+
+    #[test]
+    fn format_emby_rating_handles_non_finite_non_positive_and_rounding() {
+        assert_eq!(format_emby_rating(f64::NAN), None);
+        assert_eq!(format_emby_rating(f64::INFINITY), None);
+        assert_eq!(format_emby_rating(0.0), None);
+        assert_eq!(format_emby_rating(-3.5), None);
+        assert_eq!(format_emby_rating(8.0), Some("8/10".to_string()));
+        assert_eq!(format_emby_rating(8.96), Some("9/10".to_string()));
+        assert_eq!(format_emby_rating(8.44), Some("8.4/10".to_string()));
+    }
+
+    #[test]
+    fn build_emby_header_parts_and_plain_content_cover_media_kinds() {
+        let empty = EmbyMediaNotifyCard::default();
+        assert_eq!(
+            build_emby_header_parts(&empty),
+            ("📺", "媒体", "未知媒体".to_string())
+        );
+
+        let movie = EmbyMediaNotifyCard {
+            media_kind: "movie".to_string(),
+            title: "Inception".to_string(),
+            year: Some(2010),
+            rating: Some(8.8),
+            library_name: "Movies".to_string(),
+            tmdb_id: "27205".to_string(),
+            imdb_id: "tt1375666".to_string(),
+            item_path: "/media/Inception.strm".to_string(),
+            public_link: "https://emby.example.com/item/1".to_string(),
+            overview: "Dreams within dreams".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_emby_header_parts(&movie),
+            ("🎬", "电影", "Inception (2010)".to_string())
+        );
+        let plain = format_emby_plain_content(&movie);
+        assert!(plain.contains("名称：Inception (2010)"));
+        assert!(plain.contains("评分：8.8/10"));
+        assert!(plain.contains("IMDB ID：tt1375666"));
+        assert!(plain.contains("剧情：Dreams within dreams"));
+
+        let ep = EmbyMediaNotifyCard {
+            media_kind: "episode".to_string(),
+            title: "Severance".to_string(),
+            episode_label: "S02 E01-E03".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_emby_header_parts(&ep),
+            ("📺", "剧集", "Severance S02 E01-E03".to_string())
+        );
+    }
+}

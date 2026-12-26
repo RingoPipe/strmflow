@@ -137,3 +137,31 @@ pub(crate) fn enqueue_notify_job(dispatcher: &IntegrationDispatcher, job: Queued
         }
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use super::classify_delivery_outcome;
+
+    #[test]
+    fn classify_delivery_outcome_handles_skipped_success_partial_and_error() {
+        assert_eq!(classify_delivery_outcome(&[]), "skipped");
+        assert_eq!(
+            classify_delivery_outcome(&["Telegram 发送成功".to_string()]),
+            "success"
+        );
+        assert_eq!(
+            classify_delivery_outcome(&[
+                "Telegram 发送成功".to_string(),
+                "企业微信发送失败: timeout".to_string(),
+            ]),
+            "partial"
+        );
+        assert_eq!(
+            classify_delivery_outcome(&[
+                "Telegram 发送失败: 500".to_string(),
+                "自定义通知发送失败: err".to_string(),
+            ]),
+            "error"
+        );
+    }
+}
