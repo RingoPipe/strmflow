@@ -50,6 +50,8 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         total_nodes: 2,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let nodes = vec![
         CloudNode {
@@ -281,6 +283,8 @@ async fn test_run_task_full_sync_cancels_promptly_while_waiting_on_maintenance_l
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     let task = make_test_meta_task(&drive.drive_id, &strm_dir, tmp.path());
@@ -391,6 +395,8 @@ async fn test_full_sync_dry_run_skips_strm_dir_locks() {
         total_nodes: 2,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -501,6 +507,8 @@ async fn test_full_sync_retains_strm_dir_lock_when_no_deferred_meta_transfers() 
         total_nodes: 2,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(

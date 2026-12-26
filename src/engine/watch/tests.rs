@@ -43,6 +43,8 @@ fn sample_drive(drive_id: &str) -> DriveRecord {
         pull_concurrency: 0,
         pull_stream_cap: 0,
         pull_calibrated_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }
 }
 

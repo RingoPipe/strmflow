@@ -272,6 +272,7 @@ pub(super) async fn execute_oversized_meta_approval_batch_with_job(
                     stage_parent: &base_strm_root,
                     lock_roots,
                     drive_id: &task.drive_id,
+                    drive: None,
                     read_pool: &read_pool,
                     num_threads: task.num_threads,
                     meta_download_cap: task.meta_download_cap,

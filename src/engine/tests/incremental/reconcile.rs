@@ -53,6 +53,8 @@ async fn test_reconcile_drive_after_cloud_mutation_typed_outcomes() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 
@@ -331,6 +333,8 @@ async fn test_reconcile_bulk_shared_drive_runs_healthy_task_and_aggregates_failu
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 

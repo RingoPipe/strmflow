@@ -262,6 +262,7 @@ impl SyncCoordinator {
             pending_meta_dls,
             meta_transfer::ConcurrentMetaDownloadReq {
                 drive_id,
+                drive: None,
                 read_pool,
                 num_threads,
                 meta_download_cap,

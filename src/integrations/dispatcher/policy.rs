@@ -17,6 +17,14 @@ impl IntegrationDispatcher {
         self.outbound_policy.read().validate_url(raw_url)
     }
 
+    pub(crate) fn validate_openlist_url(&self, raw_url: &str) -> Result<url::Url> {
+        crate::integrations::http::validate_target_url(
+            self,
+            crate::integrations::http::IntegrationTarget::Alist,
+            raw_url,
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn current_outbound_policy(&self) -> OutboundPolicy {
         self.outbound_policy.read().clone()

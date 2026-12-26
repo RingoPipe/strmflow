@@ -1,5 +1,5 @@
 import type { AppConfig } from '../../../types/config';
-import type { DriveRecord } from '../../../types/drives';
+import { isOpenListDrive, type DriveRecord } from '../../../types/drives';
 import type { SyncTask } from '../../../types/tasks';
 import { FieldInput, FieldSelect, FormRow } from '../../ui/FormControls';
 import { inputCls, selectCls } from '../../ui/styles';
@@ -39,12 +39,17 @@ export function TaskDirsBasicFields({
       <FormRow label="目标网盘" tip="留空则作为纯本地挂载盘目录扫描任务">
         <FieldSelect
           value={editing.drive_id}
-          onChange={(e) => onChange(switchTaskDrive(editing, e.target.value))}
+          onChange={(e) => {
+            const nextId = e.target.value;
+            const selected = drives.find((d) => d.drive_id === nextId);
+            onChange(switchTaskDrive(editing, nextId, selected));
+          }}
           className={selectCls}
         >
           <option value="">纯本地目录扫描 (不绑定网盘)</option>
           {drives.map((d) => (
             <option key={d.drive_id} value={d.drive_id}>
+              {isOpenListDrive(d) ? '[OpenList] ' : ''}
               {d.drive_name} ({d.total_nodes.toLocaleString()} 节点)
             </option>
           ))}

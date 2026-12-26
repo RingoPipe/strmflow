@@ -170,6 +170,8 @@ async fn test_incremental_batched_meta_uploads_pooled_outside_strm_dir_locks_and
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -317,6 +319,8 @@ async fn test_incremental_sync_oversized_meta_queueing_and_bypass_modes() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 

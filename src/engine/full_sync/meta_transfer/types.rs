@@ -1,6 +1,6 @@
 use crate::engine::pool::ResolvedReadPool;
 use crate::job_control::JobControl;
-use crate::models::{CloudNode, DownstreamChangeEvent};
+use crate::models::{CloudNode, DownstreamChangeEvent, DriveRecord};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ pub(in crate::engine) struct StagedMetaDownloadReq<'a> {
     pub(in crate::engine) stage_parent: &'a Path,
     pub(in crate::engine) lock_roots: Option<&'a [PathBuf]>,
     pub(in crate::engine) drive_id: &'a str,
+    pub(in crate::engine) drive: Option<&'a DriveRecord>,
     pub(in crate::engine) read_pool: &'a ResolvedReadPool,
     pub(in crate::engine) num_threads: usize,
     pub(in crate::engine) meta_download_cap: usize,
@@ -35,6 +36,7 @@ pub(in crate::engine) struct MetaDownloadBatchOutcome {
 
 pub(in crate::engine::full_sync) struct ConcurrentMetaDownloadReq<'a> {
     pub(in crate::engine::full_sync) drive_id: &'a str,
+    pub(in crate::engine::full_sync) drive: Option<&'a DriveRecord>,
     pub(in crate::engine::full_sync) read_pool: &'a ResolvedReadPool,
     pub(in crate::engine::full_sync) num_threads: usize,
     pub(in crate::engine::full_sync) meta_download_cap: usize,

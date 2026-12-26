@@ -116,3 +116,35 @@ pub fn truncate_body_for_log(body: &str, max_chars: usize) -> String {
         cleaned
     }
 }
+
+fn normalized_http_origin(raw: &str) -> Option<(String, String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let port = parsed
+        .port()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+    Some((scheme.to_string(), host.to_ascii_lowercase(), port))
+}
+
+/// Returns true iff both URLs are valid `http`/`https` URLs sharing the exact same
+/// `(scheme, lowercase host, effective port)` origin.
+pub fn http_origin_matches(incoming: &str, existing: &str) -> bool {
+    match (
+        normalized_http_origin(incoming),
+        normalized_http_origin(existing),
+    ) {
+        (Some(inc), Some(ext)) => inc == ext,
+        _ => false,
+    }
+}

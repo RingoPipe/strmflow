@@ -60,6 +60,8 @@ async fn test_apply_changes_to_task_with_pool_snapshot_offloads_path_validation(
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let task = SyncTask {
         id: "task_offload".into(),
@@ -327,6 +329,8 @@ async fn test_incremental_disjoint_task_applies_without_blocking_on_locked_task(
         total_nodes: 2,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -511,6 +515,8 @@ async fn test_incremental_dry_run_skips_exclusive_locks() {
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(

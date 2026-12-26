@@ -1,5 +1,6 @@
 pub mod api;
 pub mod cli;
+pub mod cloud_source;
 pub mod cron_expr;
 pub mod db;
 pub mod drive_role;

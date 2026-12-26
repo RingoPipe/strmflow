@@ -1,9 +1,11 @@
 import type {
   CloudNode,
+  CloudProviderType,
   DriveDedupeOptions,
   DriveDedupeReport,
   DriveDuplicatesSummary,
   DriveRecord,
+  SourceTestResult,
 } from '../types/drives';
 import type { SyncExecutionStats } from '../types/tasks';
 import { type ApiRequestOptions, req } from './client';
@@ -13,13 +15,24 @@ export const drivesApi = {
     req<DriveRecord[]>('/api/drives', { signal: opts?.signal }),
   saveDrive: (d: {
     drive_id: string;
-    account_id: string;
+    account_id?: string;
     watch_account_id?: string;
     pool_id?: string;
     drive_name: string;
     remark?: string;
-    is_team_drive: boolean;
+    is_team_drive?: boolean;
+    provider_type?: CloudProviderType;
+    provider_config_json?: string;
   }) => req<DriveRecord>('/api/drives', { method: 'POST', body: JSON.stringify(d) }),
+  testSource: (payload: {
+    provider_type: CloudProviderType;
+    provider_config_json: string;
+    drive_id?: string;
+  }) =>
+    req<SourceTestResult>('/api/drives/test-source', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   updateDrive: (
     id: string,
     payload: {
@@ -31,6 +44,8 @@ export const drivesApi = {
       pull_stream_cap?: number;
       drive_name?: string;
       remark: string;
+      provider_type?: CloudProviderType;
+      provider_config_json?: string;
     }
   ) =>
     req<{ drive: DriveRecord; notice?: string | null }>(`/api/drives/${id}`, {

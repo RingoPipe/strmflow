@@ -80,6 +80,8 @@ async fn test_same_drive_move_pooled_skips_noop_distributes_and_emits_hints() {
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 
@@ -386,6 +388,8 @@ async fn test_cloud_mutations_preserve_tokenized_single_writer_and_update_untoke
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     })
     .await
     .unwrap();
@@ -666,6 +670,8 @@ async fn test_mkdir_cloud_returns_ok_when_reconcile_fails_after_drive_write() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     })
     .await
     .unwrap();

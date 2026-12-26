@@ -34,34 +34,8 @@ pub(in crate::api) fn merge_preserved_proxy_url(incoming: &str, existing: &str) 
 
 const DEFAULT_WECHAT_PROXY_URL: &str = "https://qyapi.weixin.qq.com";
 
-fn normalized_http_origin(raw: &str) -> Option<(String, String, u16)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
-        return None;
-    }
-    let parsed = url::Url::parse(trimmed).ok()?;
-    let scheme = parsed.scheme();
-    if !matches!(scheme, "http" | "https") {
-        return None;
-    }
-    let host = parsed.host_str()?.trim();
-    if host.is_empty() {
-        return None;
-    }
-    let port = parsed
-        .port()
-        .unwrap_or(if scheme == "https" { 443 } else { 80 });
-    Some((scheme.to_string(), host.to_ascii_lowercase(), port))
-}
-
 pub(in crate::api) fn target_origin_matches(incoming: &str, existing: &str) -> bool {
-    match (
-        normalized_http_origin(incoming),
-        normalized_http_origin(existing),
-    ) {
-        (Some(inc), Some(ext)) => inc == ext,
-        _ => false,
-    }
+    crate::outbound::http_origin_matches(incoming, existing)
 }
 
 fn effective_wechat_proxy_url(raw: &str) -> &str {

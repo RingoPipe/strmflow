@@ -374,6 +374,8 @@ async fn test_reclassified_precondition_not_found_and_probe_handlers_avoid_5xx()
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     state.coord.db.upsert_drive(&ro_drive).await.unwrap();
     assert_eq!(

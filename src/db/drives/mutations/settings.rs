@@ -114,6 +114,11 @@ impl BlockingWriteDb {
             .unwrap_or_else(|| current.drive_name.clone());
 
         let new_remark = update.remark.trim().to_string();
+        let new_provider_type = update.provider_type.unwrap_or(current.provider_type);
+        let new_provider_config_json = update
+            .provider_config_json
+            .clone()
+            .unwrap_or_else(|| current.provider_config_json.clone());
 
         let new_eff_watch_id = if !new_watch_account_id.is_empty() {
             new_watch_account_id.as_str()
@@ -145,7 +150,9 @@ impl BlockingWriteDb {
                  remark = ?10,
                  watch_channel_id = CASE WHEN ?11 != 0 THEN '' ELSE watch_channel_id END,
                  watch_resource_id = CASE WHEN ?11 != 0 THEN '' ELSE watch_resource_id END,
-                 watch_expiration = CASE WHEN ?11 != 0 THEN NULL ELSE watch_expiration END
+                 watch_expiration = CASE WHEN ?11 != 0 THEN NULL ELSE watch_expiration END,
+                 provider_type = ?12,
+                 provider_config_json = ?13
              WHERE drive_id = ?1",
             params![
                 drive_id,
@@ -159,6 +166,8 @@ impl BlockingWriteDb {
                 new_drive_name,
                 new_remark,
                 if clear_watch { 1i64 } else { 0i64 },
+                new_provider_type.as_str(),
+                new_provider_config_json,
             ],
         )?;
 

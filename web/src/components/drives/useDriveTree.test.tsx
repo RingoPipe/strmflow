@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CloudNode } from '../../types/drives';
 import { drivesApi } from '../../api/drives';
+import { createDefaultOpenListConfig } from '../../types/drives';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useDriveTree, type UseDriveTreeParams } from './useDriveTree';
@@ -55,6 +56,8 @@ describe('useDriveTree', () => {
     expect(result.current.showImportModal).toBe(false);
     expect(result.current.editDrive).toBeNull();
     expect(result.current.newDrive).toEqual({
+      provider_type: 'google_drive',
+      openlist_config: createDefaultOpenListConfig(),
       drive_id: '',
       account_id: 'acc-1',
       watch_account_id: '',
@@ -104,6 +107,8 @@ describe('useDriveTree', () => {
 
     expect(result.current.editDrive).toEqual({
       original: manualDrive,
+      provider_type: 'google_drive',
+      openlist_config: createDefaultOpenListConfig(),
       account_id: 'acc-1',
       watch_account_id: 'acc-2',
       pool_id: 'pool-1',
@@ -258,6 +263,7 @@ describe('useDriveTree', () => {
     act(() => {
       result.current.openAddDriveModal();
       result.current.setNewDrive({
+        ...result.current.newDrive,
         drive_id: '0AStaleDrive',
         account_id: 'acc-1',
         watch_account_id: 'acc-1',
@@ -281,6 +287,8 @@ describe('useDriveTree', () => {
     expect(result.current.showAddModal).toBe(false);
     expect(result.current.showImportModal).toBe(false);
     expect(result.current.newDrive).toEqual({
+      provider_type: 'google_drive',
+      openlist_config: createDefaultOpenListConfig(),
       drive_id: '',
       account_id: 'acc-2',
       watch_account_id: '',

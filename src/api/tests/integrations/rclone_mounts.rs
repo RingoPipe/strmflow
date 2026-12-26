@@ -373,6 +373,8 @@ async fn test_action_sync_all_incremental_rejects_during_shutdown_and_drains_in_
                 total_nodes: 0,
                 last_full_sync_at: None,
                 last_inc_sync_at: None,
+                provider_type: Default::default(),
+                provider_config_json: "{}".to_string(),
             })
             .await
             .unwrap();

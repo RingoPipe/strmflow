@@ -109,6 +109,8 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
         total_nodes: 20,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 
@@ -358,6 +360,8 @@ async fn test_apply_changes_to_task_dry_run_and_local_mount_metadata() {
         total_nodes: 2,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let mut task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
     let cfg = AppConfig::default();

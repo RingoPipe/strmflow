@@ -1,12 +1,20 @@
 import type { AccountDriveRole, AccountPool, GoogleAccount } from '../../../types/accounts';
 import type { ActiveJob } from '../../../types/common';
-import type { DriveRecord } from '../../../types/drives';
+import {
+  createDefaultOpenListConfig,
+  parseOpenListConfig,
+  type CloudProviderType,
+  type DriveRecord,
+  type OpenListSourceConfig,
+} from '../../../types/drives';
 import type { TaskFolderMapping } from '../../../types/tasks';
 
 export type DriveSubTab = 'list' | 'tree' | 'duplicates';
 
 export interface EditDriveState {
   original: DriveRecord;
+  provider_type: CloudProviderType;
+  openlist_config: OpenListSourceConfig;
   account_id: string;
   watch_account_id: string;
   pool_id: string;
@@ -19,6 +27,8 @@ export interface EditDriveState {
 
 export function createDefaultNewDrive(defaultAccountId = '') {
   return {
+    provider_type: 'google_drive' as CloudProviderType,
+    openlist_config: createDefaultOpenListConfig(),
     drive_id: '',
     account_id: defaultAccountId,
     watch_account_id: '',
@@ -38,6 +48,8 @@ export function createDefaultImportForm(defaultAccountId = '') {
 export function createEditDriveState(d: DriveRecord): EditDriveState {
   return {
     original: d,
+    provider_type: d.provider_type === 'open_list' ? 'open_list' : 'google_drive',
+    openlist_config: parseOpenListConfig(d.provider_config_json),
     account_id: d.account_id,
     watch_account_id: d.watch_account_id || '',
     pool_id: d.pool_id || '',

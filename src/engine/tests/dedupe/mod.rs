@@ -75,6 +75,8 @@ pub(super) fn make_drive_record(
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }
 }
 

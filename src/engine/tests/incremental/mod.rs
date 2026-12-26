@@ -68,6 +68,8 @@ pub(super) fn make_hardening_test_fixture(
         total_nodes: 25,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let task = SyncTask {
         id: format!("task_{}", tag),
@@ -142,5 +144,7 @@ pub(super) fn make_cb_test_drive(
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }
 }

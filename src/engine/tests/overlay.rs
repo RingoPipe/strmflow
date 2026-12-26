@@ -31,6 +31,8 @@ fn test_staged_overlay_atomic_commit_and_rename_sibling_protection() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let bdb = db.blocking();
     bdb.upsert_drive(&drive).unwrap();
@@ -177,6 +179,8 @@ async fn test_incremental_apply_snapshot_isolates_from_concurrent_replace_drive_
         total_nodes: 6,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     let nodes = vec![
@@ -431,6 +435,8 @@ fn test_staged_overlay_secondary_index_surviving_sibling_parity() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let bdb = db.blocking();
     bdb.upsert_drive(&drive).unwrap();
@@ -548,6 +554,8 @@ fn test_staged_overlay_path_memoization_backfill_and_delete_invalidation() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let bdb = db.blocking();
     bdb.upsert_drive(&drive).unwrap();
@@ -718,6 +726,8 @@ fn test_staged_overlay_list_subtree_nested_moves_trashed_and_cycles() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let bdb = db.blocking();
     bdb.upsert_drive(&drive).unwrap();
@@ -863,6 +873,8 @@ fn test_staged_overlay_upserted_by_parent_index_and_folder_lookup() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     bdb.upsert_drive(&drive).unwrap();
     let make_node =
@@ -1004,6 +1016,8 @@ fn test_staged_overlay_backfill_targeted_invalidation_and_cached_ancestor_walk()
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     bdb.upsert_drive(&drive).unwrap();
     let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
@@ -1100,6 +1114,8 @@ fn test_incremental_apply_snapshot_nested_dir_pruning_respects_monitor_prefixes(
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     bdb.upsert_drive(&drive).unwrap();
     let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
@@ -1238,6 +1254,8 @@ fn test_staged_overlay_batched_surviving_siblings_matches_single_node_semantics(
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     bdb.upsert_drive(&drive).unwrap();
     let make_node =
@@ -1434,6 +1452,8 @@ async fn test_backfill_missing_ancestors_deduplicates_shared_missing_parent() {
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(&drive, &[]).await.unwrap();
@@ -1531,6 +1551,8 @@ fn test_incremental_apply_snapshot_duplicate_sibling_folder_does_not_prune_unrel
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     bdb.upsert_drive(&drive).unwrap();
     let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
@@ -1717,6 +1739,8 @@ async fn test_backfill_missing_ancestors_does_not_skip_parent_after_hop_budget_e
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 
@@ -1942,6 +1966,8 @@ fn test_staged_overlay_subtree_parity_against_reference_walk() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     bdb.upsert_drive(&drive).unwrap();
 
@@ -2047,6 +2073,8 @@ fn test_staged_overlay_subtree_query_count_is_bounded_o1() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     bdb.upsert_drive(&drive).unwrap();
 

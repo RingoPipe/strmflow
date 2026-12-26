@@ -53,6 +53,8 @@ async fn test_full_sync_circuit_breaker_preserves_local_metadata_and_approval_de
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 1,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -240,6 +242,8 @@ async fn test_full_sync_and_incremental_share_sqlite_delete_ledger_budget() {
         total_nodes: 3,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -461,6 +465,8 @@ async fn test_full_sync_refreshes_expected_sets_on_token_drift_during_meta_trans
         total_nodes: 3,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(

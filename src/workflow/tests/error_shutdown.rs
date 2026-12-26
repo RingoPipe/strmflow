@@ -277,6 +277,8 @@ async fn test_workflow_sync_mount_drop_respects_stop_policy() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 

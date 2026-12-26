@@ -38,6 +38,8 @@ async fn test_incremental_sync_releases_drive_lock_during_fetch_while_holding_in
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 
@@ -118,6 +120,8 @@ async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 2,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let task = SyncTask {
         id: "task_defer".into(),
@@ -341,6 +345,8 @@ async fn test_watch_renewal_logs_and_records_metrics_on_db_error_api_error_and_s
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 
@@ -523,6 +529,8 @@ async fn test_incremental_sync_wrapper_records_early_error_cancelled_and_skips_d
         total_nodes: 1,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     let mut task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);

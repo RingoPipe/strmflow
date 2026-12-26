@@ -72,6 +72,8 @@ async fn test_copy_cloud_folder_recursive_403_404_does_not_poison_dst_drive_pool
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&dst_drive).await.unwrap();
 
@@ -317,6 +319,8 @@ async fn test_recursive_folder_copy_20_files_batches_sqlite_writes_per_level() {
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&dst_drive).await.unwrap();
 
@@ -491,6 +495,8 @@ async fn test_cross_drive_folder_copy_and_move_exceed_32_levels_and_300_files() 
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let dst_drive = DriveRecord {
         drive_id: "drv_dst_big".into(),

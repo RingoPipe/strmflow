@@ -34,6 +34,8 @@ async fn test_describe_drive_carrier_masks_account_email() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let acc = GoogleAccount {
         id: "acc-1".into(),
@@ -328,6 +330,8 @@ async fn setup_save_failover_env(
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(

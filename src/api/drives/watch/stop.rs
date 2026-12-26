@@ -43,5 +43,5 @@ pub(in crate::api::drives) async fn stop_drive_watch(
         )
         .await;
     }
-    Ok(Json(drive))
+    Ok(Json(drive.redacted_for_api()))
 }

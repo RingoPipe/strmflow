@@ -782,6 +782,8 @@ async fn test_reconcile_local_only_metadata_preload_budget_and_cancellation() {
             total_nodes: 1,
             last_full_sync_at: None,
             last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         }),
         maybe_acc: Some(GoogleAccount {
             id: "acc_1".into(),

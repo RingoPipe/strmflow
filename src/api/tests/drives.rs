@@ -430,6 +430,8 @@ async fn test_gd_webhook_debouncer_drains_promptly_on_shutdown() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     })
     .await
     .unwrap();
@@ -645,4 +647,431 @@ async fn test_gd_webhook_rate_limited_403_warning_log_never_exposes_secrets() {
     assert!(warn_logs[0].contains("chan-bad-1"));
     assert!(!warn_logs[0].contains("super-live-secret-999"));
     assert!(!warn_logs[0].contains("attempted-bad-token-777"));
+}
+
+#[test]
+fn test_legacy_drive_record_json_defaults_to_google_drive_and_redacts_debug() {
+    let legacy_json = json!({
+        "drive_id": "drv-legacy",
+        "account_id": "acc-1",
+        "drive_name": "Legacy Drive",
+        "is_team_drive": true,
+        "start_page_token": "tok-1",
+        "watch_channel_id": "",
+        "watch_resource_id": "",
+        "total_nodes": 10
+    });
+    let parsed: crate::models::DriveRecord =
+        serde_json::from_value(legacy_json).expect("legacy DriveRecord JSON must deserialize");
+    assert_eq!(
+        parsed.provider_type,
+        crate::models::CloudProviderType::GoogleDrive
+    );
+    assert_eq!(parsed.provider_config_json, "{}");
+
+    let cfg = crate::models::OpenListSourceConfig {
+        host: "http://127.0.0.1:5244".to_string(),
+        token: "ol-secret-token-xyz".to_string(),
+        root_path: "/Media".to_string(),
+        password: "ol-secret-password-abc".to_string(),
+        qps_limit: 4.0,
+        jitter_min_ms: 0,
+        jitter_max_ms: 0,
+        per_page: 200,
+        max_depth: 12,
+        force_refresh: false,
+        prune_unchanged_dirs: true,
+    };
+    let dbg = format!("{:?}", cfg);
+    assert!(!dbg.contains("ol-secret-token-xyz"));
+    assert!(!dbg.contains("ol-secret-password-abc"));
+    assert!(dbg.contains("***"));
+}
+
+#[tokio::test]
+async fn test_openlist_drive_crud_redacts_secrets_and_guards_google_only_endpoints() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg = AppConfig::default();
+    let token = cfg.auth.api_token.clone();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let create_payload = json!({
+        "drive_id": "ol-drive-1",
+        "drive_name": "My OpenList",
+        "provider_type": "openlist",
+        "provider_config_json": serde_json::to_string(&json!({
+            "host": "http://127.0.0.1:5244",
+            "token": "top-secret-openlist-token",
+            "username": "admin",
+            "password": "top-secret-openlist-password",
+            "root_path": "/Movies",
+            "qps": 3
+        })).unwrap(),
+        "remark": "openlist test"
+    });
+
+    let (status, _, body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/drives")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(create_payload.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body={}", body);
+    assert!(!body.contains("top-secret-openlist-token"));
+    assert!(!body.contains("top-secret-openlist-password"));
+
+    let (list_status, _, list_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("GET")
+            .uri("/api/drives")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(list_status, StatusCode::OK);
+    assert!(!list_body.contains("top-secret-openlist-token"));
+    assert!(!list_body.contains("top-secret-openlist-password"));
+    assert!(list_body.contains("ol-drive-1"));
+
+    // Updating with masked "***" preserves stored secrets in SQLite.
+    let update_payload = json!({
+        "drive_name": "My OpenList Renamed",
+        "remark": "updated",
+        "provider_type": "openlist",
+        "provider_config_json": serde_json::to_string(&json!({
+            "host": "http://127.0.0.1:5244",
+            "token": "***",
+            "username": "admin",
+            "password": "***",
+            "root_path": "/Movies",
+            "qps_limit": 5.0
+        })).unwrap()
+    });
+    let (upd_status, _, upd_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("PUT")
+            .uri("/api/drives/ol-drive-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(update_payload.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(upd_status, StatusCode::OK, "body={}", upd_body);
+    assert!(!upd_body.contains("top-secret-openlist-token"));
+
+    let stored = state
+        .coord
+        .db
+        .get_drive("ol-drive-1")
+        .await
+        .unwrap()
+        .expect("stored drive");
+    let stored_cfg = stored.parse_openlist_config().expect("valid openlist cfg");
+    assert_eq!(stored_cfg.token, "top-secret-openlist-token");
+    assert_eq!(stored_cfg.password, "top-secret-openlist-password");
+    assert!((stored_cfg.qps_limit - 5.0).abs() < f64::EPSILON);
+
+    // Google-only incremental endpoint must return 400 for OpenList drives.
+    let (inc_status, _, inc_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/drives/ol-drive-1/incremental")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(inc_status, StatusCode::BAD_REQUEST, "body={}", inc_body);
+
+    // Google-only dedupe endpoint must return 400 for OpenList drives.
+    let (dedupe_status, _, dedupe_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/drives/ol-drive-1/dedupe/start")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        dedupe_status,
+        StatusCode::BAD_REQUEST,
+        "body={}",
+        dedupe_body
+    );
+
+    // Google-only recalibrate endpoint must return 400 and never leak secrets for OpenList drives.
+    let (recal_status, _, recal_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/drives/ol-drive-1/recalibrate")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(recal_status, StatusCode::BAD_REQUEST, "body={}", recal_body);
+    assert!(!recal_body.contains("top-secret-openlist-token"));
+    assert!(!recal_body.contains("top-secret-openlist-password"));
+
+    // Changing host origin with masked "***" must NOT preserve secrets across origins.
+    let cross_origin_update = json!({
+        "drive_name": "My OpenList Renamed",
+        "remark": "cross-origin",
+        "provider_type": "openlist",
+        "provider_config_json": serde_json::to_string(&json!({
+            "host": "http://127.0.0.1:5245",
+            "token": "***",
+            "password": "***",
+            "root_path": "/Movies"
+        })).unwrap()
+    });
+    let (co_status, _, co_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("PUT")
+            .uri("/api/drives/ol-drive-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(cross_origin_update.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(co_status, StatusCode::OK, "body={}", co_body);
+    let stored_after_co = state
+        .coord
+        .db
+        .get_drive("ol-drive-1")
+        .await
+        .unwrap()
+        .unwrap();
+    let cfg_after_co = stored_after_co.parse_openlist_config().unwrap();
+    assert!(cfg_after_co.token.is_empty());
+    assert!(cfg_after_co.password.is_empty());
+
+    // Attempting to switch an existing OpenList drive to GoogleDrive must return 400.
+    let switch_type_payload = json!({
+        "drive_name": "Switch Type",
+        "remark": "",
+        "provider_type": "google_drive"
+    });
+    let (sw_status, _, sw_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("PUT")
+            .uri("/api/drives/ol-drive-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(switch_type_payload.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sw_status, StatusCode::BAD_REQUEST, "body={}", sw_body);
+
+    // Updating an existing Google Drive with provider_config_json: "{}" must succeed.
+    let gd_create = json!({
+        "drive_id": "gd-drive-1",
+        "account_id": "acc-1",
+        "drive_name": "GD Drive",
+        "remark": "initial"
+    });
+    let (gd_st, _, gd_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/drives")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(gd_create.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(gd_st, StatusCode::OK, "body={}", gd_body);
+
+    let gd_update = json!({
+        "remark": "updated remark",
+        "provider_config_json": "{}"
+    });
+    let (gd_upd_st, _, gd_upd_body) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("PUT")
+            .uri("/api/drives/gd-drive-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(gd_update.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(gd_upd_st, StatusCode::OK, "body={}", gd_upd_body);
+
+    // Running an OpenList task in incremental_api mode must return 400.
+    let task = crate::models::SyncTask {
+        id: "task-ol-inc".to_string(),
+        name: "OpenList Task".to_string(),
+        drive_id: "ol-drive-1".to_string(),
+        ..Default::default()
+    };
+    state.coord.db.upsert_task(&task).await.unwrap();
+    let (run_st, _, run_body) = call_router(
+        state,
+        Request::builder()
+            .method("POST")
+            .uri("/api/tasks/task-ol-inc/run")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(json!({ "mode": "incremental_api" }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(run_st, StatusCode::BAD_REQUEST, "body={}", run_body);
+}
+
+#[tokio::test]
+async fn test_post_drives_test_source_handles_success_auth_failure_and_missing_root() {
+    use axum::{routing::post, Json as AxumJson, Router};
+
+    async fn mock_fs_list(
+        headers: axum::http::HeaderMap,
+        AxumJson(payload): AxumJson<serde_json::Value>,
+    ) -> AxumJson<serde_json::Value> {
+        let auth = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if auth != "valid-openlist-token" {
+            return AxumJson(json!({
+                "code": 401,
+                "message": "unauthorized",
+                "data": null
+            }));
+        }
+        let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+        if path == "/Missing" {
+            return AxumJson(json!({
+                "code": 500,
+                "message": "object not found",
+                "data": null
+            }));
+        }
+        AxumJson(json!({
+            "code": 200,
+            "message": "success",
+            "data": {
+                "content": [
+                    { "name": "Film.mkv", "size": 100, "is_dir": false, "modified": "2026-01-01T00:00:00Z" }
+                ],
+                "total": 1
+            }
+        }))
+    }
+
+    let mock_app = Router::new()
+        .route(
+            "/api/public/settings",
+            axum::routing::get(|| async {
+                AxumJson(json!({
+                    "code": 200,
+                    "message": "success",
+                    "data": { "version": "v3.40.0" }
+                }))
+            }),
+        )
+        .route("/api/fs/list", post(mock_fs_list));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, mock_app).await.unwrap();
+    });
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg = AppConfig::default();
+    let token = cfg.auth.api_token.clone();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let host = format!("http://{}", addr);
+
+    // Success case
+    let ok_payload = json!({
+        "provider_type": "openlist",
+        "provider_config_json": serde_json::to_string(&json!({
+            "host": host,
+            "token": "valid-openlist-token",
+            "root_path": "/Media"
+        })).unwrap()
+    });
+    let (st_ok, _, body_ok) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/drives/test-source")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(ok_payload.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK, "body={}", body_ok);
+    let parsed_ok: serde_json::Value = serde_json::from_str(&body_ok).unwrap();
+    assert_eq!(parsed_ok["ok"], json!(true));
+    assert_eq!(parsed_ok["sample_entries"], json!(1));
+
+    // Auth failure case (401 from OpenList)
+    let bad_auth_payload = json!({
+        "provider_type": "openlist",
+        "provider_config_json": serde_json::to_string(&json!({
+            "host": host,
+            "token": "wrong-secret-token-999",
+            "root_path": "/Media"
+        })).unwrap()
+    });
+    let (st_auth, _, body_auth) = call_router(
+        state.clone(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/drives/test-source")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(bad_auth_payload.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_auth, StatusCode::BAD_REQUEST, "body={}", body_auth);
+    assert!(!body_auth.contains("wrong-secret-token-999"));
+
+    // Missing root_path case
+    let missing_root_payload = json!({
+        "provider_type": "openlist",
+        "provider_config_json": serde_json::to_string(&json!({
+            "host": host,
+            "token": "valid-openlist-token",
+            "root_path": "/Missing"
+        })).unwrap()
+    });
+    let (st_miss, _, body_miss) = call_router(
+        state,
+        Request::builder()
+            .method("POST")
+            .uri("/api/drives/test-source")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(missing_root_payload.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_miss, StatusCode::BAD_REQUEST, "body={}", body_miss);
+
+    server.abort();
 }

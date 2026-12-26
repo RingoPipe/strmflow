@@ -214,6 +214,8 @@ fn test_upsert_drive_metadata_and_update_drive_settings_preserve_sync_and_watch_
             drive_name: "InitialDrive".to_string(),
             remark: "initial".to_string(),
             is_team_drive: true,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         })
         .unwrap();
     assert_eq!(inserted.drive_id, "drv_meta");
@@ -267,6 +269,8 @@ fn test_upsert_drive_metadata_and_update_drive_settings_preserve_sync_and_watch_
             drive_name: "InitialDrive".to_string(),
             remark: "reimported".to_string(),
             is_team_drive: true,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         })
         .unwrap();
     assert_eq!(after_meta.remark, "reimported");
@@ -294,6 +298,8 @@ fn test_upsert_drive_metadata_and_update_drive_settings_preserve_sync_and_watch_
                 pull_stream_cap: Some(64),
                 drive_name: Some("InitialDrive".to_string()),
                 remark: "edited remark".to_string(),
+                provider_type: None,
+                provider_config_json: None,
             },
         )
         .unwrap()

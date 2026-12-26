@@ -402,6 +402,8 @@ async fn test_emby_force_refresh_inspect_and_pre_pull_keeps_sync_state_consisten
         total_nodes: 6,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     state.coord.db.upsert_drive(&drive).await.unwrap();
 

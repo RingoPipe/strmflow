@@ -1,6 +1,7 @@
 import { render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
+import { parseOpenListConfig } from '../../../types/drives';
 import type { StreamPolicyFieldProps } from '../../stream-policy/streamPolicyTypes';
 import type { EditDriveDraft } from './editDriveForm';
 import { EditDriveStreamPolicySection } from './EditDriveStreamPolicySection';
@@ -25,6 +26,8 @@ function makeDraft(overrides: Partial<EditDriveDraft> = {}): EditDriveDraft {
   const original = overrides.original ?? makeDrive({ is_team_drive: true, drive_id: 'drv-1' });
   return {
     original,
+    provider_type: original.provider_type === 'open_list' ? 'open_list' : 'google_drive',
+    openlist_config: parseOpenListConfig(original.provider_config_json),
     account_id: original.account_id,
     watch_account_id: original.watch_account_id || '',
     pool_id: original.pool_id || '',

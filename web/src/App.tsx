@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import type { SyncTask, TaskFolderMapping } from './types/tasks';
 import { reloadForServerBuild } from './api/client';
 import { createEmptyTask } from './utils/taskHelpers';
-import { useAppConfig, useAppDomainCounts } from './stores/appDomainsStore';
+import { getDrivesSnapshot, useAppConfig, useAppDomainCounts } from './stores/appDomainsStore';
 import { UnsavedChangesProvider } from './hooks/UnsavedChangesProvider';
 import { useUnsavedChanges } from './hooks/useUnsavedChangesGuard';
 import { useTheme } from './hooks/useTheme';
@@ -115,7 +115,10 @@ function AppShell() {
   const handleCreateTaskFromFolders = useCallback(
     (driveId: string, selectedFolders: TaskFolderMapping[]) => {
       if (!configRef.current) return;
-      setPresetTaskDraft(createEmptyTask(configRef.current, driveId, selectedFolders));
+      const selectedDrive = getDrivesSnapshot().find((drive) => drive.drive_id === driveId);
+      setPresetTaskDraft(
+        createEmptyTask(configRef.current, driveId, selectedFolders, selectedDrive)
+      );
       navigateTab('tasks');
     },
     [navigateTab]

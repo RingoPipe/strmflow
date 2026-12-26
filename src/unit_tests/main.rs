@@ -51,6 +51,8 @@ fn sample_drive(watch_channel_id: &str, watch_expiration: Option<i64>) -> DriveR
         total_nodes: 100,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }
 }
 

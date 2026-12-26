@@ -35,12 +35,22 @@ pub(super) async fn run_task_now(
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "同步任务不存在"))?;
     match req.mode {
         SyncTriggerMode::IncrementalApi | SyncTriggerMode::RealtimeWebhook => {
-            st.coord
+            let drive = st
+                .coord
                 .db
                 .get_drive(&task.drive_id)
                 .await
                 .map_err(internal_err)?
                 .ok_or_else(|| bad_request_err(format!("网盘不存在: {}", task.drive_id)))?;
+            if !drive
+                .provider_type
+                .capabilities()
+                .supports_incremental_cursor
+            {
+                return Err(bad_request_err(
+                    "当前网盘源类型不支持增量游标同步，请使用全量目录树同步",
+                ));
+            }
             let mut list = st
                 .coord
                 .run_drive_incremental_sync(&task.drive_id, "TaskIncremental", req.dry_run)
@@ -97,6 +107,27 @@ pub(super) async fn start_task_run(
         .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "同步任务不存在"))?;
+    if matches!(
+        req.mode,
+        SyncTriggerMode::IncrementalApi | SyncTriggerMode::RealtimeWebhook
+    ) {
+        let drive = st
+            .coord
+            .db
+            .get_drive(&task.drive_id)
+            .await
+            .map_err(internal_err)?
+            .ok_or_else(|| bad_request_err(format!("网盘不存在: {}", task.drive_id)))?;
+        if !drive
+            .provider_type
+            .capabilities()
+            .supports_incremental_cursor
+        {
+            return Err(bad_request_err(
+                "当前网盘源类型不支持增量游标同步，请使用全量目录树同步",
+            ));
+        }
+    }
     let resp = st
         .coord
         .spawn_task_run(

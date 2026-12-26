@@ -10,6 +10,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
+import { isOpenListDrive } from '../../../types/drives';
 import { RowActionMenu, type RowActionItem } from '../../ui/PrecisionPrimitives';
 import { btnDangerCls, btnGhostCls, stickyActionTdCls } from '../../ui/styles';
 import type { DriveRowActionHandlers, DriveRowViewModel } from './driveListTypes';
@@ -22,6 +23,7 @@ export function DriveRowActionButtons({
   actions: DriveRowActionHandlers;
 }) {
   const { drive, hasWatch, activeJob, pendingJob, isBusy } = row;
+  const openList = isOpenListDrive(drive);
 
   const menuItems: RowActionItem[] = [
     {
@@ -30,29 +32,33 @@ export function DriveRowActionButtons({
       icon: <FolderTree className="h-3.5 w-3.5" aria-hidden="true" />,
       onSelect: () => actions.onBrowse(drive),
     },
-    {
-      key: 'incremental',
-      label: '增量同步',
-      icon: <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />,
-      disabled: isBusy,
-      onSelect: () => {
-        void actions.onIncrementalSync(drive);
-      },
-    },
-    {
-      key: 'watch',
-      label: hasWatch ? '停用 Push 监听' : '注册 Push 监听',
-      icon: <Radio className="h-3.5 w-3.5" aria-hidden="true" />,
-      onSelect: () => {
-        void actions.onToggleWatch(drive, hasWatch);
-      },
-    },
-    {
-      key: 'duplicates',
-      label: '重名检测与整合',
-      icon: <CopyCheck className="h-3.5 w-3.5" aria-hidden="true" />,
-      onSelect: () => actions.onLoadDuplicates(drive.drive_id),
-    },
+    ...(!openList
+      ? [
+          {
+            key: 'incremental',
+            label: '增量同步',
+            icon: <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />,
+            disabled: isBusy,
+            onSelect: () => {
+              void actions.onIncrementalSync(drive);
+            },
+          },
+          {
+            key: 'watch',
+            label: hasWatch ? '停用 Push 监听' : '注册 Push 监听',
+            icon: <Radio className="h-3.5 w-3.5" aria-hidden="true" />,
+            onSelect: () => {
+              void actions.onToggleWatch(drive, hasWatch);
+            },
+          },
+          {
+            key: 'duplicates',
+            label: '重名检测与整合',
+            icon: <CopyCheck className="h-3.5 w-3.5" aria-hidden="true" />,
+            onSelect: () => actions.onLoadDuplicates(drive.drive_id),
+          },
+        ]
+      : []),
     {
       key: 'edit',
       label: '编辑网盘',

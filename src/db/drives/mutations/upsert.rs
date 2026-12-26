@@ -47,8 +47,9 @@ impl BlockingWriteDb {
 
         tx.execute(
             "INSERT INTO gd_drives (
-                drive_id, account_id, watch_account_id, pool_id, drive_name, remark, is_team_drive
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                drive_id, account_id, watch_account_id, pool_id, drive_name, remark, is_team_drive,
+                provider_type, provider_config_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             ON CONFLICT(drive_id) DO UPDATE SET
                 account_id = excluded.account_id,
                 watch_account_id = CASE
@@ -61,7 +62,9 @@ impl BlockingWriteDb {
                 END,
                 drive_name = excluded.drive_name,
                 remark = excluded.remark,
-                is_team_drive = excluded.is_team_drive",
+                is_team_drive = excluded.is_team_drive,
+                provider_type = excluded.provider_type,
+                provider_config_json = excluded.provider_config_json",
             params![
                 input.drive_id,
                 input.account_id,
@@ -70,6 +73,8 @@ impl BlockingWriteDb {
                 input.drive_name,
                 input.remark,
                 if input.is_team_drive { 1 } else { 0 },
+                input.provider_type.as_str(),
+                input.provider_config_json,
             ],
         )?;
 

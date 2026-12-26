@@ -66,7 +66,11 @@ pub(super) async fn pull_drive_full_tree_with_job(
         .get_drive(drive_id)
         .await?
         .ok_or_else(|| anyhow!("网盘 '{}' 不存在", drive_id))?;
-    let had_prior_token = !drive.start_page_token.trim().is_empty();
+    let had_prior_token = drive
+        .provider_type
+        .capabilities()
+        .supports_incremental_cursor
+        && !drive.start_page_token.trim().is_empty();
 
     let Some(outcome) = two_phase::pull_drive_full_tree_two_phase_with_control(
         coord,

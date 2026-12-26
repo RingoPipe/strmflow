@@ -52,6 +52,8 @@ async fn test_probe_prunes_already_deleted_strms_before_circuit_breaker_on_retry
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let task = SyncTask {
         id: "task_probe_cb".into(),
@@ -238,6 +240,8 @@ async fn test_unprobeable_and_permission_denied_strms_do_not_bypass_circuit_brea
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut expected_count = 2usize;
@@ -423,6 +427,8 @@ async fn test_deferred_skip_local_deletes_cleans_up_staged_meta_downloads() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let task = SyncTask {
         id: "task_stage".into(),

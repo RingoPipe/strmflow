@@ -265,6 +265,8 @@ async fn test_drive_incremental_node_timeout_exits_cooperatively() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     coord.db.upsert_drive(&drive).await.unwrap();
 
@@ -363,6 +365,8 @@ fn make_test_drive(drive_id: &str, account_id: &str) -> crate::models::DriveReco
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }
 }
 

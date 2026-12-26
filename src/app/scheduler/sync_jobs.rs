@@ -19,15 +19,24 @@ pub(super) struct SyncScheduleState {
 pub(super) fn schedule_task_syncs(
     coord: &SyncCoordinator,
     tasks: &[SyncTask],
+    drives: &[DriveRecord],
     in_flight: &InFlightJobTracker,
     scheduled_tasks: &mut tokio::task::JoinSet<()>,
     now: Instant,
     state: &mut SyncScheduleState,
 ) {
+    let drive_supports_incremental = |drive_id: &str| {
+        drives.iter().any(|d| {
+            d.drive_id == drive_id && d.provider_type.capabilities().supports_incremental_cursor
+        })
+    };
     // Per-task interval incremental polling and periodic full tree sync
     let mut drives_to_poll_now = Vec::new();
     for t in tasks.iter().filter(|t| t.enabled) {
-        if t.poll_interval_seconds >= 30 && !t.drive_id.is_empty() {
+        if t.poll_interval_seconds >= 30
+            && !t.drive_id.is_empty()
+            && drive_supports_incremental(&t.drive_id)
+        {
             let due = state
                 .last_task_poll
                 .get(&t.id)
@@ -137,7 +146,7 @@ pub(super) fn schedule_watch_drive_maintenance(
     coord.prune_watch_failures(&active_watch_ids);
 
     for d in drives {
-        if d.watch_channel_id.is_empty() {
+        if d.watch_channel_id.is_empty() || !d.provider_type.capabilities().supports_push_watch {
             continue;
         }
         // Fallback poll every N minutes even with an active webhook to catch missed events.

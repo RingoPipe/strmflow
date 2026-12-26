@@ -14,6 +14,7 @@ import {
 } from './edit-drive/editDriveForm';
 import { EditDriveIdentityFields } from './edit-drive/EditDriveIdentityFields';
 import { EditDriveStreamPolicySection } from './edit-drive/EditDriveStreamPolicySection';
+import { OpenListConfigFields } from './OpenListConfigFields';
 import type { DriveTreeController } from './useDriveTree';
 
 export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
@@ -102,6 +103,11 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
     }
   };
 
+  const isOpenList = editDrive.provider_type === 'open_list';
+  const canSave = isOpenList
+    ? Boolean(editDrive.drive_name.trim() && editDrive.openlist_config.host.trim())
+    : Boolean(editDrive.drive_name.trim() && editDrive.account_id);
+
   return (
     <Modal
       open={Boolean(liveEditDrive)}
@@ -122,7 +128,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
           </button>
           <button
             type="button"
-            disabled={savingEdit || !editDrive.drive_name.trim() || !editDrive.account_id}
+            disabled={savingEdit || !canSave}
             onClick={() => void handleSave()}
             className={btnPrimaryCls}
           >
@@ -131,22 +137,34 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
         </>
       )}
     >
-      <EditDriveAccountFields
-        editDrive={editDrive}
-        accounts={accounts}
-        pools={pools}
-        accountError={fieldErrors.account_id}
-        onChange={updateDraft}
-      />
-      <EditDriveStreamPolicySection
-        editDrive={editDrive}
-        accounts={accounts}
-        pools={pools}
-        busy={savingEdit}
-        onChange={updateDraft}
-        onContinueCalibrate={() => runCalibrationPull('continue')}
-        onRecalibrate={() => runCalibrationPull('recalibrate')}
-      />
+      {isOpenList ? (
+        <OpenListConfigFields
+          config={editDrive.openlist_config}
+          driveIdForTest={editDrive.original.drive_id}
+          hostError={fieldErrors.openlist_host}
+          isEdit
+          onChange={(nextCfg) => updateDraft({ ...editDrive, openlist_config: nextCfg })}
+        />
+      ) : (
+        <>
+          <EditDriveAccountFields
+            editDrive={editDrive}
+            accounts={accounts}
+            pools={pools}
+            accountError={fieldErrors.account_id}
+            onChange={updateDraft}
+          />
+          <EditDriveStreamPolicySection
+            editDrive={editDrive}
+            accounts={accounts}
+            pools={pools}
+            busy={savingEdit}
+            onChange={updateDraft}
+            onContinueCalibrate={() => runCalibrationPull('continue')}
+            onRecalibrate={() => runCalibrationPull('recalibrate')}
+          />
+        </>
+      )}
       <EditDriveIdentityFields
         editDrive={editDrive}
         driveNameError={fieldErrors.drive_name}

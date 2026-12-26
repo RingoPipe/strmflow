@@ -19,7 +19,10 @@ pub use dedupe::{
     is_truly_zero_byte_file, DedupeActionItem, DriveDedupeOptions, DriveDedupeReport,
     DriveDuplicatesSummary, DuplicateNodeBrief, DuplicateSiblingGroup, SizeMismatchPolicy,
 };
-pub use drive::{CloudNode, DriveRecord};
+pub use drive::{
+    normalize_openlist_remote_path, CloudNode, CloudProviderType, DriveRecord,
+    OpenListSourceConfig, OPENLIST_MASKED_SECRET,
+};
 pub use execution::{
     ActiveJob, DownstreamChangeEvent, DuplicateStrmConflict, DuplicateStrmPolicy,
     OversizedMetaSummary, RealtimeLogEvent, SyncExecutionStats, TaskRunJobOutcome,

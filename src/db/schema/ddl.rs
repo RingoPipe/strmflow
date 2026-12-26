@@ -34,7 +34,9 @@ impl Database {
                 last_full_sync_at TEXT,
                 last_inc_sync_at TEXT,
                 remark TEXT NOT NULL DEFAULT '',
-                pool_id TEXT NOT NULL DEFAULT ''
+                pool_id TEXT NOT NULL DEFAULT '',
+                provider_type TEXT NOT NULL DEFAULT 'google_drive',
+                provider_config_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE INDEX IF NOT EXISTS idx_drives_watch_channel
                 ON gd_drives(watch_channel_id);

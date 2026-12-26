@@ -342,6 +342,8 @@ async fn test_readyz_stays_responsive_during_heavy_sqlite_hot_paths() {
             pull_calibrated_at: None,
             watch_account_id: String::new(),
             pull_stream_cap: 0,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         };
         let mut nodes = Vec::with_capacity(1500);
         for i in 0..1500usize {

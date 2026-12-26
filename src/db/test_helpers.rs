@@ -20,6 +20,8 @@ pub(in crate::db) fn sample_drive(id: &str, name: &str) -> DriveRecord {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }
 }
 

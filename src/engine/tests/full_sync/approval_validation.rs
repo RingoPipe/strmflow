@@ -216,6 +216,8 @@ async fn test_approve_pending_batch_skips_restored_items_from_cloud_index() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 

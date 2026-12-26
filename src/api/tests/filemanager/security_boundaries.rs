@@ -111,6 +111,8 @@ async fn test_api_fm_http_security_boundaries_oneshot() {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 2,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drv).await.unwrap();
     let mut drv_rw = drv.clone();

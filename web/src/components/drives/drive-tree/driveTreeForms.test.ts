@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeDrive } from '../../../test/fixtures';
+import { createDefaultOpenListConfig } from '../../../types/drives';
 import {
   createDefaultImportForm,
   createDefaultNewDrive,
@@ -9,6 +10,8 @@ import {
 describe('driveTreeForms', () => {
   it('creates default new drive and import form values', () => {
     expect(createDefaultNewDrive()).toEqual({
+      provider_type: 'google_drive',
+      openlist_config: createDefaultOpenListConfig(),
       drive_id: '',
       account_id: '',
       watch_account_id: '',
@@ -42,6 +45,8 @@ describe('driveTreeForms', () => {
     });
     expect(createEditDriveState(manual)).toEqual({
       original: manual,
+      provider_type: 'google_drive',
+      openlist_config: createDefaultOpenListConfig(),
       account_id: 'acc-1',
       watch_account_id: 'acc-w',
       pool_id: 'pool-1',

@@ -40,6 +40,8 @@ async fn test_pull_drive_full_tree_two_phase_concurrent_sync_applies_window_atom
             total_nodes: 2,
             last_full_sync_at: None,
             last_inc_sync_at: None,
+            provider_type: Default::default(),
+            provider_config_json: "{}".to_string(),
         };
         db.upsert_drive(&initial_drive).await.unwrap();
         db.replace_drive_tree(
@@ -301,6 +303,8 @@ async fn test_spawn_pull_drive_full_tree_cancels_maint_lock_wait_and_rclone_slee
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
 

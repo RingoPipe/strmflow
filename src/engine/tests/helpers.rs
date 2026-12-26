@@ -537,6 +537,8 @@ fn test_slash_in_drive_node_name_sanitized_like_rclone() {
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     let bdb = db.blocking();
     bdb.upsert_drive(&drive).unwrap();

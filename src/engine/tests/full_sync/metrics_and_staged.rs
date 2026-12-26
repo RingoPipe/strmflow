@@ -143,6 +143,8 @@ async fn test_full_sync_body_inner_records_early_error_cancelled_and_skips_dry_r
         total_nodes: 0,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     let task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
@@ -361,6 +363,8 @@ async fn test_full_sync_unlocked_staged_download_and_upload_phases() {
         total_nodes: 3,
         last_full_sync_at: None,
         last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(
@@ -561,6 +565,8 @@ async fn test_full_sync_circuit_breaker_records_prometheus_metric() {
         last_full_sync_at: None,
         last_inc_sync_at: None,
         total_nodes: 1,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     };
     db.upsert_drive(&drive).await.unwrap();
     db.replace_drive_tree(

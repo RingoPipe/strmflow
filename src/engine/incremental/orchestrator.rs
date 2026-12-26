@@ -68,6 +68,13 @@ async fn run_drive_incremental_sync_with_job_inner(
     }
     let (initial_drive, tasks, cfg) =
         fetch_stage::load_initial_incremental_context(coord, drive_id).await?;
+    if !initial_drive
+        .provider_type
+        .capabilities()
+        .supports_incremental_cursor
+    {
+        bail!("当前网盘源类型不支持增量游标同步，请使用全量目录树同步");
+    }
     if !dry_run {
         if let Some(mount_errs) = fetch_stage::check_incremental_mount_health(
             coord,

@@ -24,6 +24,8 @@ fn sample_drive(drive_id: &str, token: &str) -> DriveRecord {
         watch_resource_id: String::new(),
         watch_expiration: None,
         total_nodes: 0,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
     }
 }
 

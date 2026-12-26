@@ -1,7 +1,7 @@
 import type { GoogleAccount } from '../../../types/accounts';
 import type { DriveTreeController } from '../useDriveTree';
 
-export type AddDriveField = 'account_id' | 'drive_id' | 'drive_name';
+export type AddDriveField = 'account_id' | 'drive_id' | 'drive_name' | 'openlist_host';
 export type AddDriveDraft = DriveTreeController['newDrive'];
 export type AddDriveFieldErrors = Partial<Record<AddDriveField, string>>;
 
@@ -12,7 +12,11 @@ export function isAddDriveDirty(
 ): boolean {
   return (
     showAddModal &&
-    (newDrive.drive_id !== '' ||
+    (newDrive.provider_type !== 'google_drive' ||
+      newDrive.openlist_config.host !== '' ||
+      newDrive.openlist_config.token !== '' ||
+      newDrive.openlist_config.root_path !== '/' ||
+      newDrive.drive_id !== '' ||
       newDrive.account_id !== defaultAccountId ||
       newDrive.watch_account_id !== '' ||
       newDrive.drive_name !== '' ||
@@ -22,6 +26,17 @@ export function isAddDriveDirty(
 }
 
 export function validateAddDriveDraft(newDrive: AddDriveDraft): AddDriveFieldErrors {
+  if (newDrive.provider_type === 'open_list') {
+    const host = newDrive.openlist_config.host.trim();
+    return {
+      openlist_host: !host
+        ? '请填写 OpenList 服务地址'
+        : !/^https?:\/\//i.test(host)
+          ? '服务地址需以 http:// 或 https:// 开头'
+          : undefined,
+      drive_name: !newDrive.drive_name.trim() ? '请填写显示名称' : undefined,
+    };
+  }
   return {
     account_id: !newDrive.account_id.trim() ? '请选择授权账号' : undefined,
     drive_id: !newDrive.drive_id.trim() ? '请填写 Drive ID' : undefined,
