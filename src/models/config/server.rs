@@ -25,11 +25,11 @@ pub struct ServerConfig {
     pub rclone_wait_seconds: u64,
     #[serde(default = "default_fallback_poll")]
     pub fallback_poll_minutes: u64,
-    #[serde(default = "default_metrics_enabled")]
+    #[serde(default = "crate::models::default_true")]
     pub metrics_enabled: bool,
     #[serde(default)]
     pub metrics_token: String,
-    #[serde(default = "default_metrics_loopback_only")]
+    #[serde(default = "crate::models::default_true")]
     pub metrics_loopback_only: bool,
     #[serde(default)]
     pub block_private_outbound: bool,
@@ -42,8 +42,9 @@ pub struct ServerConfig {
 pub const DEFAULT_BRAND_ICON: &str = "swiss-cobalt";
 
 pub fn normalize_brand_icon(raw: &str) -> String {
-    match raw.trim() {
-        "split-s" | "kinetic-play" | "swiss-cobalt" | "monochrome-loop" => raw.trim().to_string(),
+    let trimmed = raw.trim();
+    match trimmed {
+        "split-s" | "kinetic-play" | "swiss-cobalt" | "monochrome-loop" => trimmed.to_string(),
         _ => DEFAULT_BRAND_ICON.to_string(),
     }
 }
@@ -64,27 +65,21 @@ fn default_rclone_wait() -> u64 {
 fn default_fallback_poll() -> u64 {
     15
 }
-fn default_metrics_enabled() -> bool {
-    true
-}
-fn default_metrics_loopback_only() -> bool {
-    true
-}
 
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             public_url: String::new(),
             oauth_redirect_uri: String::new(),
-            gd_webhook_path: "/gd-webhook".to_string(),
+            gd_webhook_path: default_gd_webhook_path(),
             gd_webhook_secret: Uuid::new_v4().simple().to_string(),
             restrict_to_domain: false,
             ssl_enabled: false,
             ssl_cert_path: String::new(),
             ssl_key_path: String::new(),
-            debounce_seconds: 5,
-            rclone_wait_seconds: 5,
-            fallback_poll_minutes: 15,
+            debounce_seconds: default_debounce(),
+            rclone_wait_seconds: default_rclone_wait(),
+            fallback_poll_minutes: default_fallback_poll(),
             metrics_enabled: true,
             metrics_token: String::new(),
             metrics_loopback_only: true,

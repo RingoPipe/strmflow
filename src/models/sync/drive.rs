@@ -182,7 +182,7 @@ impl OpenListSourceConfig {
 
     /// Preserves stored secrets when the incoming update passes the masked sentinel `"***"`
     /// AND targets the exact same `(scheme, host, port)` origin as `existing`.
-    pub fn merge_preserving_secrets(&self, existing: Option<&OpenListSourceConfig>) -> Self {
+    pub fn merge_preserving_secrets(&self, existing: Option<&Self>) -> Self {
         let mut next = self.sanitized();
         let same_origin =
             existing.is_some_and(|prev| openlist_origin_matches(&next.host, &prev.host));
@@ -221,7 +221,7 @@ impl OpenListSourceConfig {
 fn openlist_origin_matches(incoming: &str, existing: &str) -> bool {
     fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
         let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
             return None;
         }
         let parsed = url::Url::parse(trimmed).ok()?;

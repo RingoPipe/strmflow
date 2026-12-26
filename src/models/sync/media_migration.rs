@@ -42,10 +42,6 @@ pub enum MediaMigrationExecutionMode {
     Auto,
 }
 
-fn default_true_flag() -> bool {
-    true
-}
-
 fn default_quiet_days() -> u32 {
     7
 }
@@ -63,7 +59,7 @@ fn default_rule_cron() -> String {
 pub struct MediaMigrationRule {
     pub id: String,
     pub name: String,
-    #[serde(default = "default_true_flag")]
+    #[serde(default = "crate::models::default_true")]
     pub enabled: bool,
     pub src_task_id: String,
     pub dst_task_id: String,
@@ -83,9 +79,9 @@ pub struct MediaMigrationRule {
     pub conflict_policy: String,
     #[serde(default)]
     pub shared_meta_mode: SharedMetaSyncMode,
-    #[serde(default = "default_true_flag")]
+    #[serde(default = "crate::models::default_true")]
     pub refresh_emby: bool,
-    #[serde(default = "default_true_flag")]
+    #[serde(default = "crate::models::default_true")]
     pub refresh_rclone: bool,
     #[serde(default)]
     pub execution_mode: MediaMigrationExecutionMode,
@@ -191,8 +187,8 @@ pub struct PendingMediaMigrationItem {
     pub conflict_policy: String,
     #[serde(default)]
     pub shared_meta_mode: SharedMetaSyncMode,
-    #[serde(default = "default_true_flag")]
+    #[serde(default = "crate::models::default_true")]
     pub refresh_emby: bool,
-    #[serde(default = "default_true_flag")]
+    #[serde(default = "crate::models::default_true")]
     pub refresh_rclone: bool,
 }

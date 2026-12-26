@@ -88,15 +88,15 @@ impl Default for StrmDefaultsConfig {
     fn default() -> Self {
         Self {
             default_strm_output_root: default_strm_root_dir(),
-            default_strm_mode: StrmMode::Cloud,
-            default_cloud_link_type: CloudLinkType::Cd2,
+            default_strm_mode: default_strm_mode_cloud(),
+            default_cloud_link_type: default_link_cd2(),
             default_cloud_base_url: default_cd2_base_url(),
             default_cloud_url_suffix: String::new(),
             default_strm_exts: default_strm_exts(),
             default_meta_exts: default_meta_exts(),
             default_upload_whitelist: default_upload_whitelist(),
             default_exclude_keywords: default_exclude_kws(),
-            default_min_video_size_mb: 10,
+            default_min_video_size_mb: default_min_size_10(),
             default_max_meta_size_mb: default_max_meta_size_mb(),
             default_oversized_meta_approval_enabled: default_true(),
             default_circuit_breaker_enabled: default_true(),

@@ -59,11 +59,11 @@ impl Default for WeChatChannelConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            mode: "app".to_string(),
+            mode: default_wechat_mode(),
             corpid: String::new(),
             appsecret: String::new(),
             agentid: String::new(),
-            touser: "@all".to_string(),
+            touser: default_touser(),
             proxy_url: default_wechat_proxy(),
             bot_webhook_key: String::new(),
             notify_realtime_strm: true,
@@ -122,7 +122,7 @@ impl Default for CustomMessageNotifyConfig {
         Self {
             enabled: false,
             name: default_custom_notify_name(),
-            method: "POST".to_string(),
+            method: default_post_method(),
             url: String::new(),
             headers: HashMap::new(),
             body_template: default_msg_template(),
