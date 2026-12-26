@@ -4,7 +4,7 @@
 
 set -eu
 
-if [ $# -lt 1 ]; then
+if [ $# -lt 1 ] || [ -z "$1" ]; then
   printf '[FAIL] commit-msg hook requires a commit message file path.\n' >&2
   exit 1
 fi
@@ -13,12 +13,21 @@ HOOK_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ROOT_DIR="$(CDPATH= cd -- "$HOOK_DIR/.." && pwd)"
 VALIDATOR="$ROOT_DIR/scripts/check-conventional-commit.sh"
 
-if [ ! -f "$VALIDATOR" ]; then
-  printf '[FAIL] Validator script not found: %s\n' "$VALIDATOR" >&2
+if [ ! -f "$VALIDATOR" ] || [ ! -r "$VALIDATOR" ]; then
+  printf '[FAIL] Validator script not found or not readable: %s\n' "$VALIDATOR" >&2
   exit 1
 fi
 
-if ! sh "$VALIDATOR" --file "$1"; then
+# Match CI policy: allow standard Git merge headers only for genuine merge commits
+# (when MERGE_HEAD exists), and enforce --strict --allow-revert-commits otherwise.
+MERGE_HEAD_PATH="$(git rev-parse --git-path MERGE_HEAD 2>/dev/null || true)"
+if [ -n "$MERGE_HEAD_PATH" ] && [ -f "$MERGE_HEAD_PATH" ]; then
+  set -- --file "$1"
+else
+  set -- --strict --allow-revert-commits --file "$1"
+fi
+
+if ! sh "$VALIDATOR" "$@"; then
   printf '\nHint: Update your commit message to match Conventional Commits (see CONTRIBUTING.md) and retry.\n' >&2
   exit 1
 fi
