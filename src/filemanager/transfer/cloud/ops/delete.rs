@@ -6,6 +6,7 @@ use crate::filemanager::{
 use crate::integrations::RcloneRefreshHint;
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
+use std::collections::HashSet;
 
 use super::helpers::load_drive_and_account;
 
@@ -22,8 +23,12 @@ pub(in crate::filemanager::transfer) async fn delete_cloud_items(
         .run_blocking(move |db| {
             let (drive, acc) = load_drive_and_account(&db, &drive_id_q)?;
             let mut item_meta = Vec::with_capacity(item_ids_q.len());
+            let mut seen_ids: HashSet<String> = HashSet::new();
             for id in item_ids_q {
                 let node = ensure_cloud_item_mutable_in_drive(&db, &id, &drive.drive_id)?;
+                if !seen_ids.insert(node.id.clone()) {
+                    continue;
+                }
                 let old_p = db.resolve_node_path(&node.id).ok().flatten();
                 item_meta.push((node, old_p));
             }

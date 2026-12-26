@@ -57,9 +57,10 @@ pub(in crate::filemanager::transfer) async fn transfer_local_to_local(
                     }
                     LocalTargetConflict::Ready => {}
                 }
-                let src_is_dir = std::fs::symlink_metadata(&item.src)
-                    .map(|m| m.is_dir())
-                    .unwrap_or(false);
+                let src_is_dir =
+                    std::fs::symlink_metadata(crate::path_utils::to_windows_io_path(&item.src))
+                        .map(|m| m.is_dir())
+                        .unwrap_or(false);
                 if is_move {
                     execute_local_move_item(
                         &coord_c,

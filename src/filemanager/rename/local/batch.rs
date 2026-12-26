@@ -18,6 +18,17 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
+fn normalized_local_path_key(path: &std::path::Path) -> String {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        path.to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
 fn validate_local_batch_items(
     coord: &SyncCoordinator,
     all_items: &[FmBatchRenamePreviewRow],
@@ -26,17 +37,20 @@ fn validate_local_batch_items(
 ) -> Result<Vec<StagedLocalRename>> {
     for row in all_items {
         check_blocking_fs_cancelled(cancel, "本地批量重命名")?;
-        let _ = resolve_allowed_existing_path_with_roots(coord, &row.id, allowed_roots)?;
+        let _ = resolve_allowed_existing_path_with_roots(coord, row.id.trim(), allowed_roots)?;
     }
     let mut validated = Vec::new();
     let mut used_tmp_names: HashSet<String> = HashSet::new();
+    let mut seen_srcs: HashSet<String> = HashSet::new();
+    let mut seen_dsts: HashSet<String> = HashSet::new();
     for row in all_items
         .iter()
         .filter(|r| r.changed && r.conflict.is_none())
     {
         check_blocking_fs_cancelled(cancel, "本地批量重命名")?;
-        let src = resolve_allowed_existing_mutation_path_with_roots(coord, &row.id, allowed_roots)?
-            .entry_path;
+        let src =
+            resolve_allowed_existing_mutation_path_with_roots(coord, row.id.trim(), allowed_roots)?
+                .entry_path;
         if is_protected_system_path(&src) {
             bail!(
                 "{}禁止重命名受保护的系统路径 '{}'",
@@ -44,14 +58,26 @@ fn validate_local_batch_items(
                 row.old_name
             );
         }
+        if !seen_srcs.insert(normalized_local_path_key(&src)) {
+            bail!("批量重命名包含重复源路径 '{}'", row.old_name);
+        }
         let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
         let clean_new = validate_single_name(&row.new_name)?;
         let final_dst = resolve_sibling_target_path(coord, parent, &clean_new, allowed_roots)?;
-        let mut tmp_name = compact_local_rename_tmp_name();
-        while !used_tmp_names.insert(tmp_name.clone()) {
-            tmp_name = compact_local_rename_tmp_name();
+        if !seen_dsts.insert(normalized_local_path_key(&final_dst)) {
+            bail!("批量重命名包含重复目标名称 '{}'", clean_new);
         }
-        let tmp = resolve_sibling_target_path(coord, parent, &tmp_name, allowed_roots)?;
+        let tmp = loop {
+            let tmp_name = compact_local_rename_tmp_name();
+            if !used_tmp_names.insert(tmp_name.clone()) {
+                continue;
+            }
+            let candidate = resolve_sibling_target_path(coord, parent, &tmp_name, allowed_roots)?;
+            if std::fs::symlink_metadata(to_windows_io_path(&candidate)).is_ok() {
+                continue;
+            }
+            break candidate;
+        };
         validated.push(StagedLocalRename {
             src,
             tmp,

@@ -3,7 +3,6 @@ mod plan;
 mod reconcile;
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 mod tests;
 
 use super::super::types::{FmOpResult, FmTransferReq};
@@ -39,7 +38,7 @@ pub(super) async fn transfer_local_to_cloud(
         resolve_drive_writable_pool_or_err(coord, &dst_drive, &dst_acc, false, "上传文件").await?;
 
     let (upload_jobs, plan_failed, plan_errors) =
-        plan::plan_local_upload_jobs(coord, &req.item_ids).await?;
+        plan::plan_local_upload_jobs(coord, &req.item_ids, is_move).await?;
     out.failed += plan_failed;
     out.errors.extend(plan_errors);
 

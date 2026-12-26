@@ -110,7 +110,8 @@ pub(super) async fn execute_local_upload_jobs(
 
     for (src, fname, _) in &uploaded_items {
         if is_move {
-            if let Err(e) = tokio::fs::remove_file(src).await {
+            if let Err(e) = tokio::fs::remove_file(crate::path_utils::to_windows_io_path(src)).await
+            {
                 out.failed += 1;
                 out.errors.push(format!(
                     "已上传 '{}'，但删除本地源文件 '{}' 失败: {}",

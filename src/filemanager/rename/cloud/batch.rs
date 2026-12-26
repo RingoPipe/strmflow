@@ -139,7 +139,7 @@ pub(in crate::filemanager::rename) async fn execute_cloud_batch_rename(
     mut out: FmOpResult,
 ) -> Result<FmOpResult> {
     let drive_id_q = drive_id.trim().to_string();
-    let active_ids: Vec<String> = active.iter().map(|r| r.id.clone()).collect();
+    let active_ids: Vec<String> = active.iter().map(|r| r.id.trim().to_string()).collect();
     let (drive, acc) = coord
         .db
         .run_blocking(move |db| {

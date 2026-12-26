@@ -1,5 +1,5 @@
 use super::types::{LocalRenameJournalEntry, LOCAL_RENAME_TMP_PREFIX};
-use crate::filemanager::security::is_protected_system_path;
+use crate::filemanager::security::{is_protected_system_path, validate_single_name};
 use std::path::Path;
 
 fn has_dot_or_parent_components(path: &Path) -> bool {
@@ -24,8 +24,9 @@ pub(in super::super) fn validate_journal_entry_for_recovery(
     {
         return Err("tmp filename does not start with .__sf_tmp_");
     }
-    if item.src.file_name().is_none() {
-        return Err("missing src filename");
+    let src_name = item.src.file_name().ok_or("missing src filename")?;
+    if validate_single_name(&src_name.to_string_lossy()).is_err() {
+        return Err("invalid src filename");
     }
     let tmp_parent = item
         .tmp
@@ -37,8 +38,14 @@ pub(in super::super) fn validate_journal_entry_for_recovery(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or("missing src parent directory")?;
+    if !tmp_parent.has_root() || !src_parent.has_root() {
+        return Err("journal paths must be rooted");
+    }
     if tmp_parent != src_parent {
         return Err("tmp and src do not share the exact same parent directory");
+    }
+    if item.tmp == item.src {
+        return Err("tmp and src paths must be distinct");
     }
     if is_protected_system_path(&item.tmp) || is_protected_system_path(&item.src) {
         return Err("entry targets a protected system path");

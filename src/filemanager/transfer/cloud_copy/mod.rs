@@ -4,7 +4,6 @@ mod folder;
 mod reconcile;
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 mod tests;
 
 pub(super) use batch::{copy_cloud_items_batch_with_migration, CloudCopyBatchRequest};

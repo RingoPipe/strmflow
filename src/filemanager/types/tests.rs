@@ -210,3 +210,155 @@ fn test_transfer_types_serde_defaults_flatten_and_skip_none() {
     let val_some = serde_json::to_value(&resp_with_migration).unwrap();
     assert!(val_some.get("migration_summary").is_some());
 }
+
+#[test]
+fn test_types_serde_overrides_and_missing_required_fields() {
+    // Explicit false/custom overrides must override defaults.
+    let medium: FmStorageMedium = serde_json::from_value(json!({
+        "id": "m2",
+        "medium": "gdrive",
+        "group": "gdrive",
+        "label": "Team",
+        "subtitle": "drv",
+        "root_path": "/",
+        "drive_id": "drv_1",
+        "read_only": true,
+        "removable": false,
+        "exists": false,
+        "pool_size": 3,
+        "pool_projects": 2
+    }))
+    .unwrap();
+    assert!(!medium.exists);
+    assert_eq!(medium.pool_size, 3);
+    assert_eq!(medium.pool_projects, 2);
+
+    let organize: FmLocalOrganizeReq = serde_json::from_value(json!({
+        "root_path": "/media",
+        "dry_run": false,
+        "clean_empty_dirs": false,
+        "clean_orphan_metas": false,
+        "clean_zero_files": false
+    }))
+    .unwrap();
+    assert!(!organize.dry_run);
+    assert!(!organize.clean_empty_dirs);
+    assert!(!organize.clean_orphan_metas);
+    assert!(!organize.clean_zero_files);
+
+    let rule: FmBatchRenameRule = serde_json::from_value(json!({
+        "mode": "episode",
+        "ep_pad": 4,
+        "start_num": 10,
+        "step": 2,
+        "template": "{title}-{ep}{ext}",
+        "use_regex": true,
+        "case_sensitive": true,
+        "include_ext": true,
+        "keep_tags": true,
+        "season": 3,
+        "ep_offset": -1
+    }))
+    .unwrap();
+    assert_eq!(rule.ep_pad, 4);
+    assert_eq!(rule.start_num, 10);
+    assert_eq!(rule.step, 2);
+    assert_eq!(rule.template, "{title}-{ep}{ext}");
+    assert_eq!(rule.season, Some(3));
+    assert_eq!(rule.ep_offset, -1);
+
+    let search_q: FmSearchQuery = serde_json::from_value(json!({
+        "medium": "local",
+        "q": "test",
+        "kind": "video",
+        "limit": 50
+    }))
+    .unwrap();
+    assert_eq!(search_q.kind, "video");
+    assert_eq!(search_q.limit, 50);
+
+    // Remaining request/response types deserialize defaults and serialize cleanly.
+    let mkdir_req: FmMkdirReq = serde_json::from_value(json!({
+        "medium": "local",
+        "name": "Season 1"
+    }))
+    .unwrap();
+    assert!(mkdir_req.drive_id.is_empty());
+    assert!(mkdir_req.parent_path.is_empty());
+    assert!(mkdir_req.parent_id.is_empty());
+    assert_eq!(mkdir_req.name, "Season 1");
+
+    let rename_req: FmRenameReq = serde_json::from_value(json!({
+        "medium": "gdrive",
+        "item_id": "n1",
+        "new_name": "renamed.mkv"
+    }))
+    .unwrap();
+    assert!(rename_req.drive_id.is_empty());
+    assert_eq!(rename_req.item_id, "n1");
+
+    let del_req: FmDeleteReq = serde_json::from_value(json!({
+        "medium": "local",
+        "item_ids": ["/media/a.mkv"]
+    }))
+    .unwrap();
+    assert!(del_req.drive_id.is_empty());
+    assert_eq!(del_req.item_ids.len(), 1);
+
+    let batch_input: FmBatchRenameItemInput = serde_json::from_value(json!({
+        "id": "i1",
+        "name": "ep01.mkv"
+    }))
+    .unwrap();
+    assert!(!batch_input.is_dir);
+    assert!(batch_input.parent_id.is_empty());
+
+    let compare_req: FmCompareStrmReq = serde_json::from_value(json!({
+        "drive_id": "drv1"
+    }))
+    .unwrap();
+    assert!(compare_req.folder_id.is_empty());
+    assert!(compare_req.task_id.is_empty());
+    assert!(compare_req.local_strm_dir.is_empty());
+
+    let notify_req: FmNotifyRefreshReq = serde_json::from_value(json!({
+        "medium": "local",
+        "paths": ["/media/a"]
+    }))
+    .unwrap();
+    assert!(!notify_req.refresh_rclone);
+    assert!(!notify_req.refresh_emby);
+
+    let search_resp = FmSearchResp {
+        medium: "local".into(),
+        query: "ep".into(),
+        truncated: true,
+        entries: Vec::new(),
+    };
+    let search_rt: FmSearchResp =
+        serde_json::from_value(serde_json::to_value(&search_resp).unwrap()).unwrap();
+    assert!(search_rt.truncated);
+    assert_eq!(search_rt.query, "ep");
+
+    let archive_resp = FmDownloadArchivePrepareResp {
+        token: "tok".into(),
+        download_url: "/api/fm/archive/tok".into(),
+        filename: "pack.zip".into(),
+        format: "zip".into(),
+        file_count: 2,
+        total_bytes: 1024,
+    };
+    let archive_json = serde_json::to_value(&archive_resp).unwrap();
+    assert_eq!(archive_json["file_count"], 2);
+    assert_eq!(archive_json["total_bytes"], 1024);
+
+    // Missing required fields must fail deserialization cleanly.
+    assert!(serde_json::from_value::<FmRenameReq>(json!({ "medium": "local" })).is_err());
+    assert!(serde_json::from_value::<FmMkdirReq>(json!({ "medium": "local" })).is_err());
+    assert!(serde_json::from_value::<FmDeleteReq>(json!({ "medium": "local" })).is_err());
+    assert!(serde_json::from_value::<FmTransferReq>(json!({ "src_medium": "local" })).is_err());
+    assert!(serde_json::from_value::<FmBatchRenameRule>(json!({})).is_err());
+    assert!(serde_json::from_value::<FmAddRootReq>(json!({ "name": "Media" })).is_err());
+    assert!(serde_json::from_value::<FmInitRootReq>(json!({})).is_err());
+    assert!(serde_json::from_value::<FmLocalOrganizeReq>(json!({})).is_err());
+}

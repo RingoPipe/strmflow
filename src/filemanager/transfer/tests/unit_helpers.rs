@@ -209,5 +209,38 @@ async fn test_transfer_items_rejects_unsupported_medium_combination() {
     let err = transfer_items(&coord, &req, false).await.unwrap_err();
     assert!(err.to_string().contains("不支持的跨介质传输组合"));
 
+    // Local move fallback with AlreadyExists must report target conflict without overwriting.
+    let allowed = tmp.path().join("media");
+    std::fs::create_dir_all(&allowed).unwrap();
+    let src_f = allowed.join("src.mkv");
+    let dst_f = allowed.join("dst.mkv");
+    std::fs::write(&src_f, b"SRC").unwrap();
+    std::fs::write(&dst_f, b"DST").unwrap();
+    let item = super::super::local::LocalTransferItem {
+        raw: src_f.to_string_lossy().to_string(),
+        src: src_f.clone(),
+        dst: dst_f.clone(),
+        fname: std::ffi::OsString::from("dst.mkv"),
+    };
+    let mut out = crate::filemanager::types::FmOpResult {
+        succeeded: 0,
+        failed: 0,
+        messages: Vec::new(),
+        errors: Vec::new(),
+    };
+    super::super::local::execute_local_move_item_with_rename(
+        &coord,
+        &item,
+        false,
+        std::slice::from_ref(&allowed),
+        &mut out,
+        |_, _| Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+    );
+    assert_eq!(out.succeeded, 0);
+    assert_eq!(out.failed, 1);
+    assert!(out.errors[0].contains("拒绝覆盖"));
+    assert_eq!(std::fs::read(&src_f).unwrap(), b"SRC");
+    assert_eq!(std::fs::read(&dst_f).unwrap(), b"DST");
+
     coord.shutdown_log_writer().await;
 }

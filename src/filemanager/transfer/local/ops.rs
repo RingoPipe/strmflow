@@ -5,11 +5,13 @@ use crate::filemanager::blocking::{
     check_blocking_fs_cancelled, run_blocking_fs, run_blocking_fs_cancellable, BlockingFsTier,
 };
 use crate::filemanager::security::{
-    collect_allowed_local_roots, resolve_allowed_existing_path_with_roots,
+    collect_allowed_local_roots, path_to_display_slash, resolve_allowed_existing_path_with_roots,
     resolve_allowed_target_path_with_roots,
 };
 use crate::filemanager::types::{FmEntry, FmOpResult};
+use crate::path_utils::to_windows_io_path;
 use anyhow::{bail, Result};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 pub(in crate::filemanager::transfer) async fn mkdir_local(
@@ -39,13 +41,13 @@ pub(in crate::filemanager::transfer) async fn mkdir_local(
                 &raw_target.to_string_lossy(),
                 &allowed_roots,
             )?;
-            if std::fs::symlink_metadata(&target).is_ok() {
+            if std::fs::symlink_metadata(to_windows_io_path(&target)).is_ok() {
                 bail!("目标文件夹 '{}' 已存在", name);
             }
-            std::fs::create_dir(&target)?;
+            std::fs::create_dir(to_windows_io_path(&target))?;
             crate::path_utils::sync_dir_perms_from_parent(&target, &parent);
-            let full_s = target.to_string_lossy().replace('\\', "/");
-            let parent_s = parent.to_string_lossy().replace('\\', "/");
+            let full_s = path_to_display_slash(&target);
+            let parent_s = path_to_display_slash(&parent);
             Ok(FmEntry {
                 id: full_s.clone(),
                 name,
@@ -78,20 +80,23 @@ pub(in crate::filemanager::transfer) async fn delete_local_items(
         move |cancel| -> Result<FmOpResult> {
             // Validate every target upfront before deleting anything
             let mut to_delete: Vec<(String, PathBuf, bool)> = Vec::new();
+            let mut seen_paths: HashSet<PathBuf> = HashSet::new();
             for raw in &item_ids {
                 check_blocking_fs_cancelled(&cancel, "本地删除")?;
-                if let Some(entry) =
+                if let Some((raw_id, path, is_dir)) =
                     validate_local_delete_target(&coord_c, raw, &allowed_roots, &cancel)?
                 {
-                    to_delete.push(entry);
+                    if seen_paths.insert(path.clone()) {
+                        to_delete.push((raw_id, path, is_dir));
+                    }
                 }
             }
             for (raw, p, is_dir) in to_delete {
                 check_blocking_fs_cancelled(&cancel, "本地删除")?;
                 let res = if is_dir {
-                    std::fs::remove_dir_all(&p)
+                    std::fs::remove_dir_all(to_windows_io_path(&p))
                 } else {
-                    std::fs::remove_file(&p)
+                    std::fs::remove_file(to_windows_io_path(&p))
                 };
                 match res {
                     Ok(_) => record_op_success(&mut out, format!("已删除 {}", raw)),

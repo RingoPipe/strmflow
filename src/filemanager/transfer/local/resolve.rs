@@ -5,6 +5,7 @@ use crate::filemanager::security::{
     resolve_allowed_existing_mutation_path_with_roots, resolve_allowed_existing_path_with_roots,
     resolve_allowed_target_path_with_roots, strip_trailing_separators, ACCESS_DENIED_PREFIX,
 };
+use crate::path_utils::{path_eq, to_windows_io_path};
 use anyhow::{anyhow, bail, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -24,10 +25,10 @@ pub(super) enum LocalTargetConflict {
 }
 
 pub(super) fn check_local_transfer_conflict(item: &LocalTransferItem) -> LocalTargetConflict {
-    if item.dst == item.src {
+    if path_eq(&item.dst, &item.src) {
         return LocalTargetConflict::SamePath;
     }
-    if std::fs::symlink_metadata(&item.dst).is_ok() {
+    if std::fs::symlink_metadata(to_windows_io_path(&item.dst)).is_ok() {
         return LocalTargetConflict::AlreadyExists;
     }
     LocalTargetConflict::Ready
@@ -45,7 +46,7 @@ pub(super) fn validate_local_delete_target(
         bail!("{}删除路径不能为空", ACCESS_DENIED_PREFIX);
     }
     let stripped = strip_trailing_separators(Path::new(trimmed));
-    let Ok(meta) = std::fs::symlink_metadata(&stripped) else {
+    let Ok(meta) = std::fs::symlink_metadata(to_windows_io_path(&stripped)) else {
         // Reject non-existent paths outside allowed roots
         let _ = resolve_allowed_target_path_with_roots(coord, trimmed, allowed_roots)?;
         return Ok(None);
@@ -113,7 +114,7 @@ pub(super) fn plan_local_transfers(
             allowed_roots,
         )?;
         if is_move && is_symlink && src.parent() != dst.parent() {
-            let link_target = std::fs::read_link(&src).map_err(|_| {
+            let link_target = std::fs::read_link(to_windows_io_path(&src)).map_err(|_| {
                 anyhow!("{}无法读取符号链接 '{}' 的目标", ACCESS_DENIED_PREFIX, raw)
             })?;
             if link_target.is_relative() {
