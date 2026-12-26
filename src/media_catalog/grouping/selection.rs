@@ -11,7 +11,7 @@ pub(crate) enum SelectedGrouping {
 }
 
 impl SelectedGrouping {
-    pub(super) fn mode_label_and_group_id(&self) -> (String, String, String) {
+    pub(in crate::media_catalog) fn mode_label_and_group_id(&self) -> (String, String, String) {
         match self {
             Self::LocalOnly => ("local".to_string(), "本地解析".to_string(), String::new()),
             Self::TmdbDefault => (
@@ -33,7 +33,10 @@ impl SelectedGrouping {
     }
 }
 
-pub(super) fn is_likely_anime(entry: &ScannedMediaEntry, tv: Option<&TmdbTvSummary>) -> bool {
+pub(in crate::media_catalog) fn is_likely_anime(
+    entry: &ScannedMediaEntry,
+    tv: Option<&TmdbTvSummary>,
+) -> bool {
     if let Some(t) = tv {
         if t.genre_ids.contains(&16)
             && (t.origin_countries.iter().any(|c| c == "JP" || c == "CN")
@@ -66,7 +69,7 @@ pub(super) fn local_season_max_episodes(entry: &ScannedMediaEntry) -> BTreeMap<u
         .collect()
 }
 
-pub(super) fn tmdb_default_seasons_fit(
+pub(in crate::media_catalog) fn tmdb_default_seasons_fit(
     local_season_max: &BTreeMap<u32, u32>,
     tv: &TmdbTvSummary,
 ) -> bool {

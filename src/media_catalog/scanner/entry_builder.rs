@@ -10,7 +10,7 @@ use crate::models::{AppConfig, CloudNode};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-pub(super) struct EntryScanContext {
+pub(in crate::media_catalog) struct EntryScanContext {
     pub task_id: String,
     pub drive_id: String,
     pub root_cloud_path: String,
@@ -159,7 +159,7 @@ fn insert_episode_into_seasons(
         .or_insert(ep_file);
 }
 
-pub(super) fn build_scanned_media_entry(
+pub(in crate::media_catalog) fn build_scanned_media_entry(
     ctx: &EntryScanContext,
     (entry_node, direct_children, subtree_files): RawScannedEntry,
 ) -> Option<ScannedMediaEntry> {

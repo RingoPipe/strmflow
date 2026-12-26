@@ -4,7 +4,7 @@ use crate::path_utils::to_windows_io_path;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-pub(super) fn task_video_exts(task: &SyncTask) -> HashSet<String> {
+pub(in crate::media_catalog) fn task_video_exts(task: &SyncTask) -> HashSet<String> {
     task.strm_exts
         .split(';')
         .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
@@ -12,7 +12,7 @@ pub(super) fn task_video_exts(task: &SyncTask) -> HashSet<String> {
         .collect()
 }
 
-pub(super) fn is_video_name(name: &str, exts: &HashSet<String>) -> bool {
+pub(in crate::media_catalog) fn is_video_name(name: &str, exts: &HashSet<String>) -> bool {
     Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
@@ -44,7 +44,7 @@ pub(in crate::media_catalog) fn is_movie_library_path(cloud_path: &str) -> bool 
     })
 }
 
-pub(super) fn has_explicit_tv_episode_tag(file_name: &str) -> bool {
+pub(in crate::media_catalog) fn has_explicit_tv_episode_tag(file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     for i in 0..bytes.len().saturating_sub(3) {
@@ -62,7 +62,9 @@ pub(super) fn has_explicit_tv_episode_tag(file_name: &str) -> bool {
         && (file_name.contains('集') || file_name.contains('话') || file_name.contains('話'))
 }
 
-pub(super) fn scan_local_dir_fast(dir: &Path) -> (bool, Option<ParsedNfoMetadata>, bool, bool) {
+pub(in crate::media_catalog) fn scan_local_dir_fast(
+    dir: &Path,
+) -> (bool, Option<ParsedNfoMetadata>, bool, bool) {
     let dir_io = to_windows_io_path(dir);
     let Ok(rd) = std::fs::read_dir(dir_io.as_ref()) else {
         return (false, None, false, false);

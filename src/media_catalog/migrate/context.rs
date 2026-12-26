@@ -20,10 +20,7 @@ pub(super) struct MigrationContext<'a> {
     pub(super) migration_opts: FmMoveMigrationOpts,
 }
 
-fn resolve_task_cloud_and_local_root(
-    _drive: &DriveRecord,
-    task: &SyncTask,
-) -> Result<(String, PathBuf)> {
+fn resolve_task_cloud_and_local_root(task: &SyncTask) -> Result<(String, PathBuf)> {
     let monitor = norm_slash_path(&task.cloud_monitor_path);
     let local_root = task.strm_output_dir.trim();
     if !monitor.is_empty() && !local_root.is_empty() {
@@ -125,9 +122,8 @@ pub(super) async fn prepare_migration_context<'a>(
         .await?
         .ok_or_else(|| anyhow!("目标网盘不存在: {}", dst_task.drive_id))?;
 
-    let (_, src_local_root) = resolve_task_cloud_and_local_root(&src_drive, &src_task)?;
-    let (dst_root_cloud, dst_local_root) =
-        resolve_task_cloud_and_local_root(&dst_drive, &dst_task)?;
+    let (_, src_local_root) = resolve_task_cloud_and_local_root(&src_task)?;
+    let (dst_root_cloud, dst_local_root) = resolve_task_cloud_and_local_root(&dst_task)?;
 
     let dst_drive_id = dst_drive.drive_id.clone();
     let dst_drive_name = dst_drive.drive_name.clone();

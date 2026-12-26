@@ -22,7 +22,7 @@ fn is_aired_on_or_before(air_date: &str, today: &str) -> bool {
     &trimmed[..10] <= today
 }
 
-pub(super) fn resolve_non_default_season_episodes(
+pub(in crate::media_catalog) fn resolve_non_default_season_episodes(
     selected_grouping: &SelectedGrouping,
     selected_group_detail: Option<&TmdbEpisodeGroupDetail>,
     bangumi_detail: Option<&BangumiSubjectDetail>,

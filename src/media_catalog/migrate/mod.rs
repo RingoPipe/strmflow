@@ -7,6 +7,8 @@ mod version;
 pub(super) use metadata::{
     copy_season_shared_metadata_non_destructive, copy_show_root_metadata_non_destructive,
 };
+#[cfg(test)]
+pub(super) use transfer::apply_transfer_result;
 
 use super::types::{MediaCatalogMigrateReq, MediaCatalogMigrateResp};
 use crate::engine::SyncCoordinator;

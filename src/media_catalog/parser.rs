@@ -77,6 +77,34 @@ pub(super) fn extract_folder_identity(name: &str) -> (String, Option<u32>, Optio
     (title, year, tmdb_id)
 }
 
+fn extract_media_spec_fields(
+    rel_path: &str,
+    media_kind: &str,
+    cfg: &AppConfig,
+) -> (String, String, String) {
+    let tv_tpl = cfg.moviepilot.tv_rename_format.trim();
+    let movie_tpl = cfg.moviepilot.movie_rename_format.trim();
+    let specs = if !tv_tpl.is_empty() || !movie_tpl.is_empty() {
+        parse_media_specs_with_templates(rel_path, media_kind, movie_tpl, tv_tpl).specs
+    } else {
+        parse_media_specs(rel_path)
+    };
+    let release_group = if specs.release_group.trim().is_empty() {
+        "未标注制作组".to_string()
+    } else {
+        specs.release_group.trim().to_string()
+    };
+    let quality = {
+        let q = specs.quality_label();
+        if q.trim().is_empty() {
+            specs.resolution.trim().to_string()
+        } else {
+            q
+        }
+    };
+    (release_group, quality, specs.language.trim().to_string())
+}
+
 pub(super) fn parse_video_episode_and_version(
     file_id: &str,
     rel_path: &str,
@@ -93,35 +121,15 @@ pub(super) fn parse_video_episode_and_version(
     let (_title, parsed_season, parsed_ep, _tail) = parse_episode_parts(stem);
     let ep_num = parsed_ep.filter(|&e| e > 0)? as u32;
     let season = parsed_season.or(folder_season).unwrap_or(1);
+    let (release_group, quality, language) = extract_media_spec_fields(rel_path, "tv", cfg);
 
-    let tv_tpl = cfg.moviepilot.tv_rename_format.trim();
-    let movie_tpl = cfg.moviepilot.movie_rename_format.trim();
-    let specs = if !tv_tpl.is_empty() || !movie_tpl.is_empty() {
-        parse_media_specs_with_templates(rel_path, "tv", movie_tpl, tv_tpl).specs
-    } else {
-        parse_media_specs(rel_path)
-    };
-
-    let release_group = if specs.release_group.trim().is_empty() {
-        "未标注制作组".to_string()
-    } else {
-        specs.release_group.trim().to_string()
-    };
-    let quality = {
-        let q = specs.quality_label();
-        if q.trim().is_empty() {
-            specs.resolution.trim().to_string()
-        } else {
-            q
-        }
-    };
     Some(ParsedEpisodeFile {
         file_id: file_id.to_string(),
         season,
         episode: ep_num,
         release_group,
         quality,
-        language: specs.language.trim().to_string(),
+        language,
         file_name: file_name.to_string(),
         file_size,
         modified_time,
@@ -136,33 +144,14 @@ pub(super) fn parse_movie_version(
     modified_time: i64,
     cfg: &AppConfig,
 ) -> ParsedEpisodeFile {
-    let tv_tpl = cfg.moviepilot.tv_rename_format.trim();
-    let movie_tpl = cfg.moviepilot.movie_rename_format.trim();
-    let specs = if !tv_tpl.is_empty() || !movie_tpl.is_empty() {
-        parse_media_specs_with_templates(rel_path, "movie", movie_tpl, tv_tpl).specs
-    } else {
-        parse_media_specs(rel_path)
-    };
-    let release_group = if specs.release_group.trim().is_empty() {
-        "未标注制作组".to_string()
-    } else {
-        specs.release_group.trim().to_string()
-    };
-    let quality = {
-        let q = specs.quality_label();
-        if q.trim().is_empty() {
-            specs.resolution.trim().to_string()
-        } else {
-            q
-        }
-    };
+    let (release_group, quality, language) = extract_media_spec_fields(rel_path, "movie", cfg);
     ParsedEpisodeFile {
         file_id: file_id.to_string(),
         season: 1,
         episode: 1,
         release_group,
         quality,
-        language: specs.language.trim().to_string(),
+        language,
         file_name: file_name.to_string(),
         file_size,
         modified_time,

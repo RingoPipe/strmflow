@@ -5,7 +5,7 @@ use crate::models::{DriveRecord, SyncTask};
 use crate::path_utils::{norm_slash_path, to_windows_io_path};
 use std::path::{Path, PathBuf};
 
-pub(super) fn resolve_local_dir_for_cloud_file(
+pub(in crate::media_catalog) fn resolve_local_dir_for_cloud_file(
     drive: &DriveRecord,
     task: &SyncTask,
     cloud_file_path: &str,
@@ -55,7 +55,7 @@ pub(super) fn resolve_local_dir_for_cloud_file(
     None
 }
 
-pub(super) fn rename_local_strm_and_paired_meta(
+pub(in crate::media_catalog) fn rename_local_strm_and_paired_meta(
     dir: &Path,
     old_video_name: &str,
     new_video_name: &str,
