@@ -8,7 +8,7 @@ use std::time::Duration;
 use strmflow::engine::SyncCoordinator;
 use tokio::time::MissedTickBehavior;
 
-use super::shutdown::drain_join_set;
+use super::shutdown::{clamp_timer_budget, drain_join_set};
 pub(crate) use in_flight::InFlightJobTracker;
 #[cfg(test)]
 pub(crate) use maintenance::{
@@ -22,6 +22,7 @@ pub(crate) fn spawn_background_schedulers(
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
     drain_budget: Duration,
 ) -> tokio::task::JoinHandle<()> {
+    let drain_budget = clamp_timer_budget(drain_budget);
     tokio::spawn(async move {
         let mut state = SchedulerRuntimeState::new();
 
@@ -35,11 +36,12 @@ pub(crate) fn spawn_background_schedulers(
                 break;
             }
             let run_tick = tokio::select! {
-                _ = ticker.tick() => true,
-                _ = coord.wait_pool_error_signal() => false,
+                biased;
                 _ = shutdown_rx.wait_for(|&shutting_down| shutting_down) => {
                     break;
                 }
+                _ = ticker.tick() => true,
+                _ = coord.wait_pool_error_signal() => false,
             };
             if *shutdown_rx.borrow() {
                 break;

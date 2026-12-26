@@ -8,13 +8,14 @@ use super::InFlightJobTracker;
 pub(super) fn schedule_update_check(
     coord: &SyncCoordinator,
     cfg: &AppConfig,
+    shutdown_rx: &tokio::sync::watch::Receiver<bool>,
     in_flight: &InFlightJobTracker,
     scheduled_tasks: &mut tokio::task::JoinSet<()>,
     now: Instant,
     last_update_check: &mut Option<Instant>,
 ) {
     // Periodic update check and idle-window auto-update (strictly same-channel).
-    if !cfg.update.auto_check_enabled || coord.updater.is_applying() {
+    if !cfg.update.auto_check_enabled || coord.updater.is_applying() || *shutdown_rx.borrow() {
         return;
     }
     let interval_secs = cfg.update.check_interval_hours.clamp(1, 168) * 3600;
@@ -27,15 +28,28 @@ pub(super) fn schedule_update_check(
 
     let coord_bg = coord.clone();
     let cfg_bg = cfg.clone();
+    let shutdown_bg = shutdown_rx.clone();
     if in_flight.spawn_if_idle_on("system_update_check", scheduled_tasks, async move {
-        run_scheduled_update_check(coord_bg, cfg_bg).await;
+        run_scheduled_update_check(coord_bg, cfg_bg, shutdown_bg).await;
     }) {
         *last_update_check = Some(now);
     }
 }
 
-async fn run_scheduled_update_check(coord_bg: SyncCoordinator, cfg_bg: AppConfig) {
-    match coord_bg.updater.check_for_updates(&cfg_bg, None).await {
+async fn run_scheduled_update_check(
+    coord_bg: SyncCoordinator,
+    cfg_bg: AppConfig,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    let check_res = tokio::select! {
+        biased;
+        _ = shutdown_rx.wait_for(|&shutting_down| shutting_down) => return,
+        res = coord_bg.updater.check_for_updates(&cfg_bg, None) => res,
+    };
+    if *shutdown_rx.borrow() {
+        return;
+    }
+    match check_res {
         Ok(snap) => {
             let Some(ref latest) = snap.latest else {
                 return;
@@ -66,6 +80,9 @@ async fn run_scheduled_update_check(coord_bg: SyncCoordinator, cfg_bg: AppConfig
                         &content,
                     )
                     .await;
+            }
+            if *shutdown_rx.borrow() {
+                return;
             }
             if cfg_bg.update.auto_update_enabled
                 && snap.can_self_update
@@ -143,6 +160,7 @@ mod tests {
     async fn schedule_update_check_respects_enabled_flag_boot_grace_clamp_and_in_flight() {
         let tmp = tempfile::TempDir::new().unwrap();
         let coord = make_coord(&tmp);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let in_flight = InFlightJobTracker::default();
         let mut tasks = tokio::task::JoinSet::new();
         let t0 = Instant::now();
@@ -154,6 +172,7 @@ mod tests {
         schedule_update_check(
             &coord,
             &cfg,
+            &shutdown_rx,
             &in_flight,
             &mut tasks,
             t0 + Duration::from_secs(24 * 3600),
@@ -165,7 +184,15 @@ mod tests {
         // Enabled auto_check with last_check == None waits for 60s boot grace on fresh coordinator.
         cfg.update.auto_check_enabled = true;
         let mut fresh_last = None;
-        schedule_update_check(&coord, &cfg, &in_flight, &mut tasks, t0, &mut fresh_last);
+        schedule_update_check(
+            &coord,
+            &cfg,
+            &shutdown_rx,
+            &in_flight,
+            &mut tasks,
+            t0,
+            &mut fresh_last,
+        );
         assert!(tasks.is_empty());
         assert!(fresh_last.is_none());
 
@@ -175,6 +202,7 @@ mod tests {
         schedule_update_check(
             &coord,
             &cfg,
+            &shutdown_rx,
             &in_flight,
             &mut tasks,
             t0 + Duration::from_secs(3599),
@@ -192,6 +220,7 @@ mod tests {
         schedule_update_check(
             &coord,
             &cfg,
+            &shutdown_rx,
             &in_flight,
             &mut tasks,
             t_one_hour,
@@ -206,6 +235,7 @@ mod tests {
         schedule_update_check(
             &coord,
             &cfg,
+            &shutdown_rx,
             &in_flight,
             &mut tasks,
             t0 + Duration::from_secs(168 * 3600 - 1),
@@ -217,6 +247,7 @@ mod tests {
         schedule_update_check(
             &coord,
             &cfg,
+            &shutdown_rx,
             &in_flight,
             &mut tasks,
             t_clamped_max,
@@ -225,7 +256,24 @@ mod tests {
         assert_eq!(last_check, Some(t_clamped_max));
         assert_eq!(tasks.len(), 1);
 
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
+        // Signalling shutdown cancels the in-flight update check and blocks new scheduling.
+        let _ = shutdown_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await
+        .expect("update check task should cancel promptly on shutdown");
+
+        schedule_update_check(
+            &coord,
+            &cfg,
+            &shutdown_rx,
+            &in_flight,
+            &mut tasks,
+            t_clamped_max + Duration::from_secs(168 * 3600),
+            &mut last_check,
+        );
+        assert!(tasks.is_empty());
+        assert_eq!(last_check, Some(t_clamped_max));
     }
 }

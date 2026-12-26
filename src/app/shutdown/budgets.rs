@@ -10,6 +10,11 @@ const SHUTDOWN_HTTP_DRAIN_CAP: Duration = Duration::from_secs(5);
 const SHUTDOWN_LOG_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 const SHUTDOWN_WAL_CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const SHUTDOWN_RUNTIME_TEARDOWN_BUFFER: Duration = Duration::from_secs(2);
+pub(crate) const MAX_SAFE_TIMER_BUDGET: Duration = Duration::from_secs(365 * 24 * 3600);
+
+pub(crate) fn clamp_timer_budget(budget: Duration) -> Duration {
+    budget.min(MAX_SAFE_TIMER_BUDGET)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ShutdownBudgets {

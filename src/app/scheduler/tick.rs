@@ -83,7 +83,13 @@ struct SchedulerSnapshot {
     migration_rules: Vec<strmflow::models::MediaMigrationRule>,
 }
 
-async fn load_scheduler_snapshot(coord: &SyncCoordinator) -> Option<SchedulerSnapshot> {
+async fn load_scheduler_snapshot(
+    coord: &SyncCoordinator,
+    shutdown_rx: &tokio::sync::watch::Receiver<bool>,
+) -> Option<SchedulerSnapshot> {
+    if *shutdown_rx.borrow() {
+        return None;
+    }
     let cfg = match coord.db.load_config() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -102,17 +108,19 @@ async fn load_scheduler_snapshot(coord: &SyncCoordinator) -> Option<SchedulerSna
             return None;
         }
     };
-    let (workflows, tasks, drives, migration_rules) = match coord
-        .db
-        .run_blocking(|db| {
+    let mut shutdown_wait = shutdown_rx.clone();
+    let load_res = tokio::select! {
+        biased;
+        _ = shutdown_wait.wait_for(|&shutting_down| shutting_down) => return None,
+        res = coord.db.run_blocking(|db| {
             let workflows = db.list_workflows()?;
             let tasks = db.list_tasks()?;
             let drives = db.list_drives()?;
             let migration_rules = db.list_media_migration_rules()?;
             Ok((workflows, tasks, drives, migration_rules))
-        })
-        .await
-    {
+        }) => res,
+    };
+    let (workflows, tasks, drives, migration_rules) = match load_res {
         Ok(data) => data,
         Err(err) => {
             tracing::error!(
@@ -146,6 +154,9 @@ pub(super) async fn run_scheduler_tick(
     state: &mut SchedulerRuntimeState,
 ) {
     strmflow::metrics::reap_join_set_finished(&mut state.scheduled_tasks, "scheduled", Some(coord));
+    if *shutdown_rx.borrow() {
+        return;
+    }
 
     schedule_log_retention_cleanup(
         coord,
@@ -154,9 +165,12 @@ pub(super) async fn run_scheduler_tick(
         &mut state.last_log_cleanup_minute,
     );
 
-    let Some(snapshot) = load_scheduler_snapshot(coord).await else {
+    let Some(snapshot) = load_scheduler_snapshot(coord, shutdown_rx).await else {
         return;
     };
+    if *shutdown_rx.borrow() {
+        return;
+    }
 
     strmflow::workflow::tick_cron_workflows_with_loaded(
         coord,
@@ -193,6 +207,7 @@ pub(super) async fn run_scheduler_tick(
     schedule_update_check(
         coord,
         &snapshot.cfg,
+        shutdown_rx,
         &state.in_flight,
         &mut state.scheduled_tasks,
         now,
@@ -219,6 +234,7 @@ pub(super) async fn run_scheduler_tick(
     schedule_mount_health_probes(
         coord,
         &snapshot.cfg,
+        shutdown_rx,
         &state.in_flight,
         &mut state.scheduled_tasks,
         now,
@@ -245,6 +261,7 @@ pub(super) async fn run_scheduler_tick(
 pub(super) fn schedule_mount_health_probes(
     coord: &SyncCoordinator,
     cfg: &AppConfig,
+    shutdown_rx: &tokio::sync::watch::Receiver<bool>,
     in_flight: &InFlightJobTracker,
     scheduled_tasks: &mut tokio::task::JoinSet<()>,
     now: Instant,
@@ -258,7 +275,7 @@ pub(super) fn schedule_mount_health_probes(
         .collect();
     coord.prune_mount_probes(&active_ids);
 
-    if active_ids.is_empty() {
+    if active_ids.is_empty() || *shutdown_rx.borrow() {
         return;
     }
     let interval = Duration::from_secs(cfg.health_monitor.mount_probe_interval_secs.max(1));
@@ -268,30 +285,39 @@ pub(super) fn schedule_mount_health_probes(
     if !due {
         return;
     }
-    *last_mount_probe = Some(now);
 
+    let mut spawned_any = false;
     for rule in cfg.mount_checks.iter().filter(|r| r.enabled).cloned() {
         let coord_bg = coord.clone();
         let cfg_bg = cfg.clone();
+        let mut shutdown_bg = shutdown_rx.clone();
         let key = format!("mount_probe:{}", rule.id);
-        in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
+        if in_flight.spawn_if_idle_on(key, scheduled_tasks, async move {
             let policy =
                 strmflow::path_confinement::MountSignFilePolicy::from_coordinator(&coord_bg);
-            let res = coord_bg
-                .dispatcher
-                .check_mount_rule_with_policy(&rule, policy)
-                .await
-                .map(|_| ());
+            let res = tokio::select! {
+                biased;
+                _ = shutdown_bg.wait_for(|&shutting_down| shutting_down) => return,
+                res = coord_bg.dispatcher.check_mount_rule_with_policy(&rule, policy) => res.map(|_| ()),
+            };
+            if *shutdown_bg.borrow() {
+                return;
+            }
             coord_bg
                 .report_mount_probe_result(&cfg_bg, &rule, res)
                 .await;
-        });
+        }) {
+            spawned_any = true;
+        }
+    }
+    if spawned_any {
+        *last_mount_probe = Some(now);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::schedule_mount_health_probes;
+    use super::{run_scheduler_tick, schedule_mount_health_probes, SchedulerRuntimeState};
     use crate::app::scheduler::in_flight::InFlightJobTracker;
     use std::time::Duration;
     use strmflow::db::Database;
@@ -315,6 +341,7 @@ mod tests {
     async fn schedule_mount_health_probes_handles_empty_disabled_and_interval_clamping() {
         let tmp = tempfile::TempDir::new().unwrap();
         let coord = make_coord(&tmp);
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let in_flight = InFlightJobTracker::default();
         let mut tasks = tokio::task::JoinSet::new();
         let mut last_probe = None;
@@ -329,7 +356,15 @@ mod tests {
             sign_file: String::new(),
             sign_file_url: String::new(),
         });
-        schedule_mount_health_probes(&coord, &cfg, &in_flight, &mut tasks, t0, &mut last_probe);
+        schedule_mount_health_probes(
+            &coord,
+            &cfg,
+            &shutdown_rx,
+            &in_flight,
+            &mut tasks,
+            t0,
+            &mut last_probe,
+        );
         assert!(last_probe.is_none());
         assert!(tasks.is_empty());
 
@@ -346,7 +381,15 @@ mod tests {
                 .to_string(),
             sign_file_url: String::new(),
         });
-        schedule_mount_health_probes(&coord, &cfg, &in_flight, &mut tasks, t0, &mut last_probe);
+        schedule_mount_health_probes(
+            &coord,
+            &cfg,
+            &shutdown_rx,
+            &in_flight,
+            &mut tasks,
+            t0,
+            &mut last_probe,
+        );
         assert_eq!(last_probe, Some(t0));
         assert_eq!(tasks.len(), 1);
         tasks.abort_all();
@@ -357,6 +400,7 @@ mod tests {
         schedule_mount_health_probes(
             &coord,
             &cfg,
+            &shutdown_rx,
             &in_flight,
             &mut tasks,
             t_early,
@@ -365,12 +409,76 @@ mod tests {
         assert_eq!(last_probe, Some(t0));
         assert!(tasks.is_empty());
 
-        // Once 1s elapses, probe fires again and advances last_probe.
+        // When all enabled probes are already in-flight, last_probe does not advance.
         let t_due = t0 + Duration::from_secs(1);
-        schedule_mount_health_probes(&coord, &cfg, &in_flight, &mut tasks, t_due, &mut last_probe);
+        in_flight
+            .active
+            .lock()
+            .insert("mount_probe:r-enabled".to_string());
+        schedule_mount_health_probes(
+            &coord,
+            &cfg,
+            &shutdown_rx,
+            &in_flight,
+            &mut tasks,
+            t_due,
+            &mut last_probe,
+        );
+        assert_eq!(last_probe, Some(t0));
+        assert!(tasks.is_empty());
+        in_flight.active.lock().remove("mount_probe:r-enabled");
+
+        // Once idle and 1s elapsed, probe fires again and advances last_probe.
+        schedule_mount_health_probes(
+            &coord,
+            &cfg,
+            &shutdown_rx,
+            &in_flight,
+            &mut tasks,
+            t_due,
+            &mut last_probe,
+        );
         assert_eq!(last_probe, Some(t_due));
         assert_eq!(tasks.len(), 1);
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
+    }
+
+    #[tokio::test]
+    async fn run_scheduler_tick_and_mount_probes_skip_spawning_when_shutdown_signalled() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let coord = make_coord(&tmp);
+        let (_tx, shutdown_rx) = tokio::sync::watch::channel(true);
+        let mut state = SchedulerRuntimeState::new();
+
+        run_scheduler_tick(&coord, &shutdown_rx, &mut state).await;
+        assert!(state.scheduled_tasks.is_empty());
+
+        let mut cfg = AppConfig::default();
+        cfg.mount_checks.push(CloudStatusRule {
+            id: "r-shutdown".to_string(),
+            name: "Shutdown".to_string(),
+            enabled: true,
+            sign_file: tmp
+                .path()
+                .join("missing.sign")
+                .to_string_lossy()
+                .to_string(),
+            sign_file_url: String::new(),
+        });
+        let in_flight = InFlightJobTracker::default();
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut last_probe = None;
+        schedule_mount_health_probes(
+            &coord,
+            &cfg,
+            &shutdown_rx,
+            &in_flight,
+            &mut tasks,
+            Instant::now(),
+            &mut last_probe,
+        );
+        assert!(last_probe.is_none());
+        assert!(tasks.is_empty());
     }
 }

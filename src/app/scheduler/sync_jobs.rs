@@ -146,6 +146,21 @@ pub(super) fn schedule_task_syncs(
     }
 }
 
+pub(super) fn is_valid_https_public_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_control)
+        || trimmed
+            .get(..9)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https:///"))
+    {
+        return false;
+    }
+    reqwest::Url::parse(trimmed)
+        .ok()
+        .is_some_and(|u| u.scheme() == "https" && u.host_str().is_some())
+}
+
 pub(super) fn schedule_watch_drive_maintenance(
     coord: &SyncCoordinator,
     cfg: &AppConfig,
@@ -157,7 +172,7 @@ pub(super) fn schedule_watch_drive_maintenance(
 ) {
     // Fallback poll for webhook-watched drives and 6-day channel renewal
     let fallback_secs = cfg.server.fallback_poll_minutes.saturating_mul(60);
-    let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
+    let now_epoch_ms = chrono::Utc::now().timestamp_millis();
     let active_watch_ids: HashSet<String> = drives
         .iter()
         .filter(|d| !d.watch_channel_id.is_empty())
@@ -220,7 +235,7 @@ pub(super) fn schedule_watch_drive_maintenance(
 
         // Auto-renew Google Watch channel 24h before expiration
         if should_renew_watch_channel(&d, now_epoch_ms) {
-            if cfg.server.public_url.starts_with("https://") {
+            if is_valid_https_public_url(&cfg.server.public_url) {
                 let coord_bg = coord.clone();
                 let drive_id = d.drive_id.clone();
                 let public_url = cfg.server.public_url.clone();
@@ -255,7 +270,10 @@ pub(super) fn schedule_watch_drive_maintenance(
 
 #[cfg(test)]
 mod tests {
-    use super::{schedule_task_syncs, schedule_watch_drive_maintenance, SyncScheduleState};
+    use super::{
+        is_valid_https_public_url, schedule_task_syncs, schedule_watch_drive_maintenance,
+        SyncScheduleState,
+    };
     use crate::app::scheduler::in_flight::InFlightJobTracker;
     use std::collections::HashMap;
     use std::time::Duration;
@@ -452,5 +470,29 @@ mod tests {
 
         tasks_set.abort_all();
         while tasks_set.join_next().await.is_some() {}
+    }
+
+    #[test]
+    fn is_valid_https_public_url_accepts_valid_https_and_rejects_malformed() {
+        assert!(is_valid_https_public_url("https://strmflow.example.com"));
+        assert!(is_valid_https_public_url(
+            "  HTTPS://strmflow.example.com:8443/base  "
+        ));
+
+        for invalid in [
+            "",
+            "   ",
+            "http://strmflow.example.com",
+            "https://",
+            "https:///only-path",
+            "https://example.com\nInjected: 1",
+            "ftp://example.com",
+            "not-a-url",
+        ] {
+            assert!(
+                !is_valid_https_public_url(invalid),
+                "expected {invalid:?} to be rejected as public HTTPS URL"
+            );
+        }
     }
 }

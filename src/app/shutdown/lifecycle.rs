@@ -1,3 +1,4 @@
+use super::budgets::clamp_timer_budget;
 use anyhow::Result;
 use std::time::Duration;
 
@@ -9,9 +10,11 @@ pub(crate) async fn serve_with_bounded_shutdown<F>(
 where
     F: std::future::IntoFuture<Output = std::io::Result<()>>,
 {
+    let http_drain_cap = clamp_timer_budget(http_drain_cap);
     let server_fut = server_fut.into_future();
     tokio::pin!(server_fut);
     tokio::select! {
+        biased;
         res = &mut server_fut => {
             res?;
             Ok(true)
@@ -33,17 +36,33 @@ where
 
 pub(crate) async fn shutdown_signal() {
     let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => {}
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "Failed to install Ctrl+C signal handler; waiting on other shutdown triggers"
+                );
+                std::future::pending::<()>().await;
+            }
+        }
     };
 
     #[cfg(unix)]
     let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            sig.recv().await;
-        } else {
-            std::future::pending::<()>().await;
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                if sig.recv().await.is_none() {
+                    std::future::pending::<()>().await;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "Failed to install SIGTERM signal handler; waiting on other shutdown triggers"
+                );
+                std::future::pending::<()>().await;
+            }
         }
     };
 
@@ -170,5 +189,39 @@ mod tests {
         .await
         .expect("timeout after dropped sender should return Ok(false)");
         assert!(!drained_on_drop);
+    }
+
+    #[tokio::test]
+    async fn server_ready_with_signal_and_duration_max_cap_completes_without_panic() {
+        let (signal_tx, signal_rx) = tokio::sync::oneshot::channel::<()>();
+        signal_tx.send(()).unwrap();
+        let drained = serve_with_bounded_shutdown(
+            async { Ok::<(), io::Error>(()) },
+            signal_rx,
+            Duration::ZERO,
+        )
+        .await
+        .expect("already-ready server should resolve Ok(true)");
+        assert!(drained);
+
+        let (signal_tx2, signal_rx2) = tokio::sync::oneshot::channel::<()>();
+        let finish_server = Arc::new(Notify::new());
+        let finish_c = Arc::clone(&finish_server);
+        let handle = tokio::spawn(serve_with_bounded_shutdown(
+            async move {
+                finish_c.notified().await;
+                Ok::<(), io::Error>(())
+            },
+            signal_rx2,
+            Duration::MAX,
+        ));
+        signal_tx2.send(()).unwrap();
+        tokio::task::yield_now().await;
+        finish_server.notify_one();
+        let drained_max = handle
+            .await
+            .expect("task should join")
+            .expect("Duration::MAX cap must be clamped safely");
+        assert!(drained_max);
     }
 }
