@@ -634,6 +634,7 @@ async fn test_emby_dispatcher_notify_manual_refresh_dashboard_poster_and_partial
     let srv_ok = EmbyServerConfig {
         id: "emby-ok".to_string(),
         name: "EmbyOK".to_string(),
+        server_type: strmflow::models::MediaServerType::Emby,
         enabled: true,
         host: ok_base,
         public_host: String::new(),

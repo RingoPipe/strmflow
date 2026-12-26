@@ -1,0 +1,272 @@
+use crate::integrations::emby::client::{test_emby_server, EmbyClient};
+use crate::integrations::emby::refresh::manual_force_refresh_emby_report;
+use crate::integrations::emby::subtitles::sync_external_subtitles_for_events;
+use crate::integrations::emby::EmbyManualRefreshOptions;
+use crate::integrations::emby_dashboard::proxy_emby_image_variant;
+use crate::integrations::IntegrationDispatcher;
+use crate::models::{DownstreamChangeEvent, EmbyServerConfig, MediaServerType};
+use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::any;
+use axum::{Json, Router};
+use parking_lot::Mutex;
+use serde_json::json;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+
+#[derive(Debug, Clone)]
+struct RecordedReq {
+    path: String,
+    query: Option<String>,
+    token_header: Option<String>,
+}
+
+async fn spawn_mock_media_server(
+    records: Arc<Mutex<Vec<RecordedReq>>>,
+    sync_media_info_hits: Arc<Mutex<usize>>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let app = Router::new().fallback(any(move |req: Request| {
+        let records = Arc::clone(&records);
+        let sync_hits = Arc::clone(&sync_media_info_hits);
+        async move {
+            let path = req.uri().path().to_string();
+            let query = req.uri().query().map(str::to_string);
+            let token_header = req
+                .headers()
+                .get("x-emby-token")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            records.lock().push(RecordedReq {
+                path: path.clone(),
+                query,
+                token_header,
+            });
+            if path.contains("SyncMediaInfo") {
+                *sync_hits.lock() += 1;
+            }
+            if path.ends_with("/System/Info") {
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "ServerName": "MockJF",
+                        "Version": "10.10.0",
+                        "OperatingSystem": "Linux"
+                    })),
+                )
+                    .into_response();
+            }
+            if path.ends_with("/Library/VirtualFolders") {
+                return (
+                    StatusCode::OK,
+                    Json(json!([
+                        { "Name": "Movies", "ItemId": "lib-1", "Locations": ["/media/movies"] }
+                    ])),
+                )
+                    .into_response();
+            }
+            if path.contains("/Images/") {
+                // Minimal 1x1 PNG bytes
+                let png: Vec<u8> = vec![
+                    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49,
+                    0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06,
+                    0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+                ];
+                return (StatusCode::OK, [("content-type", "image/png")], png).into_response();
+            }
+            if path.ends_with("/Items") {
+                return (
+                    StatusCode::OK,
+                    Json(json!({ "Items": [], "TotalRecordCount": 0 })),
+                )
+                    .into_response();
+            }
+            (StatusCode::NO_CONTENT, "").into_response()
+        }
+    }));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let addr = listener.local_addr().expect("local addr");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{}", addr), handle)
+}
+
+fn make_server(host: String, server_type: MediaServerType) -> EmbyServerConfig {
+    EmbyServerConfig {
+        id: "srv-1".to_string(),
+        name: "TestServer".to_string(),
+        server_type,
+        enabled: true,
+        host,
+        public_host: String::new(),
+        api_key: "secret-key-123".to_string(),
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: true,
+        path_mappings: Vec::new(),
+    }
+}
+
+#[test]
+fn legacy_emby_server_config_defaults_server_type_to_emby() {
+    let raw = json!({
+        "id": "emby-legacy",
+        "name": "Legacy Emby",
+        "enabled": true,
+        "host": "http://127.0.0.1:8096",
+        "api_key": "k"
+    });
+    let parsed: EmbyServerConfig = serde_json::from_value(raw).expect("deserialize legacy config");
+    assert_eq!(parsed.server_type, MediaServerType::Emby);
+
+    let jf_raw = json!({
+        "id": "jf-1",
+        "name": "Jellyfin",
+        "server_type": "jellyfin",
+        "enabled": true,
+        "host": "http://127.0.0.1:8096/jellyfin",
+        "api_key": "k"
+    });
+    let jf: EmbyServerConfig = serde_json::from_value(jf_raw).expect("deserialize jellyfin config");
+    assert_eq!(jf.server_type, MediaServerType::Jellyfin);
+}
+
+#[tokio::test]
+async fn jellyfin_client_strips_emby_prefix_preserves_custom_base_and_uses_header_auth() {
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sync_hits = Arc::new(Mutex::new(0usize));
+    let (base_url, handle) =
+        spawn_mock_media_server(Arc::clone(&records), Arc::clone(&sync_hits)).await;
+    let dispatcher = IntegrationDispatcher::new().expect("dispatcher");
+
+    let jf_srv = make_server(format!("{}/jellyfin", base_url), MediaServerType::Jellyfin);
+
+    let test_res = test_emby_server(&dispatcher, &jf_srv)
+        .await
+        .expect("jellyfin test_emby_server");
+    assert_eq!(test_res.server_name, "MockJF");
+    assert_eq!(test_res.libraries.len(), 1);
+
+    let client = EmbyClient::from_server(&dispatcher, &jf_srv);
+    let (items_resp, _) = client
+        .get("/emby/Items", &[("Recursive", "true")], None)
+        .await
+        .expect("jellyfin Items");
+    assert!(items_resp.status().is_success());
+
+    let (upd_resp, _) = client
+        .post_json(
+            "/emby/Library/Media/Updated",
+            &json!({ "Updates": [] }),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .expect("jellyfin Library/Media/Updated");
+    assert!(upd_resp.status().is_success());
+
+    let _ = proxy_emby_image_variant(&dispatcher, &jf_srv, "item-42", "Primary", 320, 80)
+        .await
+        .expect("jellyfin image proxy");
+
+    let captured = records.lock().clone();
+    let paths: Vec<String> = captured.iter().map(|r| r.path.clone()).collect();
+    assert!(paths.contains(&"/jellyfin/System/Info".to_string()));
+    assert!(paths.contains(&"/jellyfin/Library/VirtualFolders".to_string()));
+    assert!(paths.contains(&"/jellyfin/Items".to_string()));
+    assert!(paths.contains(&"/jellyfin/Library/Media/Updated".to_string()));
+    assert!(paths.contains(&"/jellyfin/Items/item-42/Images/Primary".to_string()));
+    assert!(paths.iter().all(|p| !p.contains("/emby/")));
+
+    for req in &captured {
+        assert_eq!(req.token_header.as_deref(), Some("secret-key-123"));
+        assert!(
+            !req.query
+                .as_deref()
+                .unwrap_or_default()
+                .contains("api_key="),
+            "Jellyfin request must omit api_key query param: {:?}",
+            req
+        );
+    }
+
+    // Verify Emby keeps /emby prefix and sends both X-Emby-Token and api_key query
+    records.lock().clear();
+    let emby_srv = make_server(base_url, MediaServerType::Emby);
+    let _ = test_emby_server(&dispatcher, &emby_srv)
+        .await
+        .expect("emby test_emby_server");
+    let emby_captured = records.lock().clone();
+    assert!(emby_captured.iter().any(|r| r.path == "/emby/System/Info"));
+    for req in &emby_captured {
+        assert_eq!(req.token_header.as_deref(), Some("secret-key-123"));
+        assert!(req
+            .query
+            .as_deref()
+            .unwrap_or_default()
+            .contains("api_key=secret-key-123"));
+    }
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn jellyfin_subtitle_sync_skips_sync_media_info_without_error() {
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sync_hits = Arc::new(Mutex::new(0usize));
+    let (base_url, handle) =
+        spawn_mock_media_server(Arc::clone(&records), Arc::clone(&sync_hits)).await;
+    let dispatcher = IntegrationDispatcher::new().expect("dispatcher");
+    let jf_srv = make_server(base_url, MediaServerType::Jellyfin);
+
+    let msg = sync_external_subtitles_for_events(
+        &dispatcher,
+        &jf_srv,
+        &[("/media/show/ep01.zh.ass".to_string(), false)],
+    )
+    .await
+    .expect("should return skipped message");
+    assert!(msg.contains("跳过"));
+    assert_eq!(*sync_hits.lock(), 0);
+
+    let report = manual_force_refresh_emby_report(
+        &dispatcher,
+        std::slice::from_ref(&jf_srv),
+        Some(&jf_srv.id),
+        "/media/show/ep01.strm",
+        EmbyManualRefreshOptions {
+            refresh_mode: Some(crate::integrations::EmbyManualRefreshMode::SubtitlesOnly),
+            replace_all_metadata: false,
+            replace_all_images: false,
+            sync_external_subtitles: true,
+            extract_missing_media_info: false,
+        },
+    )
+    .await
+    .expect("manual subtitles-only refresh should not fail on Jellyfin");
+    assert_eq!(report.failed_count, 0);
+    assert!(report.entries.iter().any(|e| e.message.contains("跳过")));
+    assert_eq!(*sync_hits.lock(), 0);
+
+    // Also verify notify_emby_changes with subtitle event doesn't hit SyncMediaInfo
+    let _ = dispatcher
+        .notify_emby_changes(
+            &[jf_srv],
+            &[DownstreamChangeEvent {
+                local_path: "/media/show/ep01.zh.ass".to_string(),
+                cloud_rel_path: "show/ep01.zh.ass".to_string(),
+                action: "create".to_string(),
+                media_kind: "metadata".to_string(),
+                is_dir: false,
+                file_size: 128,
+            }],
+            &[],
+        )
+        .await;
+    assert_eq!(*sync_hits.lock(), 0);
+
+    handle.abort();
+}

@@ -4,6 +4,7 @@ import type { SyncTask, TaskFolderMapping } from '../../../types/tasks';
 export interface WorkspacePresets {
   taskDraft: SyncTask | null;
   dupDriveId: string;
+  auditTaskId?: string;
 }
 
 export interface WorkspaceRouterActions {
@@ -13,6 +14,8 @@ export interface WorkspaceRouterActions {
   onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
   onClearPresetDraft: () => void;
   onOpenDriveDuplicates: (driveId: string) => void;
+  onOpenLibraryAudit?: (taskId: string) => void;
+  onClearPresetAuditTaskId?: () => void;
   onOpenApprovalsModal?: () => void;
 }
 

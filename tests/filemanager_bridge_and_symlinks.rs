@@ -117,6 +117,7 @@ fn make_emby_server(id: &str, host: &str, api_key: &str) -> EmbyServerConfig {
     EmbyServerConfig {
         id: id.into(),
         name: "MockEmby".into(),
+        server_type: strmflow::models::MediaServerType::Emby,
         enabled: true,
         host: host.into(),
         public_host: String::new(),

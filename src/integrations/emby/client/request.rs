@@ -3,8 +3,9 @@ use crate::integrations::http::{
     join_url, normalize_base_url, validate_target_url, IntegrationTarget,
 };
 use crate::integrations::IntegrationDispatcher;
-use crate::models::EmbyServerConfig;
+use crate::models::{EmbyServerConfig, MediaServerType};
 use anyhow::Result;
+use std::borrow::Cow;
 use std::time::Duration;
 
 impl<'a> EmbyClient<'a> {
@@ -15,6 +16,7 @@ impl<'a> EmbyClient<'a> {
         Self {
             dispatcher,
             server_id: srv.id.trim(),
+            server_type: srv.server_type,
             base: normalize_base_url(&srv.host),
             api_key: srv.api_key.trim(),
         }
@@ -24,8 +26,28 @@ impl<'a> EmbyClient<'a> {
         self.base
     }
 
+    pub(in crate::integrations) fn is_jellyfin(&self) -> bool {
+        self.server_type == MediaServerType::Jellyfin
+    }
+
+    pub(in crate::integrations) fn normalize_path<'p>(&self, path: &'p str) -> Cow<'p, str> {
+        match self.server_type {
+            MediaServerType::Emby => Cow::Borrowed(path),
+            MediaServerType::Jellyfin => {
+                if let Some(rest) = path.strip_prefix("/emby/") {
+                    Cow::Owned(format!("/{}", rest))
+                } else if path == "/emby" {
+                    Cow::Borrowed("/")
+                } else {
+                    Cow::Borrowed(path)
+                }
+            }
+        }
+    }
+
     pub(in crate::integrations) fn validated_url(&self, path: &str) -> Result<String> {
-        let url = join_url(self.base, path);
+        let normalized = self.normalize_path(path);
+        let url = join_url(self.base, normalized.as_ref());
         validate_target_url(self.dispatcher, IntegrationTarget::Emby, &url)?;
         Ok(url)
     }
@@ -42,7 +64,10 @@ impl<'a> EmbyClient<'a> {
             .dispatcher
             .lan_client
             .request(method, &url)
-            .query(&[("api_key", self.api_key)]);
+            .header("X-Emby-Token", self.api_key);
+        if self.server_type == MediaServerType::Emby {
+            req = req.query(&[("api_key", self.api_key)]);
+        }
         if !extra_query.is_empty() {
             req = req.query(extra_query);
         }

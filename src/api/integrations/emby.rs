@@ -4,10 +4,17 @@ use super::emby_meta::{
 };
 use super::emby_path::{is_http_url, resolve_manual_emby_refresh_path};
 use crate::api::config::target_origin_matches;
-use crate::api::{bad_request_err, default_true_fn, internal_err, ApiResult, ApiState};
-use crate::integrations::{EmbyManualRefreshMode, EmbyManualRefreshOptions, EmbyTestResult};
+use crate::api::{bad_request_err, default_true_fn, err_resp, internal_err, ApiResult, ApiState};
+use crate::integrations::{
+    audit_emby_library, EmbyAuditReport, EmbyAuditRequest, EmbyManualRefreshMode,
+    EmbyManualRefreshOptions, EmbyTestResult,
+};
 use crate::models::EmbyServerConfig;
-use axum::{extract::State, Json};
+use axum::{
+    extract::{Path as AxumPath, State},
+    http::StatusCode,
+    Json,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -34,7 +41,8 @@ pub(super) async fn test_emby_connection(
         "SUCCESS",
         "EmbyTest",
         format!(
-            "Emby '{}' 连接成功：{} v{}（共 {} 个媒体库）",
+            "{} '{}' 连接成功：{} v{}（共 {} 个媒体库）",
+            srv.server_type.display_name(),
             srv.name,
             res.server_name,
             res.version,
@@ -42,6 +50,39 @@ pub(super) async fn test_emby_connection(
         ),
     );
     Ok(Json(res))
+}
+
+pub(super) async fn emby_library_audit(
+    State(st): State<ApiState>,
+    AxumPath(server_id): AxumPath<String>,
+    Json(req): Json<EmbyAuditRequest>,
+) -> ApiResult<EmbyAuditReport> {
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let Some(srv) = cfg.emby_servers.iter().find(|s| s.id == server_id.trim()) else {
+        return Err(err_resp(
+            StatusCode::NOT_FOUND,
+            format!("未找到媒体服务器: {}", server_id),
+        ));
+    };
+    let report = audit_emby_library(&st.coord, &st.coord.dispatcher, &cfg, srv, &req)
+        .await
+        .map_err(bad_request_err)?;
+    st.coord.emit_log(
+        "INFO",
+        "EmbyAudit",
+        format!(
+            "{} '{}' 媒体库体检完成：服务端 {} 条，本地 {} 条，幽灵 {} 条，未入库 {} 条，无效 {} 条，302 死链 {} 条",
+            srv.server_type.display_name(),
+            srv.name,
+            report.server_item_count,
+            report.local_strm_count,
+            report.ghost_server_items.len(),
+            report.unindexed_local_strms.len(),
+            report.invalid_strm_files.len(),
+            report.dead_302_samples.len(),
+        ),
+    );
+    Ok(Json(report))
 }
 
 #[derive(Deserialize)]

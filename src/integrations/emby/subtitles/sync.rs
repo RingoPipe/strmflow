@@ -15,6 +15,7 @@ pub(super) enum StrmAssistantSyncOutcome {
     UpdatedSubtitles,
     ExtractedMediaInfo,
     SkippedNoMediaInfo,
+    SkippedUnsupportedDialect,
     Unsupported404,
 }
 
@@ -25,6 +26,7 @@ pub(in crate::integrations::emby) struct SubtitleBatchSummary {
     pub(in crate::integrations::emby) skipped_no_media: usize,
     pub(in crate::integrations::emby) errors: usize,
     pub(in crate::integrations::emby) unsupported_404: bool,
+    pub(in crate::integrations::emby) unsupported_dialect: bool,
 }
 
 pub(super) async fn sync_single_item_via_strm_assistant(
@@ -33,6 +35,14 @@ pub(super) async fn sync_single_item_via_strm_assistant(
     has_media_streams: bool,
     extract_missing_media_info: bool,
 ) -> Result<StrmAssistantSyncOutcome> {
+    if client.is_jellyfin() {
+        tracing::info!(
+            server_id = %client.server_id,
+            item_id = %item_id,
+            "Skipping StrmAssistant SyncMediaInfo subtitle sync on Jellyfin server (Emby-only plugin API)"
+        );
+        return Ok(StrmAssistantSyncOutcome::SkippedUnsupportedDialect);
+    }
     if !has_media_streams {
         if !extract_missing_media_info {
             return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
@@ -125,6 +135,17 @@ pub(in crate::integrations::emby) async fn run_strm_assistant_subtitle_batch(
     targets: Vec<EmbyVideoTarget>,
     extract_missing_media_info: bool,
 ) -> SubtitleBatchSummary {
+    if client.is_jellyfin() {
+        tracing::info!(
+            server_id = %client.server_id,
+            target_count = targets.len(),
+            "Skipping StrmAssistant SyncMediaInfo batch on Jellyfin server (Emby-only plugin API)"
+        );
+        return SubtitleBatchSummary {
+            unsupported_dialect: true,
+            ..Default::default()
+        };
+    }
     let mut summary = SubtitleBatchSummary::default();
     let results: Vec<Result<StrmAssistantSyncOutcome>> = stream::iter(targets)
         .map(|t| async move {
@@ -145,6 +166,9 @@ pub(in crate::integrations::emby) async fn run_strm_assistant_subtitle_batch(
             Ok(StrmAssistantSyncOutcome::UpdatedSubtitles) => summary.updated += 1,
             Ok(StrmAssistantSyncOutcome::ExtractedMediaInfo) => summary.extracted += 1,
             Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo) => summary.skipped_no_media += 1,
+            Ok(StrmAssistantSyncOutcome::SkippedUnsupportedDialect) => {
+                summary.unsupported_dialect = true
+            }
             Ok(StrmAssistantSyncOutcome::Unsupported404) => summary.unsupported_404 = true,
             Err(_) => summary.errors += 1,
         }

@@ -88,6 +88,7 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
     stored.emby_servers.push(EmbyServerConfig {
         id: "emby-1".into(),
         name: "Emby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: "http://emby.local:80".into(),
         public_host: String::new(),
@@ -335,6 +336,7 @@ async fn test_put_config_legacy_partial_backup_preserves_secrets() {
     existing.emby_servers.push(EmbyServerConfig {
         id: "emby-1".to_string(),
         name: "Main Emby".to_string(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: "http://127.0.0.1:8096".to_string(),
         public_host: String::new(),

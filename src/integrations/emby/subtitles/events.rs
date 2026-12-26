@@ -1,4 +1,4 @@
-use crate::models::EmbyServerConfig;
+use crate::models::{EmbyServerConfig, MediaServerType};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -19,6 +19,17 @@ pub(in crate::integrations::emby) async fn sync_external_subtitles_for_events(
     srv: &EmbyServerConfig,
     subtitle_events: &[(String, bool)],
 ) -> Option<String> {
+    if srv.server_type == MediaServerType::Jellyfin {
+        tracing::info!(
+            server_id = %srv.id,
+            server_name = %srv.name,
+            "Skipping StrmAssistant external subtitle sync on Jellyfin server"
+        );
+        return Some(format!(
+            "Jellyfin [{}] 不支持 Emby 神医 SyncMediaInfo 外挂字幕接口，已跳过单集字幕同步",
+            srv.name
+        ));
+    }
     let raw_events = subtitle_events.to_vec();
     let mapped_pairs: Vec<(String, String, bool)> = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();

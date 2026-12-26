@@ -27,6 +27,7 @@ export interface TasksListContextValue {
   onEditTask: (task: SyncTask) => void;
   onCloneTask: (task: SyncTask) => void;
   onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;
+  onOpenLibraryAudit?: (task: SyncTask) => void;
 }
 
 export const TasksListContext = createContext<TasksListContextValue | null>(null);

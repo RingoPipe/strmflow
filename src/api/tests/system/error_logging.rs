@@ -146,6 +146,7 @@ async fn test_silent_error_drops_emit_structured_logs() {
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-test-1".to_string(),
         name: "TestEmby".to_string(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: "http://127.0.0.1:8096".to_string(),
         public_host: String::new(),

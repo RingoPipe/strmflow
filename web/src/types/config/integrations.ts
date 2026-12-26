@@ -26,9 +26,12 @@ export interface AlistTarget {
   regex_mappings: RegexMappingRule[];
 }
 
+export type MediaServerType = 'emby' | 'jellyfin';
+
 export interface EmbyServerConfig {
   id: string;
   name: string;
+  server_type?: MediaServerType;
   enabled: boolean;
   host: string;
   public_host: string;

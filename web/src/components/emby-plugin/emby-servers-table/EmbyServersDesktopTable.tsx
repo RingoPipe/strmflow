@@ -63,6 +63,9 @@ export function EmbyServersDesktopTable({
               </td>
               <td className={`${tableTdCls} font-medium`}>
                 {srv.name}
+                <MetaTag className="ml-1.5">
+                  {srv.server_type === 'jellyfin' ? 'Jellyfin' : 'Emby'}
+                </MetaTag>
                 {idx === 0 && <MetaTag className="ml-1.5">主服</MetaTag>}
               </td>
               <td className={`${tableTdCls} font-mono text-xs`}>{srv.host}</td>

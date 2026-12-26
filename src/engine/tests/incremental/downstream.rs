@@ -94,6 +94,7 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
     cfg.emby_servers.push(EmbyServerConfig {
         id: "e1".into(),
         name: "EmbyMain".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: base_url.clone(),
         public_host: String::new(),
@@ -234,6 +235,7 @@ async fn test_dispatch_pending_downstream_preserves_emby_raw_count_and_webhook_p
     cfg.emby_servers.push(EmbyServerConfig {
         id: "e1".into(),
         name: "EmbyMain".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: base_url.clone(),
         public_host: String::new(),

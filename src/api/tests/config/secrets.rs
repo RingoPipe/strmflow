@@ -99,6 +99,7 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
     cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-1".into(),
         name: "Main Emby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: "http://127.0.0.1:8096".into(),
         public_host: String::new(),
@@ -344,6 +345,7 @@ async fn test_http_config_and_workflow_secret_redaction_and_rotation() {
     updated_cfg.emby_servers.push(EmbyServerConfig {
         id: "emby-http-1".into(),
         name: "Emby HTTP".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: "http://127.0.0.1:8096".into(),
         public_host: String::new(),

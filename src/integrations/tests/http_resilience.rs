@@ -777,6 +777,7 @@ async fn test_emby_manual_force_refresh_isolates_server_and_item_failures() {
         EmbyServerConfig {
             id: "emby-bad".into(),
             name: "EmbyBad".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: format!("http://{}", bad_addr),
             public_host: String::new(),
@@ -791,6 +792,7 @@ async fn test_emby_manual_force_refresh_isolates_server_and_item_failures() {
         EmbyServerConfig {
             id: "emby-good".into(),
             name: "EmbyGood".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: format!("http://{}", good_addr),
             public_host: String::new(),

@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useEffect, useId } from 'react';
 import { Plus, Save } from 'lucide-react';
 import type { AppConfig } from '../types/config';
 import { saveAppConfig, useAppConfig, useTasks } from '../stores/appDomainsStore';
@@ -8,6 +8,7 @@ import { LazyModalPresence } from './ui/LazyModalPresence';
 import { PageHeader } from './ui/PageHeader';
 import { TabPanel, UnderlineTabs } from './ui/UnderlineTabs';
 import { btnPrimaryCls } from './ui/styles';
+import { EmbyAuditTab } from './emby-plugin/EmbyAuditTab';
 import { EmbyForceRefreshTab } from './emby-plugin/EmbyForceRefreshTab';
 import { EmbyServerModal } from './emby-plugin/EmbyServerModal';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
@@ -15,22 +16,53 @@ import { EmbyWebhookTab } from './emby-plugin/EmbyWebhookTab';
 import { MoviePilotTab } from './emby-plugin/MoviePilotTab';
 import { useEmbyPluginState } from './emby-plugin/useEmbyPluginState';
 
-export function EmbyPluginPanel() {
-  const config = useAppConfig();
-  if (!config) return null;
-  return <EmbyPluginPanelContent config={config} />;
+interface EmbyPluginPanelProps {
+  presetAuditTaskId?: string;
+  onClearPresetAuditTaskId?: () => void;
 }
 
-function EmbyPluginPanelContent({ config }: { config: AppConfig }) {
+export function EmbyPluginPanel({
+  presetAuditTaskId,
+  onClearPresetAuditTaskId,
+}: EmbyPluginPanelProps = {}) {
+  const config = useAppConfig();
+  if (!config) return null;
+  return (
+    <EmbyPluginPanelContent
+      config={config}
+      presetAuditTaskId={presetAuditTaskId}
+      onClearPresetAuditTaskId={onClearPresetAuditTaskId}
+    />
+  );
+}
+
+function EmbyPluginPanelContent({
+  config,
+  presetAuditTaskId,
+  onClearPresetAuditTaskId,
+}: {
+  config: AppConfig;
+  presetAuditTaskId?: string;
+  onClearPresetAuditTaskId?: () => void;
+}) {
   const tasks = useTasks();
   const handleSaveConfig = async (next: AppConfig) => {
     await saveAppConfig(next);
   };
   const state = useEmbyPluginState({ config, onSaveConfig: handleSaveConfig });
+  const { setTab } = state;
+
+  useEffect(() => {
+    if (presetAuditTaskId) {
+      setTab('audit');
+    }
+  }, [presetAuditTaskId, setTab]);
+
   const tabsPrefix = useId();
   const tabLabels: Record<string, string> = {
     servers: '服务器列表',
     refresh: '手动指定路径刷新',
+    audit: '媒体库体检',
     webhook: 'Webhook 回调与同步删除',
     moviepilot: '识别与 MP 联动',
   };
@@ -41,7 +73,7 @@ function EmbyPluginPanelContent({ config }: { config: AppConfig }) {
       <PageHeader
         title="媒体服务器"
         count={config.emby_servers.length}
-        description="管理 Emby 服务器接入、精准目录刷新与 Webhook 双向同步删除回调"
+        description="管理 Emby / Jellyfin 服务器接入、精准目录刷新、STRM 体检与 Webhook 双向同步删除回调"
         actions={
           state.tab === 'servers' ? (
             <button type="button" onClick={state.openAddServer} className={btnPrimaryCls}>
@@ -72,11 +104,12 @@ function EmbyPluginPanelContent({ config }: { config: AppConfig }) {
       />
 
       <UnderlineTabs
-        ariaLabel="Emby 媒体库视图"
+        ariaLabel="Emby / Jellyfin 媒体库视图"
         idPrefix={tabsPrefix}
         tabs={[
           { key: 'servers', label: '服务器列表', count: config.emby_servers.length },
           { key: 'refresh', label: '手动指定路径刷新' },
+          { key: 'audit', label: '媒体库体检' },
           { key: 'webhook', label: 'Webhook 回调与同步删除' },
           { key: 'moviepilot', label: '识别与 MP 联动' },
         ]}
@@ -129,6 +162,15 @@ function EmbyPluginPanelContent({ config }: { config: AppConfig }) {
               onChangeExtractMissingMediaInfo: state.setExtractMissingMediaInfo,
               onForceRefresh: state.runForceRefresh,
             }}
+          />
+        )}
+
+        {state.tab === 'audit' && (
+          <EmbyAuditTab
+            servers={config.emby_servers}
+            tasks={tasks}
+            presetTaskId={presetAuditTaskId}
+            onClearPresetTaskId={onClearPresetAuditTaskId}
           />
         )}
 

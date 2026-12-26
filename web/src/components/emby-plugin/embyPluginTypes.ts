@@ -1,10 +1,16 @@
-import type { AppConfig, EmbyServerConfig, MoviePilotConfig } from '../../types/config';
+import type {
+  AppConfig,
+  EmbyServerConfig,
+  MediaServerType,
+  MoviePilotConfig,
+} from '../../types/config';
 
-export type EmbyPluginTab = 'servers' | 'refresh' | 'webhook' | 'moviepilot';
+export type EmbyPluginTab = 'servers' | 'refresh' | 'audit' | 'webhook' | 'moviepilot';
 
 export interface EmbyServerWebhookUrl {
   serverId: string;
   serverName: string;
+  serverType?: MediaServerType;
   enabled: boolean;
   inboundUrl: string;
 }
@@ -12,6 +18,8 @@ export interface EmbyServerWebhookUrl {
 export interface EmbyWebhookUrlInfo {
   baseUrl: string;
   inboundUrl: string;
+  jellyfinBaseUrl: string;
+  jellyfinInboundUrl: string;
   hasVisibleSecret: boolean;
 }
 

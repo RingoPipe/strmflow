@@ -1,4 +1,12 @@
-import { Copy, Edit3, FlaskConical, FolderSearch, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  Copy,
+  Edit3,
+  FlaskConical,
+  FolderSearch,
+  RefreshCw,
+  SearchCheck,
+  Trash2,
+} from 'lucide-react';
 import type { SyncTask } from '../../../types/tasks';
 import { tasksApi } from '../../../api/tasks';
 import { refreshTasksDomain } from '../../../stores/appDomainsStore';
@@ -11,7 +19,7 @@ import { useConfirm } from '../../ui/confirmContext';
 import { useTasksListContext } from './tasksListContext';
 
 export function TaskActionButtons({ task, isTaskBusy }: { task: SyncTask; isTaskBusy: boolean }) {
-  const { onRunTask, onEditTask, onCloneTask } = useTasksListContext();
+  const { onRunTask, onEditTask, onCloneTask, onOpenLibraryAudit } = useTasksListContext();
   const confirmDialog = useConfirm();
   const hasLocalMount = hasLocalMountTarget(task);
 
@@ -79,11 +87,22 @@ export function TaskActionButtons({ task, isTaskBusy }: { task: SyncTask; isTask
           },
         ]
       : []),
+    ...(onOpenLibraryAudit
+      ? [
+          {
+            key: 'library-audit',
+            label: '媒体库体检',
+            icon: <SearchCheck className="h-3.5 w-3.5" aria-hidden="true" />,
+            separatorBefore: true,
+            onSelect: () => onOpenLibraryAudit(task),
+          },
+        ]
+      : []),
     {
       key: 'edit',
       label: '编辑任务配置',
       icon: <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />,
-      separatorBefore: true,
+      separatorBefore: !onOpenLibraryAudit,
       onSelect: () => onEditTask(task),
     },
     {

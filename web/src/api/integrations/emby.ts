@@ -1,8 +1,69 @@
-import type { EmbyServerConfig, EmbyTestResult } from '../../types/config';
+import type { EmbyServerConfig, EmbyTestResult, MediaServerType } from '../../types/config';
 import { type ApiRequestOptions, req } from '../client';
 
 export type EmbyManualRefreshMode = 'scan_files' | 'refresh_metadata' | 'subtitles_only';
 export type CloudMetaSyncPolicy = 'none' | 'missing_only' | 'overwrite';
+
+export interface EmbyAuditRequest {
+  library_id?: string;
+  task_id?: string;
+  check_302?: boolean;
+  sample_limit?: number;
+  timeout_ms?: number;
+}
+
+export interface AuditGhostItem {
+  item_id: string;
+  name: string;
+  server_path: string;
+  mapped_local_path: string;
+}
+
+export interface AuditUnindexedStrm {
+  local_path: string;
+  mapped_server_path: string;
+  target_url?: string | null;
+}
+
+export interface AuditInvalidStrm {
+  local_path: string;
+  reason: string;
+}
+
+export type AuditProbeCategory = 'ok2xx3xx' | 'broken4xx5xx' | 'timeout_or_network_error' | string;
+
+export interface AuditProbeSample {
+  local_path: string;
+  target_url: string;
+  status?: number | null;
+  category: AuditProbeCategory;
+  error?: string | null;
+}
+
+export interface AuditProbeSummary {
+  enabled: boolean;
+  sample_limit: number;
+  timeout_ms: number;
+  sampled_count: number;
+  ok_2xx_3xx: number;
+  broken_4xx_5xx: number;
+  timeout_or_network_error: number;
+  aborted_due_to_429: boolean;
+}
+
+export interface EmbyAuditReport {
+  server_id: string;
+  server_name: string;
+  server_type: MediaServerType;
+  scanned_roots: string[];
+  server_item_count: number;
+  local_strm_count: number;
+  ghost_server_items: AuditGhostItem[];
+  unindexed_local_strms: AuditUnindexedStrm[];
+  invalid_strm_files: AuditInvalidStrm[];
+  probe_summary: AuditProbeSummary;
+  dead_302_samples: AuditProbeSample[];
+}
 
 export interface EmbyForceRefreshMatchedTask {
   task_id: string;
@@ -35,6 +96,12 @@ export const embyIntegrationsApi = {
     req<EmbyTestResult>('/api/emby/test', {
       method: 'POST',
       body: JSON.stringify(srv),
+      signal: opts?.signal,
+    }),
+  auditEmbyServer: (serverId: string, payload: EmbyAuditRequest, opts?: ApiRequestOptions) =>
+    req<EmbyAuditReport>(`/api/emby/${encodeURIComponent(serverId)}/audit`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
       signal: opts?.signal,
     }),
   inspectEmbyForceRefresh: (targetPath: string, opts?: ApiRequestOptions) =>

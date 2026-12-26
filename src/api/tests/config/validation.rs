@@ -166,6 +166,7 @@ async fn test_http_put_config_validation_rejects_invalid_bounds_urls_and_paths()
             c.emby_servers.push(EmbyServerConfig {
                 id: "e1".into(),
                 name: "BadEmby".into(),
+                server_type: crate::models::MediaServerType::Emby,
                 enabled: true,
                 host: "javascript:alert(1)".into(),
                 public_host: String::new(),

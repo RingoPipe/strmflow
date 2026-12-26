@@ -630,6 +630,7 @@ async fn test_debounced_emby_batches_are_isolated_by_source_server() {
         crate::models::EmbyServerConfig {
             id: "emby-1".into(),
             name: "Primary".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: "http://127.0.0.1:8096".into(),
             public_host: "https://primary.example.com".into(),
@@ -644,6 +645,7 @@ async fn test_debounced_emby_batches_are_isolated_by_source_server() {
         crate::models::EmbyServerConfig {
             id: "emby-2".into(),
             name: "Secondary".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: "http://127.0.0.1:8097".into(),
             public_host: "https://secondary.example.com".into(),
@@ -981,6 +983,7 @@ async fn test_finalize_flushed_emby_batch_falls_back_on_shutdown_during_enrichme
     cfg.emby_servers.push(crate::models::EmbyServerConfig {
         id: "emby-test".to_string(),
         name: "TestEmby".to_string(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -1313,6 +1316,7 @@ async fn test_finalize_flushed_emby_batch_preserves_multiversion_suppression_and
     cfg.emby_servers = vec![crate::models::EmbyServerConfig {
         id: "srv-flush-test".into(),
         name: "MockEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),

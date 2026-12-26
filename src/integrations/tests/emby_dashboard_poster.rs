@@ -141,6 +141,7 @@ async fn test_proxy_emby_poster_mime_validation_and_size_caps() {
     let srv = EmbyServerConfig {
         id: "emby-test".into(),
         name: "Stub Emby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -295,6 +296,7 @@ async fn test_fetch_emby_dashboard_snapshot_concurrent_and_deterministic() {
             let _ = axum::serve(listener, app).await;
         }));
         servers.push(EmbyServerConfig {
+            server_type: crate::models::MediaServerType::Emby,
             id: format!("emby-{}", idx + 1),
             name: format!("Emby-{}", idx + 1),
             enabled: true,
@@ -339,6 +341,7 @@ async fn test_fetch_emby_dashboard_snapshot_concurrent_and_deterministic() {
     servers.push(EmbyServerConfig {
         id: "emby-fail".into(),
         name: "Emby-Fail".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", fail_addr),
         public_host: String::new(),
@@ -480,6 +483,7 @@ async fn test_poster_webp_lru_and_dashboard_snapshot_cache() {
     let srv = EmbyServerConfig {
         id: "emby-cache".into(),
         name: "CacheEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -581,6 +585,7 @@ async fn test_proxy_emby_poster_cached_coalesces_concurrent_requests() {
     let srv = EmbyServerConfig {
         id: "emby-coalesce".into(),
         name: "CoalesceEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -690,6 +695,7 @@ async fn test_proxy_emby_poster_cached_enforces_remote_cover_semaphore_limit() {
     let srv = EmbyServerConfig {
         id: "emby-sem".into(),
         name: "SemEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -752,6 +758,7 @@ fn make_test_emby_server(id: &str, name: &str, host: String) -> EmbyServerConfig
     EmbyServerConfig {
         id: id.into(),
         name: name.into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host,
         public_host: String::new(),

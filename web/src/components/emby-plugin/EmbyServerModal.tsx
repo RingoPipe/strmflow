@@ -23,11 +23,12 @@ export function EmbyServerModal({
 }: EmbyServerModalProps) {
   const isEditing = editing.idx >= 0;
   const { item } = editing;
+  const serverLabel = item.server_type === 'jellyfin' ? 'Jellyfin' : 'Emby';
 
   return (
     <Modal
       open={open}
-      title={isEditing ? '编辑 Emby 服务器' : '添加 Emby 服务器'}
+      title={isEditing ? `编辑 ${serverLabel} 服务器` : `添加 ${serverLabel} 服务器`}
       widthCls="max-w-2xl"
       dirty={dirty}
       busy={saving}

@@ -4,6 +4,7 @@ export type {
   EmbyLibraryBrief,
   EmbyServerConfig,
   EmbyTestResult,
+  MediaServerType,
   MoviePilotConfig,
   MoviePilotTestResult,
   MpTemplateParseResult,

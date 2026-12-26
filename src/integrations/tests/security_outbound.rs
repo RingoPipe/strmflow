@@ -89,6 +89,7 @@ async fn test_ssrf_loopback_and_metadata_blocked_before_connecting() {
         let emby = EmbyServerConfig {
             id: "em".into(),
             name: "em".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: base.into(),
             public_host: String::new(),
@@ -464,6 +465,7 @@ async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
     let emby_srv = EmbyServerConfig {
         id: "emby-redact".into(),
         name: "Emby Redact".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: closed_base.clone(),
         public_host: String::new(),

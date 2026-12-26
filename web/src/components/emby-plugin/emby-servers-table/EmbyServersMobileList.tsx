@@ -28,6 +28,7 @@ export function EmbyServersMobileList({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium text-sm text-ink-primary break-words">{srv.name}</span>
+                <MetaTag>{srv.server_type === 'jellyfin' ? 'Jellyfin' : 'Emby'}</MetaTag>
                 {idx === 0 && <MetaTag>主服</MetaTag>}
               </div>
               <div className="mt-0.5 font-mono text-xs text-ink-secondary break-all">

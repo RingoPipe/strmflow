@@ -179,6 +179,7 @@ async fn test_emby_library_new_multi_server_routing_and_unknown_server_guard() {
         EmbyServerConfig {
             id: "emby-1".into(),
             name: "PrimaryEmby".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: format!("http://{}", primary_addr),
             public_host: "https://primary.emby.test".into(),
@@ -196,6 +197,7 @@ async fn test_emby_library_new_multi_server_routing_and_unknown_server_guard() {
         EmbyServerConfig {
             id: "emby-2".into(),
             name: "SecondaryEmby".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: format!("http://{}", secondary_addr),
             public_host: "https://secondary.emby.test".into(),
@@ -376,6 +378,7 @@ async fn test_emby_library_deleted_ignores_unknown_disabled_and_mismatched_expli
         EmbyServerConfig {
             id: "emby-primary".into(),
             name: "PrimaryEmby".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: "http://127.0.0.1:8096".into(),
             public_host: String::new(),
@@ -393,6 +396,7 @@ async fn test_emby_library_deleted_ignores_unknown_disabled_and_mismatched_expli
         EmbyServerConfig {
             id: "emby-secondary".into(),
             name: "SecondaryEmby".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: true,
             host: "http://127.0.0.1:8097".into(),
             public_host: String::new(),
@@ -410,6 +414,7 @@ async fn test_emby_library_deleted_ignores_unknown_disabled_and_mismatched_expli
         EmbyServerConfig {
             id: "emby-disabled".into(),
             name: "DisabledEmby".into(),
+            server_type: crate::models::MediaServerType::Emby,
             enabled: false,
             host: "http://127.0.0.1:8098".into(),
             public_host: String::new(),

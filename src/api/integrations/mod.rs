@@ -26,6 +26,7 @@ use probes::action_rclone_full_refresh;
 pub(super) fn router() -> Router<ApiState> {
     Router::new()
         .route("/emby/test", post(emby::test_emby_connection))
+        .route("/emby/:id/audit", post(emby::emby_library_audit))
         .route("/emby/force-refresh", post(emby::emby_force_refresh))
         .route(
             "/emby/force-refresh/inspect",
@@ -75,10 +76,15 @@ pub(super) fn router() -> Router<ApiState> {
 }
 
 pub(super) fn public_router() -> Router<ApiState> {
-    Router::new().route(
-        "/api/webhook/emby",
-        post(emby_webhook::handle_emby_inbound_webhook),
-    )
+    Router::new()
+        .route(
+            "/api/webhook/emby",
+            post(emby_webhook::handle_emby_inbound_webhook),
+        )
+        .route(
+            "/api/webhook/jellyfin",
+            post(emby_webhook::handle_emby_inbound_webhook),
+        )
 }
 
 #[cfg(test)]

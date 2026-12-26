@@ -2,7 +2,7 @@ use crate::integrations::emby::client::EmbyClient;
 use crate::integrations::emby::subtitles::{
     resolve_video_targets_for_emby_path, run_strm_assistant_subtitle_batch,
 };
-use crate::models::EmbyServerConfig;
+use crate::models::{EmbyServerConfig, MediaServerType};
 
 pub(super) async fn run_manual_subtitle_sync(
     client: &EmbyClient<'_>,
@@ -11,6 +11,17 @@ pub(super) async fn run_manual_subtitle_sync(
     emby_path: &str,
     extract_missing_media_info: bool,
 ) -> String {
+    if srv.server_type == MediaServerType::Jellyfin || client.is_jellyfin() {
+        tracing::info!(
+            server_id = %srv.id,
+            server_name = %srv.name,
+            "Skipping manual StrmAssistant SyncMediaInfo on Jellyfin server"
+        );
+        return format!(
+            "Jellyfin [{}] 不支持 Emby 神医 SyncMediaInfo 接口，已跳过外挂字幕/媒体信息同步",
+            srv.name
+        );
+    }
     let targets =
         resolve_video_targets_for_emby_path(client, srv, raw_target_path, emby_path).await;
     if targets.is_empty() {
@@ -21,6 +32,12 @@ pub(super) async fn run_manual_subtitle_sync(
     }
     let summary =
         run_strm_assistant_subtitle_batch(client, targets, extract_missing_media_info).await;
+    if summary.unsupported_dialect {
+        return format!(
+            "Jellyfin [{}] 不支持 Emby 神医 SyncMediaInfo 接口，已跳过外挂字幕/媒体信息同步",
+            srv.name
+        );
+    }
     if summary.unsupported_404 {
         return format!(
             "Emby [{}] 未检测到神医 SyncMediaInfo 接口 (404)，请确认 Emby 已安装神医助手",

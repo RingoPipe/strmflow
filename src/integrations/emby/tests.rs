@@ -87,6 +87,7 @@ async fn test_local_cover_respects_blocking_fs_semaphore_and_falls_back_to_remot
     let srv = EmbyServerConfig {
         id: "emby-local-guard".into(),
         name: "MockEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -220,6 +221,7 @@ async fn test_resolve_emby_library_name_caches_and_coalesces_concurrent_requests
     let srv = EmbyServerConfig {
         id: "emby-cache-1".into(),
         name: "MockEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -312,6 +314,7 @@ async fn test_proxy_emby_image_variant_coalesces_concurrent_requests() {
     let srv = EmbyServerConfig {
         id: "emby-img-1".into(),
         name: "MockEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -449,6 +452,7 @@ async fn test_grouped_series_webhook_drills_down_with_homogeneous_and_mixed_cons
     let srv = EmbyServerConfig {
         id: "emby-group-1".into(),
         name: "MockEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -743,6 +747,7 @@ async fn test_emby_season_non_contiguous_drilldown_and_hardening() {
     let srv = EmbyServerConfig {
         id: "emby-season-hardening".into(),
         name: "MockEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -998,6 +1003,7 @@ async fn enrich_emby_media_card_rejects_malformed_series_ids_without_outbound_re
     let srv = EmbyServerConfig {
         id: "emby-validate-series-id".into(),
         name: "MockEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -1117,6 +1123,7 @@ async fn force_refresh_single_server_skips_invalid_item_ids() {
     let srv = EmbyServerConfig {
         id: "emby-refresh-validate".into(),
         name: "MockEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),
@@ -1199,6 +1206,7 @@ async fn force_refresh_single_server_distinguishes_scan_files_and_refresh_metada
     let srv = EmbyServerConfig {
         id: "emby-modes".into(),
         name: "MockEmby".into(),
+        server_type: crate::models::MediaServerType::Emby,
         enabled: true,
         host: format!("http://{}", addr),
         public_host: String::new(),

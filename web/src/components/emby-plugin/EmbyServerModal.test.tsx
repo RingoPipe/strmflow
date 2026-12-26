@@ -99,7 +99,7 @@ describe('EmbyServerModal', () => {
     expect(washSwitch).toHaveAttribute('aria-checked', 'false');
 
     // Select second task and customize Emby dir to generate a path rule
-    const taskSelect = within(dialog).getByRole('combobox');
+    const taskSelect = within(dialog).getAllByRole('combobox')[1];
     await user.selectOptions(taskSelect, 't2');
     const embyDirInput = within(dialog).getByPlaceholderText('Emby 目录');
     await user.clear(embyDirInput);
@@ -192,5 +192,19 @@ describe('EmbyServerModal', () => {
     expect(pill).toBeDisabled();
     await user.click(pill);
     expect(onSelectLibraryLocation).not.toHaveBeenCalled();
+  });
+
+  it('switches to Jellyfin dialect, updates dialog title, and disables StrmAssistant subtitle sync', async () => {
+    const user = userEvent.setup();
+    renderModal({ idx: -1, tasks: [] });
+
+    const dialog = await screen.findByRole('dialog', { name: '添加 Emby 服务器' });
+    const typeSelect = within(dialog).getByLabelText('服务器类型');
+    await user.selectOptions(typeSelect, 'jellyfin');
+
+    expect(await screen.findByRole('dialog', { name: '添加 Jellyfin 服务器' })).toBeInTheDocument();
+    const subSwitch = within(dialog).getByRole('switch', { name: '神医单集外挂字幕' });
+    expect(subSwitch).toBeDisabled();
+    expect(within(dialog).getByText(/外挂字幕同步仅适用于 Emby/)).toBeInTheDocument();
   });
 });

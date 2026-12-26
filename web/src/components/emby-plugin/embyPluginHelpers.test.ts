@@ -46,6 +46,7 @@ describe('embyPluginHelpers', () => {
     expect(primary).toEqual({
       id: 'emby-1700000000000',
       name: '主 Emby',
+      server_type: 'emby',
       enabled: true,
       host: 'http://127.0.0.1:8096',
       public_host: '',
@@ -116,6 +117,8 @@ describe('embyPluginHelpers', () => {
     expect(hidden).toEqual({
       baseUrl: 'https://strm.example.com/api/webhook/emby',
       inboundUrl: `https://strm.example.com/api/webhook/emby?token=${HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER}`,
+      jellyfinBaseUrl: 'https://strm.example.com/api/webhook/jellyfin',
+      jellyfinInboundUrl: `https://strm.example.com/api/webhook/jellyfin?token=${HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER}`,
       hasVisibleSecret: false,
     });
 
@@ -123,6 +126,8 @@ describe('embyPluginHelpers', () => {
     expect(visible).toEqual({
       baseUrl: 'http://localhost:8080/api/webhook/emby',
       inboundUrl: 'http://localhost:8080/api/webhook/emby?token=abc%2B123',
+      jellyfinBaseUrl: 'http://localhost:8080/api/webhook/jellyfin',
+      jellyfinInboundUrl: 'http://localhost:8080/api/webhook/jellyfin?token=abc%2B123',
       hasVisibleSecret: true,
     });
 
@@ -136,6 +141,9 @@ describe('embyPluginHelpers', () => {
       baseUrl: 'https://strm.example.com/api/webhook/emby',
       inboundUrl:
         'https://strm.example.com/api/webhook/emby?token=secret-1&server_id=emby%2Fnode%202',
+      jellyfinBaseUrl: 'https://strm.example.com/api/webhook/jellyfin',
+      jellyfinInboundUrl:
+        'https://strm.example.com/api/webhook/jellyfin?token=secret-1&server_id=emby%2Fnode%202',
       hasVisibleSecret: true,
     });
 
@@ -148,6 +156,8 @@ describe('embyPluginHelpers', () => {
     expect(hiddenWithServerId).toEqual({
       baseUrl: 'https://strm.example.com/api/webhook/emby',
       inboundUrl: `https://strm.example.com/api/webhook/emby?token=${HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER}&server_id=emby-2`,
+      jellyfinBaseUrl: 'https://strm.example.com/api/webhook/jellyfin',
+      jellyfinInboundUrl: `https://strm.example.com/api/webhook/jellyfin?token=${HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER}&server_id=emby-2`,
       hasVisibleSecret: false,
     });
   });
@@ -174,12 +184,14 @@ describe('embyPluginHelpers', () => {
       {
         serverId: 'emby-1',
         serverName: '主 Emby',
+        serverType: 'emby',
         enabled: true,
         inboundUrl: 'https://strm.example.com/api/webhook/emby?token=tok&server_id=emby-1',
       },
       {
         serverId: 'emby-2',
         serverName: 'Emby 从节点',
+        serverType: 'emby',
         enabled: false,
         inboundUrl: 'https://strm.example.com/api/webhook/emby?token=tok&server_id=emby-2',
       },
