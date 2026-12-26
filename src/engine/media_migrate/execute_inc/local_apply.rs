@@ -1,5 +1,7 @@
 use super::super::execute_fm::{regenerate_folder_strms_sync, regenerate_single_file_strm_sync};
-use super::super::fs_move::{move_local_folder_tree, move_single_video_paired_local_files};
+use super::super::fs_move::{
+    move_local_folder_tree, move_single_video_paired_local_files, LocalMoveOptions,
+};
 use super::super::types::{LocalMoveConflictPolicy, NonTaskStrmMode, ResolvedTaskBinding};
 use crate::engine::overlay::ResolvedCloudChange;
 use crate::engine::SyncCoordinator;
@@ -7,7 +9,6 @@ use crate::job_control::JobControl;
 use crate::models::CloudNode;
 use anyhow::Result;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn apply_direct_binding_move(
     coord: &SyncCoordinator,
     src_b: &ResolvedTaskBinding,
@@ -46,29 +47,13 @@ pub(super) async fn apply_direct_binding_move(
     let dst_cloud = ch.new_path.clone().unwrap_or_default();
 
     tokio::task::spawn_blocking(move || -> Result<(usize, usize)> {
+        let move_opts = LocalMoveOptions::new(policy, NonTaskStrmMode::RegenerateByTask, "", "");
         let counts = if is_dir {
-            move_local_folder_tree(
-                &src_l,
-                &dst_l,
-                &src_root,
-                policy,
-                NonTaskStrmMode::RegenerateByTask,
-                "",
-                "",
-            )?
+            move_local_folder_tree(&src_l, &dst_l, &src_root, move_opts)?
         } else {
             let sp = src_l.parent().unwrap_or(&src_root);
             let dp = dst_l.parent().unwrap_or(&dst_l);
-            move_single_video_paired_local_files(
-                sp,
-                dp,
-                &old_name,
-                &src_root,
-                policy,
-                NonTaskStrmMode::RegenerateByTask,
-                "",
-                "",
-            )?
+            move_single_video_paired_local_files(sp, dp, &old_name, &src_root, move_opts)?
         };
         let regen = if is_dir {
             regenerate_folder_strms_sync(&dst_b_clone, &subtree_files)
@@ -114,29 +99,13 @@ pub(super) async fn apply_intra_task_meta_only_move(
     let is_dir = ch.is_dir;
 
     tokio::task::spawn_blocking(move || -> Result<usize> {
+        let move_opts = LocalMoveOptions::new(policy, NonTaskStrmMode::MetaOnly, "", "");
         let counts = if is_dir {
-            move_local_folder_tree(
-                &src_l,
-                &dst_l,
-                &src_root,
-                policy,
-                NonTaskStrmMode::MetaOnly,
-                "",
-                "",
-            )?
+            move_local_folder_tree(&src_l, &dst_l, &src_root, move_opts)?
         } else {
             let sp = src_l.parent().unwrap_or(&src_root);
             let dp = dst_l.parent().unwrap_or(&dst_l);
-            move_single_video_paired_local_files(
-                sp,
-                dp,
-                &old_name,
-                &src_root,
-                policy,
-                NonTaskStrmMode::MetaOnly,
-                "",
-                "",
-            )?
+            move_single_video_paired_local_files(sp, dp, &old_name, &src_root, move_opts)?
         };
         Ok(counts.moved_meta_files)
     })

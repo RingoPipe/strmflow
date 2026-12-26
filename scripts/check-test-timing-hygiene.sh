@@ -82,6 +82,11 @@ scan_file() {
 
 scan_root() {
   root_dir="$1"
+  if [ ! -d "$root_dir" ]; then
+    printf '[FAIL] Target root directory not found: %s\n' "$root_dir" >&2
+    return 1
+  fi
+
   file_list="$(mktemp)"
   trap 'rm -f "$file_list"' EXIT HUP INT TERM
 
@@ -106,6 +111,11 @@ scan_root() {
 
   rm -f "$file_list"
   trap - EXIT HUP INT TERM
+
+  if [ "$checked" -eq 0 ]; then
+    printf '[FAIL] No Rust files found under %s/src or %s/tests.\n' "$root_dir" "$root_dir" >&2
+    return 1
+  fi
 
   if [ "$failures" -gt 0 ]; then
     printf '\n[FAIL] Test timing hygiene check found violations in %d file(s) across %d Rust file(s).\n' \
@@ -159,12 +169,18 @@ run_self_test() {
   assert_snippet_fails "$tmp_file" 'assert!(started.elapsed() < Duration::from_millis(300));' || failures=$((failures + 1))
   assert_snippet_fails "$tmp_file" 'assert!(elapsed <= Duration::from_millis(550));' || failures=$((failures + 1))
   assert_snippet_fails "$tmp_file" 'assert!(elapsed < std::time::Duration::from_millis(1500));' || failures=$((failures + 1))
+  assert_snippet_fails "$tmp_file" 'assert!(elapsed < tokio::time::Duration::from_millis(1_500));' || failures=$((failures + 1))
   assert_snippet_fails "$tmp_file" 'let req = client.get(url).timeout(Duration::from_millis(50));' || failures=$((failures + 1))
   assert_snippet_fails "$tmp_file" 'let cli = Client::builder().read_timeout(Duration::from_millis(120)).build();' || failures=$((failures + 1))
   assert_snippet_fails "$tmp_file" 'let cli = Client::builder().connect_timeout(Duration::from_millis(100)).build();' || failures=$((failures + 1))
 
   rm -f "$tmp_file"
   trap - EXIT HUP INT TERM
+
+  if scan_root "/nonexistent-strmflow-timing-dir-$$" >/dev/null 2>&1; then
+    printf '[FAIL] Self-test expected scan_root to reject nonexistent directory\n' >&2
+    failures=$((failures + 1))
+  fi
 
   if [ "$failures" -gt 0 ]; then
     printf '[FAIL] %d timing-hygiene self-test case(s) failed.\n' "$failures" >&2
@@ -193,6 +209,11 @@ case "$1" in
       exit 1
     fi
     run_self_test
+    ;;
+  -*)
+    printf '[FAIL] Unknown option: %s\n' "$1" >&2
+    print_usage
+    exit 1
     ;;
   *)
     if [ $# -ne 1 ]; then

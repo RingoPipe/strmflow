@@ -46,7 +46,7 @@ pub(in super::super) async fn apply_committed_task_local_changes(
             std::mem::take(&mut local_out.plan.pending_strm_deletes),
             std::mem::take(&mut local_out.plan.pending_meta_deletes),
             LocalDeleteConfig {
-                meta_exts: local_out.rules.meta_exts.clone(),
+                meta_exts: std::mem::take(&mut local_out.rules.meta_exts),
                 protect_subs: task.protect_subtitles_on_delete,
                 direct_fastpath: task.direct_folder_delete_fastpath,
                 enable_gc: task.enable_paired_orphan_gc,

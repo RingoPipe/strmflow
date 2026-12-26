@@ -1,5 +1,5 @@
 use super::super::plan::match_cloud_path_to_task;
-use super::super::stash::create_pending_cross_drive_stash;
+use super::super::stash::{create_pending_cross_drive_stash, PendingStashInput};
 use super::super::strm_rewrite::{is_video_file_for_task, task_video_ext_set};
 use super::super::types::MigratedChangeSet;
 use super::has_surviving_sibling;
@@ -116,11 +116,13 @@ pub(in crate::engine) async fn stash_incremental_removed_changes(
             coord,
             cfg,
             &src_b,
-            &ch.file_id,
-            ch.is_dir,
-            &ch.old_name,
-            &subtree,
-            src_b.task.protect_subtitles_on_delete,
+            PendingStashInput {
+                file_id: &ch.file_id,
+                is_dir: ch.is_dir,
+                item_name: &ch.old_name,
+                subtree_files: &subtree,
+                protect_subtitles: src_b.task.protect_subtitles_on_delete,
+            },
         )
         .await?
         {

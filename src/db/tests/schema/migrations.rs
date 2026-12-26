@@ -420,3 +420,168 @@ fn test_v7_database_upgrades_to_v8_preserving_google_drive_rows_with_provider_de
     );
     assert_eq!(drive.provider_config_json, "{}");
 }
+
+#[test]
+fn test_backfill_media_activity_prefixes_skips_and_600_row_cap() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("backfill_edges.db");
+
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+
+        // Seed history with dry_run, corrupt JSON, unknown prefix, all 5 valid prefixes, and >600 rows.
+        let dry_run_stats = SyncExecutionStats {
+            task_id: "t-dry".into(),
+            task_name: "DryRun".into(),
+            dry_run: true,
+            sample_actions: vec!["[+STRM] /Shows/Dry/S01E01.strm".into()],
+            ..Default::default()
+        };
+        conn.execute(
+            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                "2026-01-01T00:00:00Z",
+                "t-dry",
+                serde_json::to_string(&dry_run_stats).unwrap()
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["2026-01-01T00:00:01Z", "t-bad", "{not-valid-json"],
+        )
+        .unwrap();
+
+        let mixed_stats = SyncExecutionStats {
+            task_id: "t-mix".into(),
+            task_name: "Mixed".into(),
+            dry_run: false,
+            meta_deleted_or_gc: 7,
+            sample_actions: vec![
+                "[UNKNOWN] /Shows/Ignore.strm".into(),
+                "[+STRM] /Shows/A/S01E01.strm".into(),
+                "[-STRM] /Shows/A/S01E02.strm".into(),
+                "[-目录] /Shows/OldDir (-3 STRM)".into(),
+                "[整目录删除] /Shows/WholeDir".into(),
+                "[同名保护] /Shows/A/S01E03.strm".into(),
+            ],
+            ..Default::default()
+        };
+        conn.execute(
+            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                "2026-01-01T00:00:02Z",
+                "t-mix",
+                serde_json::to_string(&mixed_stats).unwrap()
+            ],
+        )
+        .unwrap();
+
+        // Reset user_version to 2 so v3 backfill runs on reopen.
+        conn.execute_batch("DELETE FROM media_activity; PRAGMA user_version = 2;")
+            .unwrap();
+    }
+
+    let db = Database::open(&db_path).unwrap().blocking();
+    let all = db
+        .list_media_activities(&["added", "deleted", "folder_deleted", "spared"], 100)
+        .unwrap();
+    assert_eq!(all.len(), 5);
+
+    let added = all.iter().find(|r| r.action == "added").unwrap();
+    assert_eq!(added.rel_path, "/Shows/A/S01E01.strm");
+    assert_eq!(added.meta_gc_count, 0);
+
+    let deleted = all.iter().find(|r| r.action == "deleted").unwrap();
+    assert_eq!(deleted.rel_path, "/Shows/A/S01E02.strm");
+    assert_eq!(deleted.meta_gc_count, 7);
+
+    let folder_paths: Vec<&str> = all
+        .iter()
+        .filter(|r| r.action == "folder_deleted")
+        .map(|r| r.rel_path.as_str())
+        .collect();
+    assert!(folder_paths.contains(&"/Shows/OldDir"));
+    assert!(folder_paths.contains(&"/Shows/WholeDir"));
+
+    let spared = all.iter().find(|r| r.action == "spared").unwrap();
+    assert_eq!(spared.rel_path, "/Shows/A/S01E03.strm");
+
+    // Non-empty media_activity skips backfill even when re-triggered at v2.
+    {
+        let mut conn = db.inner.writer.lock();
+        conn.execute_batch("PRAGMA user_version = 2;").unwrap();
+        let extra = SyncExecutionStats {
+            task_id: "t-extra".into(),
+            task_name: "Extra".into(),
+            sample_actions: vec!["[+STRM] /Shows/ShouldNotAppear.strm".into()],
+            ..Default::default()
+        };
+        conn.execute(
+            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                "2026-01-01T00:00:03Z",
+                "t-extra",
+                serde_json::to_string(&extra).unwrap()
+            ],
+        )
+        .unwrap();
+        Database::migrate_on_conn(&mut conn).unwrap();
+    }
+    let after_skip = db
+        .list_media_activities(&["added", "deleted", "folder_deleted", "spared"], 100)
+        .unwrap();
+    assert_eq!(after_skip.len(), 5);
+
+    // Clearing media_activity and seeding >600 actions caps backfill at the newest 600 rows.
+    {
+        let mut conn = db.inner.writer.lock();
+        conn.execute_batch("DELETE FROM media_activity; DELETE FROM sync_history;")
+            .unwrap();
+        let actions: Vec<String> = (0..625)
+            .map(|i| format!("[+STRM] /Cap/Item{:04}.strm", i))
+            .collect();
+        let bulk = SyncExecutionStats {
+            task_id: "t-cap".into(),
+            task_name: "Cap".into(),
+            sample_actions: actions,
+            ..Default::default()
+        };
+        conn.execute(
+            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                "2026-01-02T00:00:00Z",
+                "t-cap",
+                serde_json::to_string(&bulk).unwrap()
+            ],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA user_version = 2;").unwrap();
+        Database::migrate_on_conn(&mut conn).unwrap();
+    }
+    let capped = db.list_media_activities(&["added"], 1000).unwrap();
+    assert_eq!(capped.len(), 600);
+    assert_eq!(capped[0].rel_path, "/Cap/Item0624.strm");
+    assert_eq!(capped[599].rel_path, "/Cap/Item0025.strm");
+}
+
+#[test]
+fn test_run_migrations_empty_slice_and_idempotent_rerun() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    assert_eq!(read_user_version(&conn), 0);
+
+    // Empty migrations list succeeds on version 0 and rejects version > 0.
+    Database::run_migrations(&mut conn, &[]).unwrap();
+    assert_eq!(read_user_version(&conn), 0);
+
+    conn.execute_batch("PRAGMA user_version = 1;").unwrap();
+    assert!(Database::run_migrations(&mut conn, &[]).is_err());
+
+    // Full migration followed by idempotent rerun preserves SCHEMA_VERSION.
+    conn.execute_batch("PRAGMA user_version = 0;").unwrap();
+    assert!(Database::migrate_on_conn(&mut conn).unwrap());
+    assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+    assert!(Database::migrate_on_conn(&mut conn).unwrap());
+    assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+}

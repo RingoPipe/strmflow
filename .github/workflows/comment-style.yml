@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Run comment-style script self-test
         run: sh scripts/check-comment-style.sh --self-test
@@ -41,11 +42,12 @@ jobs:
 
       - name: Check added lines in push diff
         if: github.event_name == 'push'
+        shell: bash
         env:
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.sha }}
         run: |
-          set -eu
+          set -euo pipefail
           ZERO_SHA="0000000000000000000000000000000000000000"
           RANGE=""
           if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$ZERO_SHA" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then

@@ -18,7 +18,7 @@ pub(in super::super) fn photo_extension_for_content_type(content_type: &str) -> 
     }
 }
 
-pub(super) fn build_telegram_photo_multipart(
+pub(in super::super) fn build_telegram_photo_multipart(
     boundary: &str,
     target: &ResolvedTelegramTarget,
     photo: &TelegramPhotoPayload<'_>,

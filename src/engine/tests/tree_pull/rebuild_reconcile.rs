@@ -917,3 +917,315 @@ async fn test_reconcile_tree_rebuild_window_no_split_brain_on_failure_and_atomic
         "tok_150"
     );
 }
+
+#[tokio::test]
+async fn test_commit_tree_pull_window_handles_fetch_error_and_empty_non_deferred_token_bump() {
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("win_err_empty.db")).unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_win_edge".into(),
+        drive_name: "WinEdgeDrive".into(),
+        account_id: "acc1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let lock = coord.lock_for_drive("drv_win_edge");
+    let _guard = lock.lock().await;
+
+    // Non-fatal window fetch error logs WARN and preserves start_page_token.
+    let err_outcome = coord
+        .commit_tree_pull_window_locked(
+            drive.clone(),
+            Instant::now(),
+            "tok_100".into(),
+            false,
+            Err(anyhow::anyhow!("transient network failure")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(err_outcome.window_change_count, 0);
+    assert_eq!(err_outcome.drive.start_page_token, "tok_100");
+    assert!(coord
+        .get_buffered_logs()
+        .iter()
+        .any(|ev| ev.level == "WARN" && ev.scope == "TreeSync"));
+
+    // Empty change list with defer_window_token = false advances start_page_token directly.
+    let bump_outcome = coord
+        .commit_tree_pull_window_locked(
+            drive,
+            Instant::now(),
+            "tok_100".into(),
+            false,
+            Ok(("tok_200".into(), Vec::new())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bump_outcome.window_change_count, 0);
+    assert!(bump_outcome.pending_window_token.is_none());
+    assert_eq!(bump_outcome.drive.start_page_token, "tok_200");
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_reconcile_tasks_after_tree_rebuild_empty_tasks_mount_failures_and_cancel() {
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let allowed_dir = tmp_dir.path().join("allowed");
+    let mount_dir = allowed_dir.join("mount");
+    let strm_ok_dir = allowed_dir.join("strm_ok");
+    let strm_bad_dir = allowed_dir.join("strm_bad");
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::create_dir_all(&strm_ok_dir).unwrap();
+    std::fs::create_dir_all(&strm_bad_dir).unwrap();
+
+    let ok_sign = allowed_dir.join(".ok_sign");
+    let missing_sign = allowed_dir.join(".missing_sign");
+    std::fs::write(&ok_sign, "ok").unwrap();
+
+    let data_dir = tmp_dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let db = Database::open(&data_dir.join("reconcile_edge.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.mount_checks = vec![
+        CloudStatusRule {
+            id: "mc-ok".into(),
+            name: "OkMount".into(),
+            enabled: true,
+            sign_file: ok_sign.to_string_lossy().to_string(),
+            sign_file_url: String::new(),
+        },
+        CloudStatusRule {
+            id: "mc-bad".into(),
+            name: "BadMount".into(),
+            enabled: true,
+            sign_file: missing_sign.to_string_lossy().to_string(),
+            sign_file_url: String::new(),
+        },
+    ];
+    db.save_config(&cfg).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_rec_edge".into(),
+        drive_name: "RecEdgeDrive".into(),
+        account_id: "acc1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
+    };
+    let nodes = vec![
+        CloudNode {
+            id: "drv_rec_edge".into(),
+            drive_id: "drv_rec_edge".into(),
+            parent_id: String::new(),
+            name: "RecEdgeDrive".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "dir_movies".into(),
+            drive_id: "drv_rec_edge".into(),
+            parent_id: "drv_rec_edge".into(),
+            name: "Movies".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "file_m1".into(),
+            drive_id: "drv_rec_edge".into(),
+            parent_id: "dir_movies".into(),
+            name: "Movie1.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1024,
+            md5_checksum: "m1".into(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+    ];
+    db.upsert_account(&make_test_sa_account("acc1", "proj1", true))
+        .await
+        .unwrap();
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(&drive, &nodes).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_allowed_local_roots(vec![allowed_dir]);
+
+    let make_outcome =
+        |token_before: &str, pending_tok: &str| crate::engine::tree_pull::TreeRebuildOutcome {
+            drive: drive.clone(),
+            token_before: token_before.to_string(),
+            window_change_count: 0,
+            needs_reconcile: false,
+            rclone_hints: Vec::new(),
+            changed_paths: Vec::new(),
+            has_unresolved_delete: false,
+            pending_window_token: Some(pending_tok.to_string()),
+            deferred_window_changes: Vec::new(),
+        };
+
+    let make_task = |id: &str, out_dir: &std::path::Path, mc_id: &str| {
+        let mut t = make_test_meta_task("drv_rec_edge", out_dir, &mount_dir);
+        t.id = id.into();
+        t.name = id.into();
+        t.cloud_monitor_path = "/RecEdgeDrive/Movies".into();
+        t.cloud_monitor_folder_id = "dir_movies".into();
+        t.mount_check_group_id = mc_id.into();
+        t.download_missing_meta = false;
+        t
+    };
+
+    let bad_task = make_task("t_bad_mount", &strm_bad_dir, "mc-bad");
+    let ok_task = make_task("t_ok_mount", &strm_ok_dir, "mc-ok");
+    db.upsert_task(&bad_task).await.unwrap();
+    db.upsert_task(&ok_task).await.unwrap();
+
+    // All-unhealthy mounts return false and keep pending_window_token deferred.
+    let (ok_all_bad, reports_bad, _) = coord
+        .reconcile_tasks_after_tree_rebuild(
+            "drv_rec_edge",
+            make_outcome("tok_100", "tok_150"),
+            vec![bad_task.clone()],
+            &cfg,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!ok_all_bad);
+    assert!(reports_bad.is_empty());
+    assert_eq!(
+        db.get_drive("drv_rec_edge")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_100"
+    );
+
+    // Mixed healthy + unhealthy mounts still reconcile healthy task while deferring token commit.
+    let (ok_mixed, reports_mixed, _) = coord
+        .reconcile_tasks_after_tree_rebuild(
+            "drv_rec_edge",
+            make_outcome("tok_100", "tok_150"),
+            vec![bad_task, ok_task.clone()],
+            &cfg,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!ok_mixed);
+    assert_eq!(reports_mixed.len(), 1);
+    assert!(strm_ok_dir.join("Movie1.strm").exists());
+    assert_eq!(
+        db.get_drive("drv_rec_edge")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_100"
+    );
+
+    // Pre-cancelled JobControl bails immediately without committing pending_window_token.
+    let cancelled = crate::job_control::JobControl::new();
+    cancelled.cancel();
+    let cancel_err = coord
+        .reconcile_tasks_after_tree_rebuild(
+            "drv_rec_edge",
+            make_outcome("tok_100", "tok_150"),
+            vec![ok_task],
+            &cfg,
+            Some(&cancelled),
+        )
+        .await
+        .expect_err("pre-cancelled parent_ctrl must bail");
+    assert!(cancel_err.to_string().contains("任务已取消"));
+    assert_eq!(
+        db.get_drive("drv_rec_edge")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_100"
+    );
+
+    // Empty tasks commits deferred pending_window_token unlocked and returns true.
+    let (ok_empty, reports_empty, _) = coord
+        .reconcile_tasks_after_tree_rebuild(
+            "drv_rec_edge",
+            make_outcome("tok_100", "tok_150"),
+            Vec::new(),
+            &cfg,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(ok_empty);
+    assert!(reports_empty.is_empty());
+    assert_eq!(
+        db.get_drive("drv_rec_edge")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_150"
+    );
+
+    coord.shutdown_log_writer().await;
+}

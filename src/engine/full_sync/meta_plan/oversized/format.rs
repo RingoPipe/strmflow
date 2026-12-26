@@ -12,10 +12,7 @@ pub(super) fn format_oversized_skip_sample_action(
     limit_mb: u64,
 ) -> String {
     let size_mb = file_size as f64 / (1024.0 * 1024.0);
-    format!(
-        "[跳过超大元数据] {} ({:.1} MB > {} MB)",
-        rel_path, size_mb, limit_mb
-    )
+    format!("[跳过超大元数据] {rel_path} ({size_mb:.1} MB > {limit_mb} MB)")
 }
 
 pub(super) fn resolve_oversized_item_key(file_id: &str, rel_path: &str) -> String {

@@ -215,3 +215,149 @@ fn optimize_deep_refresh_paths_respects_protected_root_and_normalizes_backslashe
         ]
     );
 }
+
+#[test]
+fn optimize_downstream_events_handles_empty_input() {
+    assert!(optimize_downstream_events(&[], &[]).is_empty());
+    assert!(optimize_deep_refresh_paths(&HashSet::new(), &[]).is_empty());
+}
+
+#[test]
+fn dedup_events_preserves_existing_dir_and_cloud_path_and_normalizes_backslashes() {
+    let events = vec![
+        mk_event(
+            "create",
+            "folder",
+            true,
+            r"Show\Season 1\",
+            r"\Media\Show\Season 1\",
+        ),
+        mk_event(
+            "create",
+            "strm",
+            false,
+            "Other/Path",
+            "/Media/Show/Season 1",
+        ),
+    ];
+    let deduped = dedup_events(&events);
+    assert_eq!(deduped.len(), 1);
+    assert!(deduped[0].is_dir);
+    assert_eq!(deduped[0].media_kind, "folder");
+    assert_eq!(deduped[0].cloud_rel_path, "Show/Season 1");
+    assert_eq!(deduped[0].local_path, "/Media/Show/Season 1");
+}
+
+#[test]
+fn suppress_sibling_metadata_keeps_folder_metadata_and_unrelated_dirs() {
+    let events = vec![
+        mk_event("create", "strm", false, "A/ep1.strm", "/Media/A/ep1.strm"),
+        mk_event("create", "metadata", false, "A/ep1.nfo", "/Media/A/ep1.nfo"),
+        mk_event(
+            "create",
+            "metadata",
+            true,
+            "A/extrafanart",
+            "/Media/A/extrafanart",
+        ),
+        mk_event(
+            "create",
+            "metadata",
+            false,
+            "B/poster.jpg",
+            "/Media/B/poster.jpg",
+        ),
+    ];
+    let out = optimize_downstream_events(&events, &["/Media".to_string()]);
+    let paths: Vec<&str> = out.iter().map(|e| e.local_path.as_str()).collect();
+    assert!(paths.contains(&"/Media/A/ep1.strm"));
+    assert!(paths.contains(&"/Media/A/extrafanart"));
+    assert!(paths.contains(&"/Media/B/poster.jpg"));
+    assert!(!paths.contains(&"/Media/A/ep1.nfo"));
+}
+
+#[test]
+fn collapse_bulk_creates_preserves_cloud_parent_and_dedups_existing_folder() {
+    let protected = build_protected_set(&["/Media".to_string()]);
+    let creates = vec![
+        mk_event("create", "folder", true, "Show/S1", "/Media/Show/S1"),
+        mk_event(
+            "create",
+            "strm",
+            false,
+            "Show/S1/ep1.strm",
+            "/Media/Show/S1/ep1.strm",
+        ),
+        mk_event(
+            "create",
+            "strm",
+            false,
+            "Show/S1/ep2.strm",
+            "/Media/Show/S1/ep2.strm",
+        ),
+        mk_event(
+            "create",
+            "strm",
+            false,
+            "Show/S1/ep3.strm",
+            "/Media/Show/S1/ep3.strm",
+        ),
+        mk_event(
+            "create",
+            "strm",
+            false,
+            "Show/S2/ep1.strm",
+            "/Media/Show/S2/ep1.strm",
+        ),
+        mk_event(
+            "create",
+            "strm",
+            false,
+            "Show/S2/ep2.strm",
+            "/Media/Show/S2/ep2.strm",
+        ),
+        mk_event(
+            "create",
+            "strm",
+            false,
+            "Show/S2/ep3.strm",
+            "/Media/Show/S2/ep3.strm",
+        ),
+    ];
+    let out = collapse_bulk_creates(creates, &protected);
+    assert_eq!(out.len(), 2);
+    assert!(out.iter().all(|e| e.is_dir));
+    assert_eq!(out[0].local_path, "/Media/Show/S1");
+    assert_eq!(out[1].local_path, "/Media/Show/S2");
+    assert_eq!(out[1].cloud_rel_path, "Show/S2");
+}
+
+#[test]
+fn optimize_deep_refresh_paths_dedups_before_counting_collapse_threshold() {
+    let paths: HashSet<String> = [
+        "/Media/Show/ep1.strm",
+        "/Media/Show/ep1.strm/",
+        r"\Media\Show\ep1.strm",
+        "/Media/Show/ep2.strm",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let kept = optimize_deep_refresh_paths(&paths, &["/Media".to_string()]);
+    assert_eq!(
+        kept,
+        vec![
+            "/Media/Show/ep1.strm".to_string(),
+            "/Media/Show/ep2.strm".to_string(),
+        ]
+    );
+
+    // When "/" is explicitly present, it covers all descendant paths.
+    let mut with_root = paths;
+    with_root.insert("/".to_string());
+    assert_eq!(
+        optimize_deep_refresh_paths(&with_root, &["/Media".to_string()]),
+        vec!["/".to_string()]
+    );
+}

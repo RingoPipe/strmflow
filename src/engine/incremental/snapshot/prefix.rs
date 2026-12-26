@@ -78,3 +78,80 @@ pub(in crate::engine::incremental) fn collect_enabled_task_monitor_prefixes(
     }
     prefixes
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::TaskFolderMapping;
+
+    #[test]
+    fn has_monitor_prefix_strictly_inside_checks_path_segment_boundaries() {
+        let prefixes = vec![
+            "/Drive/Movies/Action".to_string(),
+            "/Drive/Movies2".to_string(),
+        ];
+
+        assert!(has_monitor_prefix_strictly_inside("", &prefixes));
+        assert!(has_monitor_prefix_strictly_inside("/", &prefixes));
+        assert!(has_monitor_prefix_strictly_inside(
+            "/Drive/Movies",
+            &prefixes
+        ));
+        assert!(has_monitor_prefix_strictly_inside(
+            "/Drive/Movies/",
+            &prefixes
+        ));
+        assert!(!has_monitor_prefix_strictly_inside(
+            "/Drive/Movies/Action",
+            &prefixes
+        ));
+        assert!(!has_monitor_prefix_strictly_inside(
+            "/Drive/Movies/Action/2024",
+            &prefixes
+        ));
+        assert!(!has_monitor_prefix_strictly_inside("/Drive/Mov", &prefixes));
+        assert!(!has_monitor_prefix_strictly_inside("", &[]));
+    }
+
+    #[test]
+    fn collect_enabled_task_monitor_prefixes_skips_disabled_and_deduplicates() {
+        let t1 = SyncTask {
+            enabled: true,
+            folder_mappings: vec![
+                TaskFolderMapping {
+                    cloud_path: "/Movies".to_string(),
+                    ..Default::default()
+                },
+                TaskFolderMapping {
+                    cloud_path: "/Movies/".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let t2 = SyncTask {
+            enabled: false,
+            folder_mappings: vec![TaskFolderMapping {
+                cloud_path: "/TV".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let t3 = SyncTask {
+            enabled: true,
+            folder_mappings: vec![TaskFolderMapping {
+                cloud_path: "/Anime".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let prefixes = collect_enabled_task_monitor_prefixes("MyDrive", &[t1, t2, t3]);
+        assert_eq!(prefixes.len(), 2);
+        assert!(prefixes.iter().any(|p| p.ends_with("/Movies")));
+        assert!(prefixes.iter().any(|p| p.ends_with("/Anime")));
+        assert!(!prefixes.iter().any(|p| p.ends_with("/TV")));
+    }
+}

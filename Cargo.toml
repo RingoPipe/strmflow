@@ -16,6 +16,7 @@ crc32fast = "1.4"
 flate2 = "1.0"
 futures = "0.3"
 hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 md-5 = "0.10"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }

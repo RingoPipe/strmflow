@@ -41,20 +41,28 @@ impl UpdateManager {
         docker::is_running_in_docker()
     }
 
-    pub(in crate::updater) async fn detect_capability(&self, cfg: &AppConfig) -> UpdateCapability {
-        let in_docker = self.is_running_in_docker();
-        let docker_runtime = self.probe_docker_runtime_if_in_docker(in_docker).await;
-        if docker_runtime.is_some() {
+    fn classify_capability(
+        has_docker_runtime: bool,
+        in_docker: bool,
+        cfg: &AppConfig,
+    ) -> UpdateCapability {
+        if has_docker_runtime {
             UpdateCapability::DockerSocket
         } else if in_docker {
-            if !cfg.update.watchtower_url.trim().is_empty() {
-                UpdateCapability::WatchtowerApi
-            } else {
+            if cfg.update.watchtower_url.trim().is_empty() {
                 UpdateCapability::DockerManual
+            } else {
+                UpdateCapability::WatchtowerApi
             }
         } else {
             UpdateCapability::NativeBinary
         }
+    }
+
+    pub(in crate::updater) async fn detect_capability(&self, cfg: &AppConfig) -> UpdateCapability {
+        let in_docker = self.is_running_in_docker();
+        let docker_runtime = self.probe_docker_runtime_if_in_docker(in_docker).await;
+        Self::classify_capability(docker_runtime.is_some(), in_docker, cfg)
     }
 
     pub fn should_notify_for(&self, key: &str) -> bool {
@@ -98,17 +106,7 @@ impl UpdateManager {
             &runtime_channel,
         );
 
-        let capability = if docker_runtime.is_some() {
-            UpdateCapability::DockerSocket
-        } else if in_docker {
-            if !cfg.update.watchtower_url.trim().is_empty() {
-                UpdateCapability::WatchtowerApi
-            } else {
-                UpdateCapability::DockerManual
-            }
-        } else {
-            UpdateCapability::NativeBinary
-        };
+        let capability = Self::classify_capability(docker_runtime.is_some(), in_docker, cfg);
 
         let container_image = docker_runtime.as_ref().map(|r| r.current_image.clone());
         let target_image = container_image

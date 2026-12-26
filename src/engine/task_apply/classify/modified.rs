@@ -57,12 +57,9 @@ pub(super) async fn classify_modified_change(
         let cloud_unchanged = !node.md5_checksum.is_empty()
             && node.md5_checksum == ch.old_md5
             && node.size == ch.old_size;
-        let local_exists = if cloud_unchanged {
-            tokio::fs::try_exists(&local_meta).await.unwrap_or(false)
-        } else {
-            false
-        };
-        if !(local_exists && cloud_unchanged) {
+        let skip_unchanged_local =
+            cloud_unchanged && tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
+        if !skip_unchanged_local {
             plan.create_candidates.push(CreateCandidate {
                 node: node.clone(),
                 full_cloud_path: ch.new_path.clone().unwrap_or_default(),

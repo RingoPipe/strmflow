@@ -53,7 +53,7 @@ pub(super) async fn download_text_with_limit_cancellable(
     loop {
         let next = tokio::select! {
             biased;
-            _ = wait_shutdown_signal(shutdown_rx) => {
+            () = wait_shutdown_signal(shutdown_rx) => {
                 bail!("服务正在关闭，已取消下载 {}", label);
             }
             chunk = stream.next() => chunk,
@@ -107,7 +107,7 @@ pub(super) async fn download_file_with_sha256_cancellable(
     loop {
         let next = tokio::select! {
             biased;
-            _ = wait_shutdown_signal(shutdown_rx) => {
+            () = wait_shutdown_signal(shutdown_rx) => {
                 bail!("服务正在关闭，已取消下载 {}", label);
             }
             chunk = stream.next() => chunk,

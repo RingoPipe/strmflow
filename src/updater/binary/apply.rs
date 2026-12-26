@@ -43,6 +43,57 @@ pub async fn apply_native_binary_update(
     .await
 }
 
+async fn fetch_update_responses(
+    client: &reqwest::Client,
+    validated_checksums_url: reqwest::Url,
+    validated_asset_url: reqwest::Url,
+    asset_name: &str,
+    shutdown_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<(String, reqwest::Response)> {
+    let sums_resp = tokio::select! {
+        biased;
+        () = wait_shutdown_signal(shutdown_rx) => {
+            bail!("服务正在关闭，已取消二进制自更新");
+        }
+        res = client.get(validated_checksums_url).send() => {
+            res.map_err(|e| super::super::format_request_error("下载 SHA256SUMS.txt 失败", e))?
+        }
+    };
+    if !sums_resp.status().is_success() {
+        bail!(
+            "下载 SHA256SUMS.txt 失败 (HTTP {})",
+            sums_resp.status().as_u16()
+        );
+    }
+    let sums_text = download_text_with_limit_cancellable(
+        sums_resp,
+        MAX_CHECKSUMS_BYTES,
+        "SHA256SUMS.txt",
+        shutdown_rx,
+    )
+    .await?;
+
+    let asset_resp = tokio::select! {
+        biased;
+        () = wait_shutdown_signal(shutdown_rx) => {
+            bail!("服务正在关闭，已取消二进制自更新");
+        }
+        res = client.get(validated_asset_url).send() => {
+            res.map_err(|e| {
+                super::super::format_request_error(&format!("下载更新包 {} 失败", asset_name), e)
+            })?
+        }
+    };
+    if !asset_resp.status().is_success() {
+        bail!(
+            "下载更新包 {} 失败 (HTTP {})",
+            asset_name,
+            asset_resp.status().as_u16()
+        );
+    }
+    Ok((sums_text, asset_resp))
+}
+
 pub async fn apply_native_binary_update_with_cancel(
     client: &reqwest::Client,
     policy: &OutboundPolicy,
@@ -75,47 +126,14 @@ pub async fn apply_native_binary_update_with_cancel(
 
     let current_exe = resolve_canonical_current_exe()?;
 
-    let sums_resp = tokio::select! {
-        biased;
-        _ = wait_shutdown_signal(&mut shutdown_rx) => {
-            bail!("服务正在关闭，已取消二进制自更新");
-        }
-        res = client.get(validated_checksums_url).send() => {
-            res.map_err(|e| super::super::format_request_error("下载 SHA256SUMS.txt 失败", e))?
-        }
-    };
-    if !sums_resp.status().is_success() {
-        bail!(
-            "下载 SHA256SUMS.txt 失败 (HTTP {})",
-            sums_resp.status().as_u16()
-        );
-    }
-    let sums_text = download_text_with_limit_cancellable(
-        sums_resp,
-        MAX_CHECKSUMS_BYTES,
-        "SHA256SUMS.txt",
+    let (sums_text, asset_resp) = fetch_update_responses(
+        client,
+        validated_checksums_url,
+        validated_asset_url,
+        asset_name,
         &mut shutdown_rx,
     )
     .await?;
-
-    let asset_resp = tokio::select! {
-        biased;
-        _ = wait_shutdown_signal(&mut shutdown_rx) => {
-            bail!("服务正在关闭，已取消二进制自更新");
-        }
-        res = client.get(validated_asset_url).send() => {
-            res.map_err(|e| {
-                super::super::format_request_error(&format!("下载更新包 {} 失败", asset_name), e)
-            })?
-        }
-    };
-    if !asset_resp.status().is_success() {
-        bail!(
-            "下载更新包 {} 失败 (HTTP {})",
-            asset_name,
-            asset_resp.status().as_u16()
-        );
-    }
 
     let safe_asset_name = Path::new(asset_name)
         .file_name()

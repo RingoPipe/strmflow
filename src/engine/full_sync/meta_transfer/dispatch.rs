@@ -224,11 +224,7 @@ pub(in crate::engine::full_sync) async fn download_meta_to_stage(
 
     let mut ready_moves: Vec<StagedMetaMove> = Vec::new();
     for (staged_idx, meta) in staged_meta.into_iter().enumerate() {
-        if let Some(ev) = dl_outcome
-            .events
-            .get_mut(staged_idx)
-            .and_then(|slot| slot.take())
-        {
+        if let Some(ev) = dl_outcome.events.get_mut(staged_idx).and_then(Option::take) {
             ready_moves.push(StagedMetaMove {
                 orig_idx: meta.orig_idx,
                 staged_path: meta.staged_path,

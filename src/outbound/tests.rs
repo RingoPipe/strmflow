@@ -943,3 +943,269 @@ async fn build_redirect_policy_blocks_ssrf_and_excessive_hops_while_allowing_saf
 
     server.abort();
 }
+
+#[test]
+fn http_origin_matches_handles_ports_casing_ipv6_whitespace_and_invalid_urls() {
+    // Equivalent origins with implicit vs explicit default ports and differing case/path/query.
+    for (a, b) in [
+        ("http://example.com/a", "http://example.com:80/b?x=1#frag"),
+        ("https://example.com/a", "https://example.com:443/b"),
+        ("HTTP://EXAMPLE.COM/a", "http://example.com/b"),
+        (
+            "  https://Example.Com:8443/path  ",
+            "https://example.com:8443/other",
+        ),
+        ("http://[::1]:8080/a", "http://[::1]:8080/b"),
+        ("http://[2001:DB8::1]/a", "http://[2001:db8::1]:80/b"),
+        ("https://user:pass@example.com/a", "https://example.com/b"),
+    ] {
+        assert!(
+            http_origin_matches(a, b),
+            "expected matching origins for {:?} and {:?}",
+            a,
+            b
+        );
+    }
+
+    // Mismatched scheme, port, host, non-HTTP schemes, and malformed/control-char URLs.
+    for (a, b) in [
+        ("http://example.com/a", "https://example.com/a"),
+        ("http://example.com:8080/a", "http://example.com:80/a"),
+        ("https://example.com:80/a", "http://example.com:80/a"),
+        ("https://a.example.com/a", "https://b.example.com/a"),
+        ("http://[::1]:8080/a", "http://[::1]:8081/a"),
+        ("ftp://example.com/a", "ftp://example.com/a"),
+        ("ws://example.com/a", "ws://example.com/a"),
+        ("", "http://example.com/a"),
+        ("   ", "   "),
+        ("not-a-url", "not-a-url"),
+        ("http://example.com\n/a", "http://example.com/a"),
+        ("http://example.com/a", "http://example.com/\ta"),
+    ] {
+        assert!(
+            !http_origin_matches(a, b),
+            "expected non-matching origins for {:?} and {:?}",
+            a,
+            b
+        );
+    }
+}
+
+#[test]
+fn ipv6_mapped_and_compatible_cidr_and_allowlist_boundary_checks() {
+    use super::allowlist::{matches_hostname, matches_ip_or_cidr, parse_allowlist_entry};
+    use super::ip::{classify_ip, is_blocked_metadata_hostname, IpClass};
+
+    // Strict mode: IPv4-mapped IPv6 matches an explicit IPv6 CIDR via the non-canonical fallback.
+    let v6_mapped_cidr =
+        OutboundPolicy::from_options(true, &["::ffff:192.168.1.0/120".to_string()]);
+    assert!(v6_mapped_cidr
+        .check_ip("::ffff:192.168.1.42".parse().unwrap(), None)
+        .is_ok());
+    assert!(v6_mapped_cidr
+        .check_ip("::ffff:192.168.2.42".parse().unwrap(), None)
+        .is_err());
+
+    // Deprecated IPv4-compatible IPv6 canonicalizes to IPv4 for private, loopback, metadata, and unspecified checks.
+    let strict_v4_allow = OutboundPolicy::from_options(true, &["192.168.1.0/24".to_string()]);
+    assert!(strict_v4_allow
+        .check_ip("::192.168.1.5".parse().unwrap(), None)
+        .is_ok());
+    assert!(strict_v4_allow
+        .check_ip("::10.0.0.1".parse().unwrap(), None)
+        .is_err());
+    assert!(strict_v4_allow
+        .check_ip("::127.0.0.1".parse().unwrap(), None)
+        .is_err());
+    assert!(strict_v4_allow
+        .check_ip("::169.254.169.254".parse().unwrap(), None)
+        .is_err());
+    assert!(strict_v4_allow
+        .check_ip("::0.0.0.2".parse().unwrap(), None)
+        .is_err());
+
+    // CIDR /1 boundaries, whitespace around '/', cross-family non-matching, and invalid dot-suffix wildcards.
+    let v4_half = parse_allowlist_entry(" 128.0.0.0 / 1 ").unwrap();
+    assert!(matches_ip_or_cidr(
+        std::slice::from_ref(&v4_half),
+        "192.168.1.1".parse().unwrap()
+    ));
+    assert!(!matches_ip_or_cidr(
+        std::slice::from_ref(&v4_half),
+        "10.0.0.1".parse().unwrap()
+    ));
+    assert!(!matches_ip_or_cidr(&[v4_half], "fd00::1".parse().unwrap()));
+
+    let v6_half = parse_allowlist_entry(" 8000:: / 1 ").unwrap();
+    assert!(matches_ip_or_cidr(
+        std::slice::from_ref(&v6_half),
+        "fd00::1".parse().unwrap()
+    ));
+    assert!(!matches_ip_or_cidr(
+        std::slice::from_ref(&v6_half),
+        "2001:db8::1".parse().unwrap()
+    ));
+    assert!(!matches_ip_or_cidr(
+        &[v6_half],
+        "192.168.1.1".parse().unwrap()
+    ));
+
+    assert_eq!(parse_allowlist_entry(".*.lan"), None);
+    assert_eq!(parse_allowlist_entry(".a*b.lan"), None);
+    let suffix = parse_allowlist_entry(".lan").unwrap();
+    assert!(!matches_hostname(&[suffix], ".lan"));
+
+    // Additional IPv4/IPv6 range edge boundaries and metadata hostname suffix boundaries.
+    for (raw, expected) in [
+        ("9.255.255.255", IpClass::Public),
+        ("10.255.255.255", IpClass::PrivateOrLocal),
+        ("11.0.0.0", IpClass::Public),
+        ("169.253.255.255", IpClass::Public),
+        ("169.255.0.0", IpClass::Public),
+        ("192.167.255.255", IpClass::Public),
+        ("192.169.0.0", IpClass::Public),
+        ("223.255.255.255", IpClass::Public),
+        ("fbff:ffff::1", IpClass::Public),
+        ("fe00::1", IpClass::Public),
+        ("fe7f::1", IpClass::Public),
+        ("ff00::", IpClass::Multicast),
+    ] {
+        assert_eq!(classify_ip(raw.parse().unwrap()), expected, "ip={}", raw);
+    }
+    assert!(!is_blocked_metadata_hostname("notmetadata.google.internal"));
+    assert!(!is_blocked_metadata_hostname("sub.metadata.aws.internal"));
+    assert!(!is_blocked_metadata_hostname("sub.metadata.azure.internal"));
+}
+
+#[test]
+fn validate_url_and_proxy_url_trailing_dot_and_socks5_ipv6_edge_cases() {
+    let default_policy = OutboundPolicy::default();
+    let strict_policy = OutboundPolicy::from_options(true, &[]);
+
+    for bad_url in [
+        "http://metadata.aws.internal./latest",
+        "http://metadata.azure.internal./metadata",
+        "http://.../",
+    ] {
+        assert!(
+            default_policy.validate_url(bad_url).is_err(),
+            "expected validate_url to reject {}",
+            bad_url
+        );
+    }
+
+    for bad_proxy in [
+        "http://.../",
+        "socks5://[::ffff:169.254.169.254]:1080",
+        "socks5h://[fd00:ec2::254]:1080",
+        "socks5://0.0.0.0:1080",
+        "socks5://metadata.google.internal.:1080",
+    ] {
+        assert!(
+            default_policy.validate_proxy_url(bad_proxy).is_err(),
+            "expected default validate_proxy_url to reject {}",
+            bad_proxy
+        );
+    }
+
+    // Strict mode catches trailing-dot localhost proxy targets.
+    assert!(strict_policy
+        .validate_proxy_url("socks5://localhost.:1080")
+        .is_err());
+    assert!(strict_policy
+        .validate_proxy_url("http://sub.localhost.:7890")
+        .is_err());
+}
+
+#[tokio::test]
+async fn dns_resolver_live_policy_update_and_exact_redirect_hop_boundary() {
+    use reqwest::dns::Resolve;
+    use tokio::io::AsyncReadExt;
+
+    // Live policy switch from relaxed to strict immediately blocks private IPs on the same resolver.
+    let policy = Arc::new(RwLock::new(OutboundPolicy::default()));
+    let resolver = ValidatingDnsResolver::with_lookup(policy.clone(), |_host| async {
+        Ok(vec![SocketAddr::new(
+            "::ffff:192.168.1.20".parse().unwrap(),
+            0,
+        )])
+    });
+
+    let name: reqwest::dns::Name = "lan.example".parse().unwrap();
+    assert!(resolver.resolve(name).await.is_ok());
+
+    *policy.write() = OutboundPolicy::from_options(true, &[]);
+    let name: reqwest::dns::Name = "lan.example".parse().unwrap();
+    assert!(resolver.resolve(name).await.is_err());
+
+    // Metadata hostname is rejected even when DNS returns a public IP.
+    let meta_resolver = ValidatingDnsResolver::with_lookup(policy.clone(), |_host| async {
+        Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), 0)])
+    });
+    let meta_name: reqwest::dns::Name = "metadata.google.internal".parse().unwrap();
+    assert!(meta_resolver.resolve(meta_name).await.is_err());
+
+    // Exact MAX_REDIRECT_HOPS boundary: MAX_REDIRECT_HOPS - 1 redirects succeed, MAX_REDIRECT_HOPS fails.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let base_for_server = base.clone();
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let base_url = base_for_server.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let resp = if let Some(rest) = path.strip_prefix("/chain/") {
+                    let remaining: usize = rest.parse().unwrap_or(0);
+                    if remaining == 0 {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nDONE".to_string()
+                    } else {
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {}/chain/{}\r\nContent-Length: 0\r\n\r\n",
+                            base_url,
+                            remaining - 1
+                        )
+                    }
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let redirect_policy = Arc::new(RwLock::new(OutboundPolicy::default()));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(build_redirect_policy(redirect_policy))
+        .build()
+        .unwrap();
+
+    let ok_resp = client
+        .get(format!("{}/chain/{}", base, MAX_REDIRECT_HOPS - 1))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(ok_resp.text().await.unwrap(), "DONE");
+
+    let err = client
+        .get(format!("{}/chain/{}", base, MAX_REDIRECT_HOPS))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(format!("{:#}", anyhow::Error::from(err)).contains("重定向次数超过上限"));
+
+    server.abort();
+}

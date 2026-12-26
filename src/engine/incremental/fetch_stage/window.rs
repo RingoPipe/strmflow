@@ -25,7 +25,7 @@ async fn handle_empty_incremental_window(
     coord.emit_log(
         "INFO",
         ctx.trigger_source,
-        format!("网盘 '{}' 无新增变更 (Token={})", drive_name, new_token),
+        format!("网盘 '{drive_name}' 无新增变更 (Token={new_token})"),
     );
     Ok(IncrementalWindowOutcome::Done(Vec::new()))
 }
@@ -40,8 +40,7 @@ async fn advance_empty_incremental_token_cas(
         .db
         .get_drive(drive_id)
         .await?
-        .map(|d| d.start_page_token)
-        .unwrap_or_default();
+        .map_or_default(|d| d.start_page_token);
     if cur_token != base_token {
         return Ok(false);
     }

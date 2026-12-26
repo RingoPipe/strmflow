@@ -1,6 +1,7 @@
 use super::http::{read_http_response_streaming, PullNdjsonScanner};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
+use std::fmt::Write as _;
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -28,7 +29,7 @@ async fn send_docker_http_request(
     );
     if body.is_some() {
         req.push_str("Content-Type: application/json\r\n");
-        req.push_str(&format!("Content-Length: {}\r\n", payload_bytes.len()));
+        let _ = write!(req, "Content-Length: {}\r\n", payload_bytes.len());
     } else if method.eq_ignore_ascii_case("POST") {
         req.push_str("Content-Length: 0\r\n");
     }

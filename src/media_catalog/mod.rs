@@ -4,6 +4,7 @@ mod grouping;
 mod migrate;
 mod parser;
 mod poster;
+mod poster_thumb;
 mod rules;
 mod scanner;
 mod types;
@@ -14,6 +15,7 @@ mod tests;
 
 pub use migrate::execute_catalog_migration;
 pub use poster::{resolve_catalog_poster_bytes, CatalogPosterLookup};
+pub use poster_thumb::normalize_poster_target_width;
 pub use rules::{
     approve_media_migration_batch, execute_pending_media_migration_items, run_media_migration_rule,
     spawn_approve_media_migration_batch,

@@ -49,3 +49,35 @@ pub(in crate::engine::full_sync) fn move_staged_file(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_staged_file_honors_cancellation_and_parent_creation_modes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("staged.nfo");
+        std::fs::write(&src, b"<movie/>").unwrap();
+
+        let cancelled = JobControl::new();
+        cancelled.cancel();
+        let dst_cancel = tmp.path().join("cancel.nfo");
+        let err = move_staged_file(&src, &dst_cancel, false, Some(&cancelled)).unwrap_err();
+        assert!(err.to_string().contains("任务已取消"));
+        assert!(src.exists());
+        assert!(!dst_cancel.exists());
+
+        let missing_parent_dst = tmp.path().join("deleted_parent").join("movie.nfo");
+        let outcome = move_staged_file(&src, &missing_parent_dst, true, None).unwrap();
+        assert_eq!(outcome, StagedMoveOutcome::SkippedDeletedParent);
+        assert!(!missing_parent_dst.parent().unwrap().exists());
+        assert!(src.exists());
+
+        let created_parent_dst = tmp.path().join("new_parent").join("movie.nfo");
+        let moved = move_staged_file(&src, &created_parent_dst, false, None).unwrap();
+        assert_eq!(moved, StagedMoveOutcome::Moved);
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(&created_parent_dst).unwrap(), b"<movie/>");
+    }
+}

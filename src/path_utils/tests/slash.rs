@@ -395,3 +395,38 @@ fn test_slash_root_classification_parent_and_descendant_boundaries() {
     assert!(rel_nested.has_ancestor_or_self("Anime/Show"));
     assert!(rel_nested.has_strict_ancestor(r"\Anime\Show\S01"));
 }
+
+#[test]
+fn test_slash_parent_descendant_and_ancestor_set_additional_edges() {
+    assert_eq!(parent_slash_path("   "), "/");
+    assert_eq!(parent_slash_path("C:"), "");
+    assert_eq!(parent_slash_path("C:/a/b"), "C:/a");
+
+    assert!(is_strict_descendant_normalized("foo/bar", "foo"));
+    assert!(!is_strict_descendant_normalized("foo2/bar", "foo"));
+    assert!(is_strict_descendant_normalized("C:/Media/Show", "C:/Media"));
+    assert!(!is_strict_descendant_normalized(
+        "C:/Media2/Show",
+        "C:/Media"
+    ));
+
+    // Duplicate inserts and Windows drive subfolder matching in standard mode.
+    let mut std_set = AncestorPrefixSet::new();
+    std_set.insert("C:/Media");
+    std_set.insert(r"C:\Media\");
+    assert!(std_set.has_ancestor_or_self("C:/Media"));
+    assert!(std_set.has_strict_ancestor("C:/Media/Anime/Ep1.strm"));
+    assert!(!std_set.has_strict_ancestor("C:/Media2/Anime"));
+    assert!(!std_set.has_strict_ancestor("C:/"));
+
+    // Standard "/" root does not match relative paths via has_ancestor_or_self.
+    let mut root_set = AncestorPrefixSet::new();
+    root_set.insert("/");
+    assert!(!root_set.has_ancestor_or_self("Media/Anime"));
+
+    // Relative-root set treats backslash-only strings as root.
+    let mut bs_rel_root = AncestorPrefixSet::new_relative_root();
+    bs_rel_root.insert(r"\\\");
+    assert!(bs_rel_root.has_ancestor_or_self(""));
+    assert!(bs_rel_root.has_strict_ancestor("Movies/A.mkv"));
+}

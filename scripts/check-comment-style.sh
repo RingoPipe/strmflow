@@ -532,6 +532,7 @@ EOF
 
   # Verify --prod, --all, and --max-violations on a temporary git fixture:
   tmp_repo="$(mktemp -d)"
+  trap 'rm -rf "$tmp_repo"' EXIT HUP INT TERM
   mkdir -p "$tmp_repo/src/mod/tests" "$tmp_repo/src/unit_tests" "$tmp_repo/web/src" "$tmp_repo/tests"
 
   cat >"$tmp_repo/src/clean.rs" <<'EOF'
@@ -634,6 +635,7 @@ EOF
   fi
 
   rm -rf "$tmp_repo"
+  trap - EXIT HUP INT TERM
 
   if [ "$failures" -gt 0 ]; then
     printf '[FAIL] %d comment-style self-test case(s) failed.\n' "$failures" >&2
@@ -704,6 +706,11 @@ case "$1" in
       print_usage
       exit 1
     fi
+    ;;
+  -*)
+    printf '[FAIL] Unknown option: %s\n' "$1" >&2
+    print_usage
+    exit 1
     ;;
   *)
     if [ $# -ne 1 ]; then

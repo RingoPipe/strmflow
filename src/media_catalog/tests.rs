@@ -13,6 +13,11 @@ use super::parser::{
     parse_movie_version, parse_video_episode_and_version, ParsedEpisodeFile,
 };
 use super::poster::{find_local_poster_in_dir, read_confined_poster_under_roots};
+use super::poster_thumb::{
+    build_local_thumb_cache_key, clear_poster_thumb_cache, normalize_poster_target_width,
+    resize_poster_bytes, thumbnail_poster_with_cache, DEFAULT_POSTER_THUMB_WIDTH,
+    MAX_POSTER_THUMB_WIDTH, MIN_POSTER_THUMB_WIDTH,
+};
 use super::rules::evaluate_entry_against_rule;
 use super::scanner::{
     build_scanned_media_entry, group_bulk_subtree_into_raw_entries, has_explicit_tv_episode_tag,
@@ -2059,4 +2064,116 @@ fn test_migrate_metadata_keep_newer_actors_season_art_and_transfer_aggregation()
     assert_eq!(resp.regenerated_strms, 3);
     assert_eq!(resp.skipped_conflicts, 1);
     assert_eq!(resp.errors, vec!["op-err", "mig-warn"]);
+}
+
+fn encode_test_rgb_png(width: u32, height: u32, dark_stripe_step: u32) -> Vec<u8> {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage};
+
+    let mut img = RgbImage::from_pixel(width, height, Rgb([240, 244, 248]));
+    if dark_stripe_step > 0 {
+        for y in (0..height).step_by(dark_stripe_step as usize) {
+            for x in 0..width {
+                img.put_pixel(x, y, Rgb([20, 24, 30]));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    PngEncoder::new(&mut out)
+        .write_image(img.as_raw(), width, height, ExtendedColorType::Rgb8)
+        .unwrap();
+    out
+}
+
+fn encode_test_rgba_png(width: u32, height: u32) -> Vec<u8> {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage};
+
+    let img = RgbaImage::from_pixel(width, height, Rgba([40, 140, 220, 128]));
+    let mut out = Vec::new();
+    PngEncoder::new(&mut out)
+        .write_image(img.as_raw(), width, height, ExtendedColorType::Rgba8)
+        .unwrap();
+    out
+}
+
+#[test]
+fn test_poster_target_width_normalization_and_catmull_rom_downscale() {
+    assert_eq!(
+        normalize_poster_target_width(None),
+        Some(DEFAULT_POSTER_THUMB_WIDTH)
+    );
+    assert_eq!(normalize_poster_target_width(Some(0)), None);
+    assert_eq!(
+        normalize_poster_target_width(Some(40)),
+        Some(MIN_POSTER_THUMB_WIDTH)
+    );
+    assert_eq!(normalize_poster_target_width(Some(360)), Some(360));
+    assert_eq!(
+        normalize_poster_target_width(Some(9999)),
+        Some(MAX_POSTER_THUMB_WIDTH)
+    );
+
+    // Oversized opaque poster downscales cleanly to 400x600 JPEG
+    let raw_large = encode_test_rgb_png(1200, 1800, 15);
+    let (thumb_bytes, thumb_mime) =
+        resize_poster_bytes(&raw_large, 400).expect("1200x1800 poster should downscale");
+    assert_eq!(thumb_mime, "image/jpeg");
+    let decoded = image::load_from_memory(&thumb_bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (400, 600));
+
+    // Transparent PNG keeps PNG format and alpha channel after resizing
+    let raw_alpha = encode_test_rgba_png(800, 1200);
+    let (alpha_bytes, alpha_mime) =
+        resize_poster_bytes(&raw_alpha, 300).expect("800x1200 RGBA poster should downscale");
+    assert_eq!(alpha_mime, "image/png");
+    let decoded_alpha = image::load_from_memory(&alpha_bytes).unwrap();
+    assert_eq!((decoded_alpha.width(), decoded_alpha.height()), (300, 450));
+    assert!(decoded_alpha.color().has_alpha());
+
+    // Small poster is never upscaled
+    let raw_small = encode_test_rgb_png(300, 450, 0);
+    assert!(resize_poster_bytes(&raw_small, 400).is_none());
+
+    // Invalid/non-image payloads gracefully return None so callers serve original bytes
+    assert!(resize_poster_bytes(b"not-an-image", 400).is_none());
+    assert!(resize_poster_bytes(b"", 400).is_none());
+}
+
+#[tokio::test]
+async fn test_poster_thumb_cache_hit_and_mtime_key_invalidation() {
+    clear_poster_thumb_cache();
+    let raw = encode_test_rgb_png(1000, 1500, 20);
+    let key = "test:poster:cache:400".to_string();
+
+    let (first_bytes, first_mime) =
+        thumbnail_poster_with_cache(raw.clone(), "image/png", key.clone(), 400).await;
+    assert_eq!(first_mime, "image/jpeg");
+    let decoded = image::load_from_memory(&first_bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (400, 600));
+
+    // Second call with the same cache key returns the cached thumbnail without re-decoding
+    let (cached_bytes, cached_mime) =
+        thumbnail_poster_with_cache(b"corrupt-if-not-cached".to_vec(), "image/png", key, 400).await;
+    assert_eq!(cached_mime, "image/jpeg");
+    assert_eq!(cached_bytes, first_bytes);
+
+    // Local cache key changes when mtime or file length changes
+    let tmp = TempDir::new().unwrap();
+    let poster_file = tmp.path().join("poster.png");
+    std::fs::write(&poster_file, &raw).unwrap();
+    let meta1 = std::fs::metadata(&poster_file).unwrap();
+    let key1 = build_local_thumb_cache_key(&poster_file, &meta1, 400);
+
+    std::fs::write(&poster_file, encode_test_rgb_png(900, 1350, 10)).unwrap();
+    let bumped = SystemTime::UNIX_EPOCH + Duration::from_secs(1_850_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&poster_file)
+        .unwrap()
+        .set_modified(bumped)
+        .unwrap();
+    let meta2 = std::fs::metadata(&poster_file).unwrap();
+    let key2 = build_local_thumb_cache_key(&poster_file, &meta2, 400);
+    assert_ne!(key1, key2);
 }

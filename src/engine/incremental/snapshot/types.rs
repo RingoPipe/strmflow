@@ -99,7 +99,7 @@ pub(in crate::engine::incremental) struct IncrementalRunCtx<'a> {
 
 impl<'a> IncrementalRunCtx<'a> {
     pub(in crate::engine::incremental) fn ctrl_ref(&self) -> Option<&JobControl> {
-        self.effective_ctrl.map(|c| c.as_ref())
+        self.effective_ctrl.map(AsRef::as_ref)
     }
 }
 

@@ -30,18 +30,22 @@ const CD2_FULL_ENCODE_SET: &AsciiSet = &PATH_SEGMENT_ENCODE_SET
 
 /// Encodes each `/`-separated path segment safely without encoding `/` itself
 pub fn encode_url_path_preserving_slashes(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
-    let leading = normalized.starts_with('/');
-    let encoded_parts: Vec<String> = normalized
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .map(|seg| utf8_percent_encode(seg, PATH_SEGMENT_ENCODE_SET).to_string())
-        .collect();
+    let leading = path.starts_with(['/', '\\']);
+    let mut out = String::with_capacity(path.len());
     if leading {
-        format!("/{}", encoded_parts.join("/"))
-    } else {
-        encoded_parts.join("/")
+        out.push('/');
     }
+    let mut first = true;
+    for seg in path.split(['/', '\\']).filter(|s| !s.is_empty()) {
+        if !first {
+            out.push('/');
+        }
+        first = false;
+        for chunk in utf8_percent_encode(seg, PATH_SEGMENT_ENCODE_SET) {
+            out.push_str(chunk);
+        }
+    }
+    out
 }
 
 /// Percent-encoding strategy used by a Cloud STRM protocol.

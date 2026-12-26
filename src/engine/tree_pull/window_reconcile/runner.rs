@@ -21,9 +21,7 @@ pub(in crate::engine::tree_pull) async fn reconcile_post_pull_window(
     effective_ctrl: Option<&JobControl>,
 ) -> Result<Vec<PendingTaskDownstream>> {
     if !had_prior_token || (outcome.window_change_count == 0 && !outcome.needs_reconcile) {
-        let deferred = outcome.deferred_window_changes.clone();
-        commit_deferred_window_unlocked(coord, drive_id, &outcome, deferred, effective_ctrl)
-            .await?;
+        commit_deferred_window_unlocked(coord, drive_id, outcome, effective_ctrl).await?;
         return Ok(Vec::new());
     }
 
@@ -119,8 +117,7 @@ pub(in crate::engine::tree_pull) async fn reconcile_tasks_after_tree_rebuild(
     parent_ctrl: Option<&JobControl>,
 ) -> Result<(bool, Vec<SyncExecutionStats>, Vec<PendingTaskDownstream>)> {
     if tasks.is_empty() {
-        let deferred = outcome.deferred_window_changes.clone();
-        commit_deferred_window_unlocked(coord, drive_id, &outcome, deferred, parent_ctrl).await?;
+        commit_deferred_window_unlocked(coord, drive_id, outcome, parent_ctrl).await?;
         return Ok((true, Vec::new(), Vec::new()));
     }
 

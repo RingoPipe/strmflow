@@ -24,8 +24,7 @@ fn build_endpoint_config(net_val: &Value, prev_id: &str) -> Value {
             .iter()
             .filter(|a| {
                 a.as_str()
-                    .map(|s| prev_id.is_empty() || !prev_id.starts_with(s))
-                    .unwrap_or(true)
+                    .is_none_or(|s| prev_id.is_empty() || !prev_id.starts_with(s))
             })
             .cloned()
             .collect();
@@ -84,10 +83,7 @@ pub fn build_recreate_container_plan(
         .unwrap_or("default")
         .to_string();
 
-    let mut payload = serde_json::Map::new();
-    for (k, v) in config {
-        payload.insert(k, v);
-    }
+    let mut payload = config;
     payload.insert("HostConfig".to_string(), host_config);
 
     let mut secondary_networks = Vec::new();

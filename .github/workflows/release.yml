@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Validate version parity and CHANGELOG.md section
         shell: bash
@@ -136,6 +138,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -185,6 +189,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download frontend dist artifact
         uses: actions/download-artifact@v8
@@ -203,10 +209,12 @@ jobs:
           key: ${{ matrix.asset_label }}
 
       - name: Build release binary
+        shell: bash
         env:
           STRMFLOW_BUILD_COMMIT: ${{ github.sha }}
           STRMFLOW_BUILD_CHANNEL: stable
-        run: cargo build --release --locked --target ${{ matrix.target }}
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --target "$TARGET"
 
       - name: Smoke test release binary (Linux)
         shell: bash
@@ -262,6 +270,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Download Linux release archives
         uses: actions/download-artifact@v8
@@ -271,6 +280,7 @@ jobs:
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt
+        shell: bash
         working-directory: release-assets
         run: |
           set -euo pipefail
@@ -359,6 +369,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download frontend dist artifact
         uses: actions/download-artifact@v8
@@ -477,6 +489,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download frontend dist artifact
         uses: actions/download-artifact@v8

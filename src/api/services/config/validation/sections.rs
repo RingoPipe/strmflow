@@ -142,3 +142,139 @@ pub(super) fn validate_local_paths_config(cfg: &AppConfig) -> Result<(), String>
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{CloudStatusRule, EmbyServerConfig, FileManagerRoot};
+
+    #[test]
+    fn validate_core_and_logging_config_checks_numeric_and_string_boundaries() {
+        let base = AppConfig::default();
+        assert!(validate_core_and_logging_config(&base).is_ok());
+
+        let mut c = base.clone();
+        c.auth.username = "  ".into();
+        assert!(validate_core_and_logging_config(&c).is_err());
+
+        for bad_qps in [f64::NAN, f64::INFINITY, 0.05, 1000.1] {
+            let mut c = base.clone();
+            c.google.qps_limit = bad_qps;
+            assert!(validate_core_and_logging_config(&c).is_err());
+        }
+
+        let mut c = base.clone();
+        c.google.list_delay_ms = 60_001;
+        assert!(validate_core_and_logging_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.server.debounce_seconds = 86_401;
+        assert!(validate_core_and_logging_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.server.rclone_wait_seconds = 3_601;
+        assert!(validate_core_and_logging_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.server.fallback_poll_minutes = 43_201;
+        assert!(validate_core_and_logging_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.logging.log_save_enabled = true;
+        c.logging.log_max_size_mb = 0;
+        assert!(validate_core_and_logging_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.logging.cleanup_enabled = true;
+        c.logging.retention_days = 0;
+        assert!(validate_core_and_logging_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.logging.cleanup_enabled = true;
+        c.logging.cleanup_cron = "not-a-cron".into();
+        assert!(validate_core_and_logging_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.strm_defaults.default_min_video_size_mb = 1_048_577;
+        assert!(validate_core_and_logging_config(&c).is_err());
+
+        for bad_probe in [0, 86_401] {
+            let mut c = base.clone();
+            c.health_monitor.mount_probe_interval_secs = bad_probe;
+            assert!(validate_core_and_logging_config(&c).is_err());
+        }
+
+        let mut c = base.clone();
+        c.health_monitor.alert_cooldown_secs = 86_401;
+        assert!(validate_core_and_logging_config(&c).is_err());
+
+        for bad_ratio in [f64::NAN, -0.01, 1.01] {
+            let mut c = base.clone();
+            c.health_monitor.pool_healthy_ratio_threshold = bad_ratio;
+            assert!(validate_core_and_logging_config(&c).is_err());
+        }
+
+        let mut c = base.clone();
+        c.health_monitor.watch_expiry_warn_hours = 721;
+        assert!(validate_core_and_logging_config(&c).is_err());
+    }
+
+    #[test]
+    fn validate_urls_and_integrations_config_checks_domain_restriction_and_timeouts() {
+        let base = AppConfig::default();
+        assert!(validate_urls_and_integrations_config(&base).is_ok());
+
+        let mut c = base.clone();
+        c.server.restrict_to_domain = true;
+        c.server.public_url.clear();
+        assert!(validate_urls_and_integrations_config(&c).is_err());
+
+        for bad_timeout in [0, 16] {
+            let mut c = base.clone();
+            c.moviepilot.timeout_seconds = bad_timeout;
+            assert!(validate_urls_and_integrations_config(&c).is_err());
+        }
+
+        let mut c = base.clone();
+        c.emby_servers.push(EmbyServerConfig {
+            id: "e1".into(),
+            name: "Emby".into(),
+            server_type: crate::models::MediaServerType::Emby,
+            enabled: true,
+            host: "ftp://bad-emby".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: Vec::new(),
+        });
+        assert!(validate_urls_and_integrations_config(&c).is_err());
+    }
+
+    #[test]
+    fn validate_local_paths_config_rejects_traversal_and_empty_fm_roots() {
+        let base = AppConfig::default();
+        assert!(validate_local_paths_config(&base).is_ok());
+
+        let mut c = base.clone();
+        c.mount_checks.push(CloudStatusRule {
+            id: "r1".into(),
+            name: "Mount".into(),
+            enabled: true,
+            sign_file: "/mnt/../secret".into(),
+            sign_file_url: String::new(),
+        });
+        assert!(validate_local_paths_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.file_manager_roots.push(FileManagerRoot {
+            id: "r1".into(),
+            name: "Root".into(),
+            path: "   ".into(),
+        });
+        assert!(validate_local_paths_config(&c).is_err());
+    }
+}

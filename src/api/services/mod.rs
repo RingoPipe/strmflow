@@ -28,6 +28,5 @@ pub(super) fn fm_service_err(e: impl std::fmt::Display) -> ServiceError {
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 #[path = "../tests/services.rs"]
 mod tests;

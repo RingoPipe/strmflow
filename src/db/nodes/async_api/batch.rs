@@ -39,7 +39,6 @@ impl Database {
             .await
     }
 
-    #[allow(dead_code)]
     pub async fn commit_incremental_batch(
         &self,
         drive_id: &str,

@@ -35,3 +35,48 @@ pub(in crate::engine::watch) fn classify_register_watch_error(
         _ => WatchErrorClass::Transient { retry_after: None },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::anyhow;
+
+    #[test]
+    fn test_compute_transient_backoff_delay_respects_retry_after_and_caps() {
+        let max_delay = Duration::from_secs(WATCH_RENEWAL_BACKOFF_MAX_SECS);
+        assert_eq!(
+            compute_transient_backoff_delay(1, Some(Duration::from_secs(90))),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            compute_transient_backoff_delay(1, Some(Duration::from_secs(99_999))),
+            max_delay
+        );
+
+        // Zero Retry-After falls back to exponential backoff (base 30s + up to 25% jitter).
+        let zero_ra = compute_transient_backoff_delay(1, Some(Duration::ZERO));
+        assert!(zero_ra >= Duration::from_secs(WATCH_RENEWAL_BACKOFF_BASE_SECS));
+        assert!(
+            zero_ra
+                <= Duration::from_secs(WATCH_RENEWAL_BACKOFF_BASE_SECS) + Duration::from_secs(8)
+        );
+
+        // High failure counts stay bounded at max_delay without overflow.
+        let high = compute_transient_backoff_delay(u32::MAX, None);
+        assert_eq!(high, max_delay);
+
+        // Second failure starts at 60s base with <= 15s jitter.
+        let second = compute_transient_backoff_delay(2, None);
+        assert!(second >= Duration::from_secs(60));
+        assert!(second <= Duration::from_secs(75));
+    }
+
+    #[test]
+    fn test_classify_register_watch_error_defaults_non_http_to_transient() {
+        let err = anyhow!("network timeout");
+        assert_eq!(
+            classify_register_watch_error(&err),
+            WatchErrorClass::Transient { retry_after: None }
+        );
+    }
+}

@@ -123,11 +123,14 @@ impl OutboundPolicy {
         // normalization in `url::Url`, which leaves literal IPs (including decimal/hex forms)
         // as `Host::Domain`. Re-parse the authority with `http://` so IP literals are always
         // classified and validated identically across all proxy schemes.
-        let host_check_url = match parsed.scheme() {
-            "socks5" | "socks5h" => Url::parse(&format!("http://{}", after_scheme))
-                .map_err(|_| anyhow!("代理 URL 格式无效"))?,
-            _ => parsed.clone(),
+        let socks_reparsed = match parsed.scheme() {
+            "socks5" | "socks5h" => Some(
+                Url::parse(&format!("http://{}", after_scheme))
+                    .map_err(|_| anyhow!("代理 URL 格式无效"))?,
+            ),
+            _ => None,
         };
+        let host_check_url = socks_reparsed.as_ref().unwrap_or(&parsed);
 
         let host = host_check_url
             .host()

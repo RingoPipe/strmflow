@@ -81,16 +81,16 @@ pub fn sanitize_local_segment(seg: &str) -> Cow<'_, str> {
 
 /// Sanitizes each slash-separated segment of a relative path for Windows NTFS local filesystems.
 pub fn sanitize_windows_local_rel_path(rel: &str) -> String {
-    rel.split(['/', '\\'])
-        .map(|seg| {
-            if seg.is_empty() {
-                String::new()
-            } else {
-                sanitize_windows_local_segment(seg)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+    let mut out = String::with_capacity(rel.len());
+    for (idx, seg) in rel.split(['/', '\\']).enumerate() {
+        if idx > 0 {
+            out.push('/');
+        }
+        if !seg.is_empty() {
+            out.push_str(&sanitize_windows_local_segment(seg));
+        }
+    }
+    out
 }
 
 /// Returns `true` if `seg` could be the output of Windows local-segment sanitization

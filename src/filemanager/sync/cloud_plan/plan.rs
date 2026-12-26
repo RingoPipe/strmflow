@@ -41,11 +41,8 @@ pub(in super::super) async fn plan_strm_and_metadata_ops(
                 pending_ups: Vec::new(),
             };
 
-            let candidates = std::mem::take(&mut { input.candidates });
-            let plan_ref = SyncPlanInput {
-                candidates: Vec::new(),
-                ..input
-            };
+            let mut plan_ref = input;
+            let candidates = std::mem::take(&mut plan_ref.candidates);
             let mut validator = ScopedRootValidator::with_guards(
                 &plan_ref.out_root,
                 Some((*plan_ref.allowed_roots).clone()),

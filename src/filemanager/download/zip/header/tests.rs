@@ -84,6 +84,32 @@ fn test_central_directory_zip64_records_and_zip32_overflow_checks() {
     write_zip_central_directory(&mut zip64_cd, std::slice::from_ref(&entry), over_4gib, true)
         .unwrap();
     assert_eq!(&zip64_cd[0..4], &CENTRAL_DIR_ENTRY_SIG.to_le_bytes());
+    // Fixed central directory fields must carry u32::MAX sentinels under ZIP64.
+    assert_eq!(&zip64_cd[20..24], &u32::MAX.to_le_bytes());
+    assert_eq!(&zip64_cd[24..28], &u32::MAX.to_le_bytes());
+    assert_eq!(&zip64_cd[30..32], &28u16.to_le_bytes());
+    assert_eq!(&zip64_cd[42..46], &u32::MAX.to_le_bytes());
+    let extra_start = 46 + entry.name.len();
+    assert_eq!(
+        &zip64_cd[extra_start..extra_start + 2],
+        &ZIP64_EXTRA_HEADER_ID.to_le_bytes()
+    );
+    assert_eq!(
+        &zip64_cd[extra_start + 2..extra_start + 4],
+        &24u16.to_le_bytes()
+    );
+    assert_eq!(
+        &zip64_cd[extra_start + 4..extra_start + 12],
+        &over_4gib.to_le_bytes()
+    );
+    assert_eq!(
+        &zip64_cd[extra_start + 12..extra_start + 20],
+        &over_4gib.to_le_bytes()
+    );
+    assert_eq!(
+        &zip64_cd[extra_start + 20..extra_start + 28],
+        &over_4gib.to_le_bytes()
+    );
     assert!(zip64_cd
         .windows(4)
         .any(|w| w == ZIP64_EOCD_SIG.to_le_bytes()));

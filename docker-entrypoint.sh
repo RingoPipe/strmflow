@@ -17,7 +17,7 @@ if [ -n "${UMASK:-}" ]; then
             umask "$UMASK"
             ;;
         *)
-            echo "[entrypoint] Error: UMASK must be a 3- or 4-digit octal value (got '${UMASK}')" >&2
+            printf '[entrypoint] Error: UMASK must be a 3- or 4-digit octal value (got '\''%s'\'')\n' "$UMASK" >&2
             exit 1
             ;;
     esac
@@ -139,7 +139,7 @@ validate_id() {
     _val="$2"
     case "$_val" in
         ''|*[!0-9]*)
-            echo "[entrypoint] Error: ${_name} must be a non-negative integer (got '${_val}')" >&2
+            printf '[entrypoint] Error: %s must be a non-negative integer (got '\''%s'\'')\n' "$_name" "$_val" >&2
             exit 1
             ;;
     esac
@@ -159,37 +159,45 @@ if [ -n "${PUID:-}" ] || [ -n "${PGID:-}" ]; then
 
     collect_supplementary_groups
 
-    chown "$TARGET_UID:$TARGET_GID" /app 2>/dev/null || true
+    chown -- "$TARGET_UID:$TARGET_GID" /app 2>/dev/null || true
     mkdir -p -- "$DATA_DIR"
     CHOWN_FAILED=0
-    if ! find "$DATA_DIR" \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h "$TARGET_UID:$TARGET_GID" {} + 2>/dev/null; then
+    if ! find "$DATA_DIR" \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h -- "$TARGET_UID:$TARGET_GID" {} + 2>/dev/null; then
         CHOWN_FAILED=1
     fi
 
     if ! check_data_dir_writable "$TARGET_UID" "$TARGET_GID" "$RESOLVED_SUPP_GROUPS"; then
-        echo "[entrypoint] Error: ${UNWRITABLE_DATA_PATH} is not writable by ${TARGET_UID}:${TARGET_GID}; check host mount permissions or PUID/PGID." >&2
+        printf '[entrypoint] Error: %s is not writable by %s:%s; check host mount permissions or PUID/PGID.\n' \
+            "$UNWRITABLE_DATA_PATH" "$TARGET_UID" "$TARGET_GID" >&2
         exit 1
     fi
 
     if [ "$CHOWN_FAILED" -eq 1 ]; then
-        echo "[entrypoint] Warning: failed to chown ${DATA_DIR} to ${TARGET_UID}:${TARGET_GID}, but ${DATA_DIR} and existing SQLite files are writable; continuing." >&2
+        printf '[entrypoint] Warning: failed to chown %s to %s:%s, but %s and existing SQLite files are writable; continuing.\n' \
+            "$DATA_DIR" "$TARGET_UID" "$TARGET_GID" "$DATA_DIR" >&2
     fi
 
     if [ -d /app/logs ]; then
-        find /app/logs \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h "$TARGET_UID:$TARGET_GID" {} + 2>/dev/null || true
+        find /app/logs \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h -- "$TARGET_UID:$TARGET_GID" {} + 2>/dev/null || true
+        if ! can_write_as "$TARGET_UID" "$TARGET_GID" /app/logs "$RESOLVED_SUPP_GROUPS"; then
+            printf '[entrypoint] Warning: /app/logs is not writable by %s:%s; disk log files may fail to write. Check host mount permissions or PUID/PGID.\n' \
+                "$TARGET_UID" "$TARGET_GID" >&2
+        fi
     fi
 
     # Only chown /Media non-recursively if it is an empty directory (e.g. freshly
     # auto-created by Docker daemon on `docker compose up`). Never recurse into /Media
     # because it may contain large libraries or nested FUSE/rclone `:rslave` mounts.
     if [ -d /Media ] && [ -z "$(ls -A /Media 2>/dev/null)" ]; then
-        chown "$TARGET_UID:$TARGET_GID" /Media 2>/dev/null || true
+        chown -- "$TARGET_UID:$TARGET_GID" /Media 2>/dev/null || true
     elif [ -d /Media ] && ! can_write_as "$TARGET_UID" "$TARGET_GID" /Media "$RESOLVED_SUPP_GROUPS"; then
-        echo "[entrypoint] Warning: /Media is not writable by ${TARGET_UID}:${TARGET_GID}; check host mount permissions or PUID/PGID." >&2
+        printf '[entrypoint] Warning: /Media is not writable by %s:%s; check host mount permissions or PUID/PGID.\n' \
+            "$TARGET_UID" "$TARGET_GID" >&2
     fi
 
     if [ -S "$DOCKER_SOCKET" ] && ! can_access_socket_as "$TARGET_UID" "$TARGET_GID" "$DOCKER_SOCKET" "$RESOLVED_SUPP_GROUPS"; then
-        echo "[entrypoint] Warning: Docker socket ${DOCKER_SOCKET} is not accessible by ${TARGET_UID}:${TARGET_GID}; in-panel Docker self-update will be unavailable. Check socket group permissions or configure group_add." >&2
+        printf '[entrypoint] Warning: Docker socket %s is not accessible by %s:%s; in-panel Docker self-update will be unavailable. Check socket group permissions or configure group_add.\n' \
+            "$DOCKER_SOCKET" "$TARGET_UID" "$TARGET_GID" >&2
     fi
 
     export HOME=/app
@@ -237,8 +245,10 @@ if [ "$CAN_DROP" -eq 1 ]; then
 fi
 
 if [ "$SOCKET_INACCESSIBLE" -eq 1 ]; then
-    echo "[entrypoint] Notice: Docker socket ${DOCKER_SOCKET} is not accessible by default non-root user (${DEFAULT_UID}:${DEFAULT_GID}); running as root for backwards compatibility. Adjust socket group permissions, configure group_add, or set PUID/PGID to run non-root." >&2
+    printf '[entrypoint] Notice: Docker socket %s is not accessible by default non-root user (%s:%s); running as root for backwards compatibility. Adjust socket group permissions, configure group_add, or set PUID/PGID to run non-root.\n' \
+        "$DOCKER_SOCKET" "$DEFAULT_UID" "$DEFAULT_GID" >&2
 else
-    echo "[entrypoint] Notice: mount(s) under ${DATA_DIR}, /app/logs, or /Media are not writable by default non-root user (${DEFAULT_UID}:${DEFAULT_GID}); running as root for backwards compatibility. Set PUID/PGID (or adjust host mount ownership) to run non-root." >&2
+    printf '[entrypoint] Notice: mount(s) under %s, /app/logs, or /Media are not writable by default non-root user (%s:%s); running as root for backwards compatibility. Set PUID/PGID (or adjust host mount ownership) to run non-root.\n' \
+        "$DATA_DIR" "$DEFAULT_UID" "$DEFAULT_GID" >&2
 fi
 exec "$@"

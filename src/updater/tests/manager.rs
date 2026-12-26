@@ -434,11 +434,7 @@ async fn test_status_snapshot_unix_socket_probe_gated_by_in_docker() {
         connections.load(Ordering::SeqCst) >= 1,
         "status_snapshot must probe Docker Unix socket when running inside a container"
     );
-    if cfg!(target_os = "linux")
-        || std::env::var("HOSTNAME")
-            .ok()
-            .is_some_and(|h| !h.trim().is_empty())
-    {
+    if cfg!(target_os = "linux") || std::env::var("HOSTNAME").is_ok_and(|h| !h.trim().is_empty()) {
         assert_eq!(docker_snap.capability, UpdateCapability::DockerSocket);
         assert_eq!(
             docker_snap.container_image.as_deref(),
@@ -891,4 +887,157 @@ async fn test_apply_update_native_binary_guards_and_shutdown_callback() {
         .await
         .expect("delayed shutdown callback must fire within timeout")
         .expect("shutdown sender must deliver signal");
+}
+
+#[test]
+fn test_update_manager_should_notify_for_dedup_and_trim() {
+    let mgr = UpdateManager::new();
+    assert!(!mgr.should_notify_for(""));
+    assert!(!mgr.should_notify_for("   \t\n "));
+    assert!(mgr.should_notify_for("v1.2.3"));
+    assert!(!mgr.should_notify_for("v1.2.3"));
+    assert!(!mgr.should_notify_for("  v1.2.3  "));
+    assert!(mgr.should_notify_for("v1.2.4"));
+    assert!(!mgr.should_notify_for("v1.2.4"));
+}
+
+#[tokio::test]
+async fn test_apply_update_active_jobs_rejection_and_force_override() {
+    let gh_addr = spawn_mock_github_api(
+        json!({
+            "tag_name": format!("v{}", current_version()),
+            "html_url": "https://github.com/RingoPipe/strmflow/releases/latest",
+            "body": "",
+            "assets": []
+        }),
+        json!({
+            "sha": "abcdef1234567890",
+            "html_url": "https://github.com/RingoPipe/strmflow/commit/abcdef1",
+            "commit": { "message": "chore: test" }
+        }),
+    )
+    .await;
+
+    let mut cfg = AppConfig::default();
+    cfg.server.block_private_outbound = false;
+
+    let mgr = UpdateManager::new()
+        .with_github_api_base(gh_addr)
+        .with_docker_runtime_override(None)
+        .with_in_docker_override(false);
+
+    let err = mgr
+        .apply_update(&cfg, Some("stable"), false, false, true, || {})
+        .await
+        .expect_err("active jobs without force_while_busy must be rejected");
+    assert!(err.to_string().contains("当前有正在运行的同步"));
+    assert!(!mgr.is_applying());
+
+    let forced = mgr
+        .apply_update(&cfg, Some("stable"), false, true, true, || {})
+        .await
+        .expect("force_while_busy=true must bypass active jobs guard");
+    assert!(!forced.started);
+    assert!(!forced.will_restart);
+    assert_eq!(forced.capability, UpdateCapability::NativeBinary);
+    assert!(!mgr.is_applying());
+}
+
+#[tokio::test]
+async fn test_check_for_updates_sets_and_clears_last_error() {
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::Router;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fail_mode = Arc::new(AtomicBool::new(true));
+    let fail_srv = Arc::clone(&fail_mode);
+    let app = Router::new().route(
+        "/repos/RingoPipe/strmflow/releases/latest",
+        get(move || {
+            let should_fail = fail_srv.load(Ordering::SeqCst);
+            async move {
+                if should_fail {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "upstream error".to_string(),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "tag_name": format!("v{}", current_version()),
+                            "html_url": "https://github.com/RingoPipe/strmflow/releases/latest",
+                            "body": "",
+                            "assets": []
+                        })
+                        .to_string(),
+                    )
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.server.block_private_outbound = false;
+    let mgr = UpdateManager::new()
+        .with_github_api_base(format!("http://{}", addr))
+        .with_docker_runtime_override(None)
+        .with_in_docker_override(false);
+
+    assert!(mgr.check_for_updates(&cfg, Some("stable")).await.is_err());
+    let snap_after_err = mgr.status_snapshot(&cfg, Some("stable")).await;
+    assert!(snap_after_err.last_error.is_some());
+
+    fail_mode.store(false, Ordering::SeqCst);
+    let snap_after_ok = mgr
+        .check_for_updates(&cfg, Some("stable"))
+        .await
+        .expect("subsequent check should succeed");
+    assert!(snap_after_ok.last_error.is_none());
+    assert!(snap_after_ok.latest.is_some());
+}
+
+#[tokio::test]
+async fn test_status_snapshot_manual_command_and_can_self_update_matrix() {
+    let mut cfg = AppConfig::default();
+
+    let mgr_native = UpdateManager::new()
+        .with_docker_runtime_override(None)
+        .with_in_docker_override(false);
+    let native_dev = mgr_native.status_snapshot(&cfg, Some("dev")).await;
+    assert_eq!(native_dev.capability, UpdateCapability::NativeBinary);
+    assert!(!native_dev.can_self_update);
+    assert!(native_dev.manual_command.is_none());
+
+    let mgr_docker_manual = UpdateManager::new()
+        .with_docker_runtime_override(None)
+        .with_in_docker_override(true);
+    let docker_manual_dev = mgr_docker_manual.status_snapshot(&cfg, Some("dev")).await;
+    assert_eq!(docker_manual_dev.capability, UpdateCapability::DockerManual);
+    assert!(!docker_manual_dev.can_self_update);
+    assert!(docker_manual_dev
+        .manual_command
+        .as_deref()
+        .is_some_and(|cmd| cmd.ends_with(":dev")));
+
+    let docker_manual_stable = mgr_docker_manual
+        .status_snapshot(&cfg, Some("stable"))
+        .await;
+    assert!(docker_manual_stable
+        .manual_command
+        .as_deref()
+        .is_some_and(|cmd| cmd.ends_with(":latest")));
+
+    cfg.update.watchtower_url = "http://watchtower:8080/v1/update".to_string();
+    let docker_wt = mgr_docker_manual
+        .status_snapshot(&cfg, Some("stable"))
+        .await;
+    assert_eq!(docker_wt.capability, UpdateCapability::WatchtowerApi);
+    assert!(docker_wt.can_self_update);
 }

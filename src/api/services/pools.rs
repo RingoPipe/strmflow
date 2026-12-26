@@ -219,3 +219,102 @@ pub(in crate::api) async fn probe_pool_drive_roles_service(
         summary_by_drive,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn drive(id: &str, name: &str, pool_id: &str) -> DriveRecord {
+        DriveRecord {
+            drive_id: id.into(),
+            account_id: "acc-1".into(),
+            watch_account_id: String::new(),
+            pool_id: pool_id.into(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: name.into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            provider_type: CloudProviderType::GoogleDrive,
+            provider_config_json: "{}".into(),
+        }
+    }
+
+    fn role_rec(acc: &str, drive_id: &str, role: &str) -> AccountDriveRole {
+        AccountDriveRole {
+            account_id: acc.into(),
+            drive_id: drive_id.into(),
+            role: role.into(),
+            can_read: role != "no_access" && role != "error",
+            can_upload: false,
+            can_trash_move: false,
+            error: String::new(),
+            checked_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn select_pool_probe_target_drives_prefers_explicit_then_bound_then_all() {
+        let all = vec![
+            drive("d1", "One", "p1"),
+            drive("d2", "Two", "p2"),
+            drive("d3", "Three", "p1"),
+        ];
+
+        let explicit = select_pool_probe_target_drives("p1", "d2", all.clone());
+        assert_eq!(explicit.len(), 1);
+        assert_eq!(explicit[0].drive_id, "d2");
+
+        let explicit_miss = select_pool_probe_target_drives("p1", "missing", all.clone());
+        assert!(explicit_miss.is_empty());
+
+        let bound = select_pool_probe_target_drives("p1", "", all.clone());
+        let ids: Vec<&str> = bound.iter().map(|d| d.drive_id.as_str()).collect();
+        assert_eq!(ids, vec!["d1", "d3"]);
+
+        let fallback = select_pool_probe_target_drives("p-other", "", all);
+        assert_eq!(fallback.len(), 3);
+    }
+
+    #[test]
+    fn build_pool_drive_role_summaries_buckets_all_roles_per_drive() {
+        let targets = vec![drive("d1", "Movies", "p1"), drive("d2", "Shows", "p1")];
+        let roles = vec![
+            role_rec("a1", "d1", "manager"),
+            role_rec("a2", "d1", "content_manager"),
+            role_rec("a3", "d1", "contributor"),
+            role_rec("a4", "d1", "commenter"),
+            role_rec("a5", "d1", "viewer"),
+            role_rec("a6", "d1", "no_access"),
+            role_rec("a7", "d1", "unexpected_err"),
+            role_rec("a8", "d2", "viewer"),
+        ];
+        let summaries = build_pool_drive_role_summaries(&targets, &roles);
+        assert_eq!(summaries.len(), 2);
+
+        let s1 = &summaries[0];
+        assert_eq!(s1.drive_id, "d1");
+        assert_eq!(s1.manager, 1);
+        assert_eq!(s1.content_manager, 1);
+        assert_eq!(s1.contributor, 1);
+        assert_eq!(s1.commenter, 1);
+        assert_eq!(s1.viewer, 1);
+        assert_eq!(s1.no_access, 1);
+        assert_eq!(s1.error, 1);
+
+        let s2 = &summaries[1];
+        assert_eq!(s2.drive_id, "d2");
+        assert_eq!(s2.viewer, 1);
+        assert_eq!(s2.error, 0);
+    }
+}

@@ -273,6 +273,7 @@ assert_invalid() {
 
 run_range_self_test() {
   tmp_repo="$(mktemp -d)"
+  trap 'rm -rf "$tmp_repo"' EXIT HUP INT TERM
   range_failures=0
 
   (
@@ -412,6 +413,7 @@ run_range_self_test() {
   ) || range_failures=1
 
   rm -rf "$tmp_repo"
+  trap - EXIT HUP INT TERM
   return "$range_failures"
 }
 
@@ -534,6 +536,10 @@ run_self_test() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    -h|--help)
+      print_usage
+      exit 0
+      ;;
     --strict)
       STRICT_MODE=1
       shift
@@ -545,6 +551,19 @@ while [ $# -gt 0 ]; do
     --allow-revert-commits)
       ALLOW_REVERT_COMMITS=1
       shift
+      ;;
+    --)
+      shift
+      if [ $# -ne 1 ]; then
+        print_usage
+        exit 1
+      fi
+      if [ -f "$1" ]; then
+        validate_file "$1"
+      else
+        validate_message "$1" "Message"
+      fi
+      exit $?
       ;;
     *)
       break
@@ -594,6 +613,11 @@ case "$1" in
       exit 1
     fi
     run_self_test
+    ;;
+  -*)
+    printf '[FAIL] Unknown option: %s\n' "$1" >&2
+    print_usage
+    exit 1
     ;;
   *)
     if [ $# -ne 1 ]; then

@@ -25,12 +25,12 @@ impl ApprovalLiveSnapshot {
         key
     }
 
-    fn insert_expected_strm(&mut self, path: PathBuf) {
-        let key = Self::normalize_path_key(&path);
+    fn insert_expected_strm(&mut self, path: &Path) {
+        let key = Self::normalize_path_key(path);
         if !key.is_empty() && self.expected_strm_keys.insert(key) {
-            self.expected_strm_paths.push(path.clone());
+            self.expected_strm_paths.push(path.to_path_buf());
         }
-        if let Ok(canon) = crate::path_utils::canonicalize_clean(&path) {
+        if let Ok(canon) = crate::path_utils::canonicalize_clean(path) {
             let canon_key = Self::normalize_path_key(&canon);
             if !canon_key.is_empty() && self.expected_strm_keys.insert(canon_key) {
                 self.expected_strm_paths.push(canon);
@@ -38,12 +38,12 @@ impl ApprovalLiveSnapshot {
         }
     }
 
-    fn insert_expected_meta(&mut self, path: PathBuf) {
-        let key = Self::normalize_path_key(&path);
+    fn insert_expected_meta(&mut self, path: &Path) {
+        let key = Self::normalize_path_key(path);
         if !key.is_empty() {
             self.expected_meta_keys.insert(key);
         }
-        if let Ok(canon) = crate::path_utils::canonicalize_clean(&path) {
+        if let Ok(canon) = crate::path_utils::canonicalize_clean(path) {
             let canon_key = Self::normalize_path_key(&canon);
             if !canon_key.is_empty() {
                 self.expected_meta_keys.insert(canon_key);
@@ -72,6 +72,16 @@ impl ApprovalLiveSnapshot {
             crate::path_utils::path_eq_or_starts_with(exp, raw)
                 || crate::path_utils::path_eq_or_starts_with(exp, canonical)
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_expected_strm_for_test(&mut self, path: &Path) {
+        self.insert_expected_strm(path);
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_expected_meta_for_test(&mut self, path: &Path) {
+        self.insert_expected_meta(path);
     }
 }
 
@@ -196,11 +206,11 @@ pub(super) fn build_approval_live_snapshot_from_cloud(
                     continue;
                 }
                 if let Ok(sp) = validator.target_strm_path(&rel_path) {
-                    snapshot.insert_expected_strm(sp);
+                    snapshot.insert_expected_strm(&sp);
                 }
             } else if meta_exts.contains(&ext) {
                 if let Ok(mp) = SyncCoordinator::join_rel(&m_strm_root, &rel_path) {
-                    snapshot.insert_expected_meta(mp);
+                    snapshot.insert_expected_meta(&mp);
                 }
             }
         }
@@ -293,14 +303,203 @@ pub(super) fn build_approval_live_snapshot_from_local(
                     continue;
                 }
                 if let Ok(sp) = validator.target_strm_path(&rel_path) {
-                    snapshot.insert_expected_strm(sp);
+                    snapshot.insert_expected_strm(&sp);
                 }
             } else if meta_exts.contains(&ext) {
                 if let Ok(mp) = SyncCoordinator::join_rel(&m_strm_root, &rel_path) {
-                    snapshot.insert_expected_meta(mp);
+                    snapshot.insert_expected_meta(&mp);
                 }
             }
         }
     }
     Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ApprovalBatchKind, TaskFolderMapping};
+
+    fn make_node(id: &str, name: &str, is_dir: bool, size: i64) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "d1".to_string(),
+            parent_id: "root".to_string(),
+            name: name.to_string(),
+            mime_type: String::new(),
+            is_dir,
+            size,
+            md5_checksum: String::new(),
+            modified_time: 0,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn is_emby_default_root_approval_batch_requires_all_three_predicates() {
+        let valid = PendingApprovalBatch {
+            id: "b1".to_string(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: EMBY_DEFAULT_ROOT_TASK_ID.to_string(),
+            task_name: "Emby".to_string(),
+            created_at: chrono::Utc::now(),
+            reason: format!("{} 触发熔断", crate::db::EMBY_DELETE_APPROVAL_REASON_PREFIX),
+            breaker_meta: None,
+            delete_strm_paths: Vec::new(),
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+            media_migration_items: Vec::new(),
+        };
+        assert!(is_emby_default_root_approval_batch(&valid));
+
+        let mut wrong_kind = valid.clone();
+        wrong_kind.kind = ApprovalBatchKind::OversizedMeta;
+        assert!(!is_emby_default_root_approval_batch(&wrong_kind));
+
+        let mut wrong_task = valid.clone();
+        wrong_task.task_id = "other-task".to_string();
+        assert!(!is_emby_default_root_approval_batch(&wrong_task));
+
+        let mut wrong_reason = valid;
+        wrong_reason.reason = "常规删除熔断".to_string();
+        assert!(!is_emby_default_root_approval_batch(&wrong_reason));
+    }
+
+    #[test]
+    fn resolve_default_strm_output_roots_rejects_blank_and_accepts_existing_dir() {
+        let mut cfg = AppConfig::default();
+        cfg.strm_defaults.default_strm_output_root = "   ".to_string();
+        assert!(resolve_default_strm_output_roots(&cfg).is_err());
+
+        let tmp = tempfile::tempdir().unwrap();
+        cfg.strm_defaults.default_strm_output_root = tmp.path().to_string_lossy().to_string();
+        let roots = resolve_default_strm_output_roots(&cfg).unwrap();
+        assert!(!roots.is_empty());
+        assert_eq!(roots[0], tmp.path());
+    }
+
+    #[test]
+    fn normalized_strm_root_keys_filters_empty_and_deduplicates() {
+        let keys = normalized_strm_root_keys(&[
+            PathBuf::new(),
+            PathBuf::from("/media/strm"),
+            PathBuf::from("/media/strm/"),
+        ]);
+        assert_eq!(keys.len(), 1);
+    }
+
+    #[test]
+    fn build_approval_live_snapshot_from_cloud_applies_filters_and_size_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("strm");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let task = SyncTask {
+            strm_output_dir: root.to_string_lossy().to_string(),
+            strm_exts: ".mkv,.mp4,.m2ts".to_string(),
+            meta_exts: ".nfo".to_string(),
+            exclude_keywords: "sample".to_string(),
+            min_video_size_mb: 50,
+            skip_bdmv_fragments: true,
+            ..Default::default()
+        };
+
+        let subtrees = vec![ApprovalCloudSubtree {
+            strm_root: root.clone(),
+            items: vec![
+                (make_node("d", "Dir", true, 0), "Dir".to_string()),
+                (
+                    make_node("f1", "big.mkv", false, 60 * 1024 * 1024),
+                    "Movie/big.mkv".to_string(),
+                ),
+                (
+                    make_node("f2", "unknown_size.mkv", false, 0),
+                    "Movie/unknown_size.mkv".to_string(),
+                ),
+                (
+                    make_node("f3", "tiny.mkv", false, 1024),
+                    "Movie/tiny.mkv".to_string(),
+                ),
+                (
+                    make_node("f4", "sample.mkv", false, 80 * 1024 * 1024),
+                    "Movie/sample.mkv".to_string(),
+                ),
+                (
+                    make_node("f5", "00001.m2ts", false, 80 * 1024 * 1024),
+                    "BDMV/STREAM/00001.m2ts".to_string(),
+                ),
+                (
+                    make_node("m1", "big.nfo", false, 200),
+                    "Movie/big.nfo".to_string(),
+                ),
+            ],
+        }];
+
+        let snap = build_approval_live_snapshot_from_cloud(&task, subtrees).unwrap();
+        let big_strm = root.join("Movie").join("big.strm");
+        let unknown_strm = root.join("Movie").join("unknown_size.strm");
+        let tiny_strm = root.join("Movie").join("tiny.strm");
+        let sample_strm = root.join("Movie").join("sample.strm");
+        let bdmv_strm = root.join("BDMV").join("STREAM").join("00001.strm");
+        let big_nfo = root.join("Movie").join("big.nfo");
+
+        assert!(snap.is_strm_expected(&big_strm, &big_strm));
+        assert!(snap.is_strm_expected(&unknown_strm, &unknown_strm));
+        assert!(!snap.is_strm_expected(&tiny_strm, &tiny_strm));
+        assert!(!snap.is_strm_expected(&sample_strm, &sample_strm));
+        assert!(!snap.is_strm_expected(&bdmv_strm, &bdmv_strm));
+        assert!(snap.is_meta_expected(&big_nfo, &big_nfo));
+        assert!(snap.folder_has_expected_media(&root.join("Movie"), &root.join("Movie")));
+    }
+
+    #[test]
+    fn build_approval_live_snapshot_from_local_validates_errors_and_scans_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mount_root = tmp.path().join("mount");
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(mount_root.join("Show")).unwrap();
+        std::fs::create_dir_all(&strm_root).unwrap();
+        std::fs::write(mount_root.join("Show").join("ep1.mkv"), vec![0u8; 64]).unwrap();
+        std::fs::write(mount_root.join("Show").join("ep1.nfo"), b"<episode/>").unwrap();
+
+        let ctrl = JobControl::new();
+
+        let mut empty_task = SyncTask::default();
+        empty_task.folder_mappings.clear();
+        empty_task.cloud_monitor_path.clear();
+        assert!(build_approval_live_snapshot_from_local(&empty_task, &ctrl).is_err());
+
+        let mut task = SyncTask {
+            strm_output_dir: strm_root.to_string_lossy().to_string(),
+            strm_exts: ".mkv".to_string(),
+            meta_exts: ".nfo".to_string(),
+            min_video_size_mb: 0,
+            folder_mappings: vec![TaskFolderMapping {
+                cloud_path: String::new(),
+                cloud_folder_id: String::new(),
+                strm_sub_dir: String::new(),
+                local_mount_path: tmp
+                    .path()
+                    .join("missing_mount")
+                    .to_string_lossy()
+                    .to_string(),
+            }],
+            ..Default::default()
+        };
+        assert!(build_approval_live_snapshot_from_local(&task, &ctrl).is_err());
+
+        task.folder_mappings[0].local_mount_path = mount_root.to_string_lossy().to_string();
+        let cancelled = JobControl::new();
+        cancelled.cancel();
+        assert!(build_approval_live_snapshot_from_local(&task, &cancelled).is_err());
+
+        let snap = build_approval_live_snapshot_from_local(&task, &ctrl).unwrap();
+        let ep1_strm = strm_root.join("Show").join("ep1.strm");
+        let ep1_nfo = strm_root.join("Show").join("ep1.nfo");
+        assert!(snap.is_strm_expected(&ep1_strm, &ep1_strm));
+        assert!(snap.is_meta_expected(&ep1_nfo, &ep1_nfo));
+    }
 }

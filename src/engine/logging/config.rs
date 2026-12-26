@@ -92,9 +92,7 @@ impl SyncCoordinator {
     pub fn update_log_level_only(&self, new_level: String) {
         let prev_level = {
             let mut guard = self.logging_state.write();
-            let prev = guard.config.log_level.clone();
-            guard.config.log_level = new_level.clone();
-            prev
+            std::mem::replace(&mut guard.config.log_level, new_level.clone())
         };
         if self.log_level_override.is_none() && new_level != prev_level {
             self.reload_log_level(&new_level);
@@ -109,7 +107,7 @@ impl SyncCoordinator {
         let new_level = logging.log_level.clone();
         let prev_level = {
             let mut guard = self.logging_state.write();
-            let prev = guard.config.log_level.clone();
+            let prev = std::mem::take(&mut guard.config.log_level);
             guard.config = logging;
             guard.validated_log_dir = validated_log_dir;
             prev
@@ -124,7 +122,7 @@ impl SyncCoordinator {
         if self.log_level_override.is_some() {
             return;
         }
-        if let Some(reloader) = self.log_filter_reloader.lock().as_ref().cloned() {
+        if let Some(reloader) = self.log_filter_reloader.lock().clone() {
             let filter = crate::logging::env_filter_from_log_level(level);
             if let Err(err) = reloader(filter) {
                 tracing::warn!(

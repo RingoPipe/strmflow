@@ -22,14 +22,14 @@ pub(in super::super) async fn run_task_full_sync_with_policy_and_control(
     let t0 = Instant::now();
     let mut task_job_guard = None;
     let run_result: Result<(SyncExecutionStats, bool)> = async {
-        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+        if parent_ctrl.is_some_and(JobControl::is_cancelled) {
             bail!("任务已取消");
         }
         let task_meta = coord
             .db
             .get_task(task_id)
             .await?
-            .ok_or_else(|| anyhow!("同步任务 '{}' 不存在", task_id))?;
+            .ok_or_else(|| anyhow!("同步任务 '{task_id}' 不存在"))?;
         let drive_id = task_meta.drive_id.clone();
 
         let friendly_action = if dry_run {
@@ -76,7 +76,9 @@ pub(in super::super) async fn run_task_full_sync_with_policy_and_control(
     }
     .await;
 
-    let child_ctrl = task_job_guard.as_ref().map(|g| g.control());
+    let child_ctrl = task_job_guard
+        .as_ref()
+        .map(crate::engine::lifecycle::ActiveJobGuard::control);
     let effective_ctrl = child_ctrl.as_deref().or(parent_ctrl);
     record_full_sync_metrics(
         mode,

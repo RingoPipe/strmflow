@@ -19,7 +19,7 @@ pub(super) async fn create_helper_container(
 
     let (create_st, create_body) = tokio::select! {
         biased;
-        _ = wait_shutdown_signal(shutdown_rx) => {
+        () = wait_shutdown_signal(shutdown_rx) => {
             bail!("服务正在关闭，已取消 Docker 自更新");
         }
         res = docker_request(
@@ -64,7 +64,7 @@ pub(super) async fn start_helper_container_with_cleanup(
     let start_path = format!("/containers/{}/start", helper_id);
     let start_res = tokio::select! {
         biased;
-        _ = wait_shutdown_signal(shutdown_rx) => {
+        () = wait_shutdown_signal(shutdown_rx) => {
             force_delete_helper_container(socket_path, helper_id).await;
             helper_guard.disarm();
             bail!("服务正在关闭，已取消 Docker 自更新");

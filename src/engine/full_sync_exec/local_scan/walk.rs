@@ -56,7 +56,7 @@ pub(super) fn scan_full_local_blocking(mut ctx: LocalScanCtx) -> Result<FullLoca
         }
         let fname = entry.file_name().to_string_lossy();
         let ext = file_ext_lower(&fname);
-        let fsize = entry.metadata().map(|md| md.len() as i64).unwrap_or(0);
+        let fsize = entry.metadata().map_or(0, |md| md.len() as i64);
 
         if ctx.rules.strm_exts.contains(&ext) {
             process_local_strm_file(

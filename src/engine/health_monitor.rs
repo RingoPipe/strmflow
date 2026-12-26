@@ -146,7 +146,11 @@ impl HealthMonitor {
         cooldown: Duration,
     ) -> HealthTransition {
         let mut guard = self.inner.lock();
-        let entry = guard.resources.entry(key.to_string()).or_default();
+        let entry = if let Some(existing) = guard.resources.get_mut(key) {
+            existing
+        } else {
+            guard.resources.entry(key.to_string()).or_default()
+        };
         if unhealthy {
             if entry.unhealthy {
                 entry.last_reason = reason;
@@ -343,6 +347,30 @@ fn cooldown_from_config(cfg: &AppConfig) -> Duration {
     Duration::from_secs(cfg.health_monitor.alert_cooldown_secs)
 }
 
+fn count_pool_health(
+    accounts: &[crate::models::GoogleAccount],
+    member_ids: Option<&HashSet<&str>>,
+    status_by_id: &HashMap<&str, &str>,
+) -> (usize, usize) {
+    let mut total_enabled = 0usize;
+    let mut healthy = 0usize;
+    for acc in accounts {
+        if !acc.enabled {
+            continue;
+        }
+        if let Some(ids) = member_ids {
+            if !ids.contains(acc.id.as_str()) {
+                continue;
+            }
+        }
+        total_enabled += 1;
+        if status_by_id.get(acc.id.as_str()).copied() == Some("healthy") {
+            healthy += 1;
+        }
+    }
+    (healthy, total_enabled)
+}
+
 impl SyncCoordinator {
     pub fn health_monitor(&self) -> &HealthMonitor {
         &self.health_monitor
@@ -483,16 +511,11 @@ impl SyncCoordinator {
             .collect();
 
         if pools.is_empty() {
-            let enabled: Vec<&crate::models::GoogleAccount> =
-                accounts.iter().filter(|a| a.enabled).collect();
-            if enabled.is_empty() {
+            let (healthy, total_enabled) = count_pool_health(accounts, None, &status_by_id);
+            if total_enabled == 0 {
                 return;
             }
-            let healthy = enabled
-                .iter()
-                .filter(|a| status_by_id.get(a.id.as_str()).copied() == Some("healthy"))
-                .count();
-            let ratio = healthy as f64 / enabled.len() as f64;
+            let ratio = healthy as f64 / total_enabled as f64;
             if ratio < threshold {
                 self.trigger_pool_ratio_alert(
                     cfg,
@@ -500,7 +523,7 @@ impl SyncCoordinator {
                         pool_id: "default",
                         pool_name: "默认账号池",
                         healthy,
-                        total_enabled: enabled.len(),
+                        total_enabled,
                         ratio,
                         now,
                         cooldown,
@@ -514,18 +537,12 @@ impl SyncCoordinator {
 
         for pool in pools {
             let member_ids: HashSet<&str> = pool.account_ids.iter().map(String::as_str).collect();
-            let enabled: Vec<&crate::models::GoogleAccount> = accounts
-                .iter()
-                .filter(|a| a.enabled && member_ids.contains(a.id.as_str()))
-                .collect();
-            if enabled.is_empty() {
+            let (healthy, total_enabled) =
+                count_pool_health(accounts, Some(&member_ids), &status_by_id);
+            if total_enabled == 0 {
                 continue;
             }
-            let healthy = enabled
-                .iter()
-                .filter(|a| status_by_id.get(a.id.as_str()).copied() == Some("healthy"))
-                .count();
-            let ratio = healthy as f64 / enabled.len() as f64;
+            let ratio = healthy as f64 / total_enabled as f64;
             if ratio < threshold {
                 self.trigger_pool_ratio_alert(
                     cfg,
@@ -533,7 +550,7 @@ impl SyncCoordinator {
                         pool_id: &pool.id,
                         pool_name: &pool.name,
                         healthy,
-                        total_enabled: enabled.len(),
+                        total_enabled,
                         ratio,
                         now,
                         cooldown,
@@ -615,7 +632,7 @@ impl SyncCoordinator {
         let cooldown = cooldown_from_config(cfg);
 
         for key in unhealthy_accounts {
-            let acc_id = key.trim_start_matches("account:");
+            let acc_id = key.strip_prefix("account:").unwrap_or(&key);
             if status_by_id.get(acc_id).copied() == Some("healthy")
                 && self
                     .health_monitor
@@ -641,25 +658,12 @@ impl SyncCoordinator {
             let pools = self.db.list_pools().await.unwrap_or_default();
             let threshold = cfg.health_monitor.pool_healthy_ratio_threshold;
             for key in unhealthy_pools {
-                let pool_id = key.trim_start_matches("pool:");
+                let pool_id = key.strip_prefix("pool:").unwrap_or(&key);
                 let (healthy, total_enabled) = if pool_id == "default" && pools.is_empty() {
-                    let enabled: Vec<_> = accounts.iter().filter(|a| a.enabled).collect();
-                    let h = enabled
-                        .iter()
-                        .filter(|a| status_by_id.get(a.id.as_str()).copied() == Some("healthy"))
-                        .count();
-                    (h, enabled.len())
+                    count_pool_health(&accounts, None, &status_by_id)
                 } else if let Some(pool) = pools.iter().find(|p| p.id == pool_id) {
                     let ids: HashSet<&str> = pool.account_ids.iter().map(String::as_str).collect();
-                    let enabled: Vec<_> = accounts
-                        .iter()
-                        .filter(|a| a.enabled && ids.contains(a.id.as_str()))
-                        .collect();
-                    let h = enabled
-                        .iter()
-                        .filter(|a| status_by_id.get(a.id.as_str()).copied() == Some("healthy"))
-                        .count();
-                    (h, enabled.len())
+                    count_pool_health(&accounts, Some(&ids), &status_by_id)
                 } else {
                     continue;
                 };
@@ -1351,5 +1355,423 @@ mod tests {
             2,
             "missing rule guard alerts must also be cooldown-gated"
         );
+    }
+
+    #[test]
+    fn test_health_monitor_exact_cooldown_boundary_and_zero_cooldown() {
+        let monitor = HealthMonitor::new();
+        let t0 = Instant::now();
+        let cooldown = Duration::from_secs(60);
+
+        assert_eq!(
+            monitor.evaluate_transition("res:b1", true, Some("err".into()), t0, cooldown),
+            HealthTransition::Triggered
+        );
+        assert_eq!(
+            monitor.evaluate_transition(
+                "res:b1",
+                false,
+                None,
+                t0 + Duration::from_secs(1),
+                cooldown
+            ),
+            HealthTransition::Recovered
+        );
+        // 1ns before cooldown expires is still suppressed.
+        assert_eq!(
+            monitor.evaluate_transition(
+                "res:b1",
+                true,
+                Some("early".into()),
+                t0 + cooldown - Duration::from_nanos(1),
+                cooldown
+            ),
+            HealthTransition::SuppressedCooldown
+        );
+        assert_eq!(
+            monitor.evaluate_transition("res:b1", false, None, t0 + cooldown, cooldown),
+            HealthTransition::StayedHealthy
+        );
+        // Exact cooldown boundary triggers again.
+        assert_eq!(
+            monitor.evaluate_transition(
+                "res:b1",
+                true,
+                Some("exact".into()),
+                t0 + cooldown,
+                cooldown
+            ),
+            HealthTransition::Triggered
+        );
+
+        // Zero cooldown triggers immediately after recovery.
+        assert_eq!(
+            monitor.evaluate_transition("res:zero", true, None, t0, Duration::ZERO),
+            HealthTransition::Triggered
+        );
+        assert_eq!(
+            monitor.evaluate_transition("res:zero", false, None, t0, Duration::ZERO),
+            HealthTransition::Recovered
+        );
+        assert_eq!(
+            monitor.evaluate_transition("res:zero", true, None, t0, Duration::ZERO),
+            HealthTransition::Triggered
+        );
+    }
+
+    #[tokio::test]
+    async fn test_pool_error_queue_filters_kinds_updates_existing_at_cap_and_notifies() {
+        let monitor = HealthMonitor::new();
+
+        // Non-AuthDead / non-DailyQuota kinds are ignored.
+        monitor.enqueue_pool_error(PoolErrorSignal {
+            account_id: "acc-rate".to_string(),
+            drive_id: "drv-1".to_string(),
+            kind: PoolErrorKind::RateLimited,
+            raw_err: "429".to_string(),
+        });
+        assert!(monitor.drain_pool_error_signals().is_empty());
+
+        // Fill queue to MAX_PENDING_POOL_ERRORS.
+        for i in 0..MAX_PENDING_POOL_ERRORS {
+            monitor.enqueue_pool_error(PoolErrorSignal {
+                account_id: format!("acc-{:04}", i),
+                drive_id: "drv-1".to_string(),
+                kind: PoolErrorKind::AuthDead,
+                raw_err: format!("initial-{}", i),
+            });
+        }
+
+        // Updating an existing key at capacity must succeed and overwrite raw_err,
+        // while inserting a brand-new key must be dropped.
+        monitor.enqueue_pool_error(PoolErrorSignal {
+            account_id: "acc-0000".to_string(),
+            drive_id: "drv-1".to_string(),
+            kind: PoolErrorKind::AuthDead,
+            raw_err: "updated-at-cap".to_string(),
+        });
+        monitor.enqueue_pool_error(PoolErrorSignal {
+            account_id: "acc-overflow".to_string(),
+            drive_id: "drv-1".to_string(),
+            kind: PoolErrorKind::AuthDead,
+            raw_err: "should-drop".to_string(),
+        });
+
+        let drained = monitor.drain_pool_error_signals();
+        assert_eq!(drained.len(), MAX_PENDING_POOL_ERRORS);
+        assert_eq!(drained[0].account_id, "acc-0000");
+        assert_eq!(drained[0].raw_err, "updated-at-cap");
+        assert!(!drained.iter().any(|s| s.account_id == "acc-overflow"));
+
+        // Accepted enqueue wakes wait_pool_error_signal.
+        let waiter_monitor = monitor.clone();
+        let waiter = tokio::spawn(async move {
+            waiter_monitor.wait_pool_error_signal().await;
+        });
+        monitor.enqueue_pool_error(PoolErrorSignal {
+            account_id: "acc-wake".to_string(),
+            drive_id: "drv-1".to_string(),
+            kind: PoolErrorKind::DailyQuota,
+            raw_err: "quota".to_string(),
+        });
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("accepted pool error must wake waiter")
+            .unwrap();
+    }
+
+    #[test]
+    fn test_collect_watch_alerts_expiry_window_saturation_and_dedup() {
+        let monitor = HealthMonitor::new();
+        let now_ms: i64 = 1_700_000_000_000;
+        let hour_ms: i64 = 3_600_000;
+
+        monitor.record_watch_failure("drv-fail-snap", "FailWithSnap", "renewal_failed", "403");
+        monitor.record_watch_failure("drv-fail-only", "FailOnly", "non_https_skipped", "http");
+
+        let snapshots = vec![
+            DriveWatchSnapshot {
+                drive_id: "drv-fail-snap".to_string(),
+                drive_name: "FailWithSnap".to_string(),
+                watch_channel_id: "ch-1".to_string(),
+                watch_expiration: Some(now_ms + 2 * hour_ms),
+            },
+            DriveWatchSnapshot {
+                drive_id: "drv-no-channel".to_string(),
+                drive_name: "NoChannel".to_string(),
+                watch_channel_id: String::new(),
+                watch_expiration: Some(now_ms - hour_ms),
+            },
+            DriveWatchSnapshot {
+                drive_id: "drv-expired".to_string(),
+                drive_name: "Expired".to_string(),
+                watch_channel_id: "ch-2".to_string(),
+                watch_expiration: Some(now_ms),
+            },
+            DriveWatchSnapshot {
+                drive_id: "drv-soon".to_string(),
+                drive_name: "Soon".to_string(),
+                watch_channel_id: "ch-3".to_string(),
+                watch_expiration: Some(now_ms + 1),
+            },
+            DriveWatchSnapshot {
+                drive_id: "drv-healthy".to_string(),
+                drive_name: "Healthy".to_string(),
+                watch_channel_id: "ch-4".to_string(),
+                watch_expiration: Some(now_ms + 24 * hour_ms),
+            },
+        ];
+
+        let alerts = monitor.collect_watch_alerts(&snapshots, 12, now_ms);
+        let ids: Vec<&str> = alerts.iter().map(|a| a.drive_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["drv-expired", "drv-fail-only", "drv-fail-snap", "drv-soon"]
+        );
+
+        let expired = alerts.iter().find(|a| a.drive_id == "drv-expired").unwrap();
+        assert_eq!(expired.status, "expired");
+        assert_eq!(expired.remaining_hours, Some(0));
+
+        let soon = alerts.iter().find(|a| a.drive_id == "drv-soon").unwrap();
+        assert_eq!(soon.status, "expiring_soon");
+        assert_eq!(soon.remaining_hours, Some(1));
+
+        let fail_snap = alerts
+            .iter()
+            .find(|a| a.drive_id == "drv-fail-snap")
+            .unwrap();
+        assert_eq!(fail_snap.status, "renewal_failed");
+        assert_eq!(fail_snap.remaining_hours, Some(2));
+        assert_eq!(fail_snap.error.as_deref(), Some("403"));
+
+        // warn_hours == 0 disables expiring_soon while keeping expired and failures.
+        let alerts_no_warn = monitor.collect_watch_alerts(&snapshots, 0, now_ms);
+        assert!(!alerts_no_warn.iter().any(|a| a.drive_id == "drv-soon"));
+        assert!(alerts_no_warn.iter().any(|a| a.drive_id == "drv-expired"));
+
+        // u64::MAX saturates warn_window_ms to i64::MAX without overflow.
+        let alerts_max = monitor.collect_watch_alerts(&snapshots, u64::MAX, now_ms);
+        assert!(alerts_max.iter().any(|a| a.drive_id == "drv-healthy"));
+    }
+
+    #[test]
+    fn test_prune_mount_probes_retains_active_rules_only() {
+        let monitor = HealthMonitor::new();
+        for (id, healthy) in [("r-keep", false), ("r-drop", false), ("r-ok", true)] {
+            monitor.record_mount_probe(MountProbeStatus {
+                rule_id: id.to_string(),
+                rule_name: id.to_string(),
+                healthy,
+                error: (!healthy).then(|| "missing".to_string()),
+                checked_at: "2026-01-01T00:00:00Z".to_string(),
+            });
+        }
+        assert_eq!(monitor.failed_mount_probes().len(), 2);
+
+        let active: HashSet<String> = ["r-keep".to_string()].into_iter().collect();
+        monitor.prune_mount_probes(&active);
+        let remaining = monitor.failed_mount_probes();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].rule_id, "r-keep");
+    }
+
+    #[tokio::test]
+    async fn test_drain_pending_pool_errors_stops_when_shutting_down() {
+        let (url, notify_hits) = spawn_notify_sink().await;
+        let (coord, _dir, _events) = build_test_coord(&url).await;
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        let coord = coord.with_shutdown_rx(rx);
+
+        coord.health_monitor.enqueue_pool_error(PoolErrorSignal {
+            account_id: "acc-sd".to_string(),
+            drive_id: "drv-sd".to_string(),
+            kind: PoolErrorKind::AuthDead,
+            raw_err: "invalid_grant".to_string(),
+        });
+        coord.drain_pending_pool_errors().await;
+
+        assert_eq!(notify_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            coord.health_monitor.drain_pool_error_signals().len(),
+            1,
+            "shutdown must exit before draining queued pool error signals"
+        );
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_named_pool_ratio_degradation_recovery_and_threshold_disabled() {
+        use crate::models::{AccountPool, PoolScheduleStrategy};
+
+        let (url, notify_hits) = spawn_notify_sink().await;
+        let (coord, _dir, events) = build_test_coord(&url).await;
+
+        for (id, enabled) in [("acc-a", true), ("acc-b", true), ("acc-off", false)] {
+            coord
+                .db
+                .upsert_account(&GoogleAccount {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    email: format!("{}@example.com", id),
+                    auth_type: GoogleAuthType::OAuth,
+                    client_id: String::new(),
+                    client_secret: String::new(),
+                    refresh_token: String::new(),
+                    sa_private_key: String::new(),
+                    sa_project_id: String::new(),
+                    sa_token_uri: String::new(),
+                    qps_limit: None,
+                    oauth_scopes: String::new(),
+                    enabled,
+                    read_only_lock: true,
+                    created_at: Utc::now(),
+                })
+                .await
+                .unwrap();
+        }
+        coord
+            .db
+            .upsert_pool(&AccountPool {
+                id: "pool-named".to_string(),
+                name: "NamedPool".to_string(),
+                description: String::new(),
+                account_ids: vec![
+                    "acc-a".to_string(),
+                    "acc-b".to_string(),
+                    "acc-off".to_string(),
+                ],
+                strategy: PoolScheduleStrategy::RoundRobin,
+                max_concurrency: 4,
+                cooldown_base_secs: 15,
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+
+        // 1 of 2 enabled accounts healthy -> 50% < 60% threshold triggers both account + named pool alert.
+        coord.gdrive.pool().record_pool_error(
+            "acc-a",
+            "drv-1",
+            PoolErrorKind::DailyQuota,
+            15,
+            "   ",
+        );
+        coord.drain_pending_pool_errors().await;
+
+        let captured = events.lock().clone();
+        let acc_ev = captured
+            .iter()
+            .find(|(et, pl)| {
+                et == "pool_degraded"
+                    && pl.get("resource_key").and_then(|v| v.as_str()) == Some("account:acc-a")
+            })
+            .expect("account pool_degraded event must be emitted");
+        assert_eq!(
+            acc_ev.1.get("reason").and_then(|v| v.as_str()),
+            Some("daily_quota"),
+            "whitespace-only raw_err must fall back to kind_label"
+        );
+        assert_eq!(
+            acc_ev.1.get("pool_id").and_then(|v| v.as_str()),
+            Some("pool-named")
+        );
+
+        let pool_ev = captured
+            .iter()
+            .find(|(et, pl)| {
+                et == "pool_degraded"
+                    && pl.get("resource_key").and_then(|v| v.as_str()) == Some("pool:pool-named")
+            })
+            .expect("named pool degradation event must be emitted");
+        assert_eq!(
+            pool_ev.1.get("total_enabled").and_then(|v| v.as_u64()),
+            Some(2)
+        );
+        assert_eq!(
+            pool_ev.1.get("healthy_count").and_then(|v| v.as_u64()),
+            Some(1)
+        );
+        assert_eq!(notify_hits.load(Ordering::SeqCst), 2);
+
+        // Recovery of acc-a recovers both account:acc-a and pool:pool-named.
+        coord.gdrive.reset_accounts_health(&["acc-a".to_string()]);
+        let cfg = coord.db.load_config().unwrap();
+        coord.evaluate_pool_recovery(&cfg).await;
+        assert_eq!(notify_hits.load(Ordering::SeqCst), 4);
+
+        // Threshold <= 0.0 disables pool ratio alerts while still allowing account alert.
+        let mut disabled_cfg = cfg.clone();
+        disabled_cfg.health_monitor.pool_healthy_ratio_threshold = 0.0;
+        coord.db.save_config(&disabled_cfg).await.unwrap();
+        coord.gdrive.pool().record_pool_error(
+            "acc-b",
+            "drv-1",
+            PoolErrorKind::AuthDead,
+            15,
+            "revoked",
+        );
+        coord.drain_pending_pool_errors().await;
+        assert_eq!(
+            notify_hits.load(Ordering::SeqCst),
+            5,
+            "threshold <= 0.0 must suppress pool ratio alert while emitting account alert"
+        );
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_watch_non_https_skipped_clear_mount_guard_and_shutdown_async_notify() {
+        let (url, notify_hits) = spawn_notify_sink().await;
+        let (coord, _dir, _events) = build_test_coord(&url).await;
+        let cfg = coord.db.load_config().unwrap();
+
+        coord
+            .report_watch_non_https_skipped("drv-empty-url", "EmptyUrl", "   ")
+            .await;
+        coord
+            .report_watch_non_https_skipped("drv-http-url", "HttpUrl", "http://example.com")
+            .await;
+        let alerts = coord.collect_watch_alerts(&[], 12);
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[0].status, "non_https_skipped");
+        assert!(alerts[0]
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("未配置 HTTPS"));
+        assert!(alerts[1]
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("http://example.com"));
+        assert_eq!(notify_hits.load(Ordering::SeqCst), 2);
+
+        // clear_mount_guard_config_error resets cooldown so a subsequent alert fires again.
+        coord
+            .report_mount_guard_config_error(&cfg, "t1", "g1", "bad rule")
+            .await;
+        coord
+            .report_mount_guard_config_error(&cfg, "t1", "g1", "bad rule")
+            .await;
+        assert_eq!(notify_hits.load(Ordering::SeqCst), 3);
+        coord.clear_mount_guard_config_error("t1", "g1");
+        coord
+            .report_mount_guard_config_error(&cfg, "t1", "g1", "bad rule")
+            .await;
+        assert_eq!(notify_hits.load(Ordering::SeqCst), 4);
+
+        // notify_watch_failure_async during shutdown records the failure without spawning a notification.
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        let shutting_coord = coord.clone().with_shutdown_rx(rx);
+        shutting_coord.notify_watch_failure_async("drv-sd", "ShutDrive", "err");
+        assert!(shutting_coord
+            .collect_watch_alerts(&[], 12)
+            .iter()
+            .any(|a| a.drive_id == "drv-sd" && a.status == "renewal_failed"));
+        assert_eq!(notify_hits.load(Ordering::SeqCst), 4);
+
+        coord.shutdown_log_writer().await;
     }
 }

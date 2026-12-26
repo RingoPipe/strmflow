@@ -91,3 +91,80 @@ pub(in super::super) async fn stage_create_candidates(
         pending_oversized_meta,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::task_apply::state::{CreateCandidate, TaskApplyRules};
+    use crate::engine::task_apply::test_harness::{
+        make_test_drive, make_test_node, make_test_task,
+    };
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn stage_create_candidates_routes_strm_filters_meta_and_queues_oversized() {
+        let tmp = TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+
+        let drive = make_test_drive("drv_st", "acc_st", "Movies");
+        let mut task = make_test_task("t_st", "StageTask", &drive.drive_id, &strm_root);
+        task.exclude_keywords = "sample".into();
+        task.skip_bdmv_fragments = true;
+        task.download_missing_meta = true;
+        task.max_meta_size_mb = 1;
+        task.oversized_meta_approval_enabled = true;
+        let rules = TaskApplyRules::from_task(&task);
+        let env = TaskApplyEnv {
+            task: &task,
+            drive: &drive,
+            rules: &rules,
+            dry_run: false,
+        };
+
+        let mk_cand = |rel: &str, name: &str, size: i64| CreateCandidate {
+            node: make_test_node(
+                name,
+                &drive.drive_id,
+                &drive.drive_id,
+                name,
+                false,
+                size,
+                "m1",
+            ),
+            full_cloud_path: format!("/Movies/{rel}"),
+            rel_path: rel.into(),
+            mapping_strm_root: strm_root.clone(),
+            scoped_task: task.clone(),
+        };
+
+        let plan = TaskApplyPlan {
+            create_candidates: vec![
+                mk_cand("Movie.mkv", "Movie.mkv", 1024),
+                mk_cand("Sample/skip.nfo", "skip.nfo", 100),
+                mk_cand("BDMV/STREAM/00001.nfo", "00001.nfo", 100),
+                mk_cand("Filtered.mkv", "Filtered.mkv", 10),
+                mk_cand("Normal.nfo", "Normal.nfo", 512),
+                mk_cand("Huge.nfo", "Huge.nfo", 5 * 1024 * 1024),
+            ],
+            ..Default::default()
+        };
+        let strm_slots = vec![Some(0), None, None, None, None, None];
+        let mut stats = SyncExecutionStats::default();
+
+        let (events, dls, ups, oversized) =
+            stage_create_candidates(&env, &mut stats, &plan, &strm_slots)
+                .await
+                .unwrap();
+
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[0], CandidateEventSlot::PendingStrm(0)));
+        assert!(matches!(events[1], CandidateEventSlot::PendingMeta(0)));
+        assert_eq!(dls.len(), 1);
+        assert_eq!(dls[0].rel_path, "Normal.nfo");
+        assert!(ups.is_empty());
+        assert_eq!(oversized.len(), 1);
+        assert_eq!(oversized[0].rel_path, "Huge.nfo");
+        assert_eq!(stats.meta_oversize_skipped, 1);
+    }
+}

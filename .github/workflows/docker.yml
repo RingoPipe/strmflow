@@ -45,6 +45,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Validate docker-compose.yml
         run: docker compose -f docker-compose.yml config -q
@@ -298,6 +300,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Validate docker-compose.yml
         run: docker compose -f docker-compose.yml config -q
@@ -316,6 +320,7 @@ jobs:
         id: image
         shell: bash
         run: |
+          set -euo pipefail
           echo "name=$(printf 'ghcr.io/%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Extract Docker metadata
@@ -350,10 +355,12 @@ jobs:
 
       - name: Smoke test native container (${{ matrix.arch }})
         shell: bash
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
 
-          CONTAINER_NAME="strmflow-release-smoke-${{ matrix.arch }}"
+          CONTAINER_NAME="strmflow-release-smoke-${MATRIX_ARCH}"
           METRICS_TOKEN="strmflow-release-smoke-$$"
           BODY_FILE="$(mktemp)"
           FAILED=1
@@ -376,7 +383,7 @@ jobs:
             -e TZ=UTC \
             -e STRMFLOW_METRICS_TOKEN="$METRICS_TOKEN" \
             -e STRMFLOW_METRICS_LOOPBACK_ONLY=false \
-            "strmflow:release-test-${{ matrix.arch }}"
+            "strmflow:release-test-${MATRIX_ARCH}"
 
           READY=0
           for attempt in $(seq 1 30); do
@@ -464,15 +471,20 @@ jobs:
 
       - name: Export image digest
         shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          digest="${{ steps.build.outputs.digest }}"
-          if [ -z "$digest" ]; then
+          if [ -z "$IMAGE_DIGEST" ]; then
             echo "Missing pushed image digest." >&2
             exit 1
           fi
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Unexpected pushed image digest format: ${IMAGE_DIGEST}" >&2
+            exit 1
+          fi
           mkdir -p /tmp/digests
-          touch "/tmp/digests/${digest#sha256:}"
+          touch "/tmp/digests/${IMAGE_DIGEST#sha256:}"
 
       - name: Upload digest artifact
         uses: actions/upload-artifact@v7
@@ -517,9 +529,10 @@ jobs:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           DOCKERHUB_REPO: ${{ vars.DOCKERHUB_REPO }}
         run: |
-          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+          set -euo pipefail
+          if [ -n "${DOCKERHUB_USERNAME:-}" ] && [ -n "${DOCKERHUB_TOKEN:-}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-            if [ -n "${DOCKERHUB_REPO}" ]; then
+            if [ -n "${DOCKERHUB_REPO:-}" ]; then
               IMAGE="$(printf '%s' "${DOCKERHUB_REPO}" | tr '[:upper:]' '[:lower:]')"
             else
               IMAGE="$(printf '%s/strmflow' "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')"
@@ -584,7 +597,11 @@ jobs:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
-          FIRST_TAG="$(printf '%s\n' "$TAGS" | head -n 1)"
+          IFS= read -r FIRST_TAG <<< "$TAGS"
+          if [ -z "$FIRST_TAG" ]; then
+            echo "Missing published manifest tag to inspect." >&2
+            exit 1
+          fi
           docker buildx imagetools inspect "$FIRST_TAG"
 
       - name: Extract Docker Hub metadata
@@ -638,5 +655,9 @@ jobs:
           TAGS: ${{ steps.dockerhub_meta.outputs.tags }}
         run: |
           set -euo pipefail
-          FIRST_TAG="$(printf '%s\n' "$TAGS" | head -n 1)"
+          IFS= read -r FIRST_TAG <<< "$TAGS"
+          if [ -z "$FIRST_TAG" ]; then
+            echo "Missing published Docker Hub manifest tag to inspect." >&2
+            exit 1
+          fi
           docker buildx imagetools inspect "$FIRST_TAG"

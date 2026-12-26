@@ -2,6 +2,7 @@ use crate::engine::SyncCoordinator;
 use crate::logging::LogWriteEntry;
 use crate::models::RealtimeLogEvent;
 use chrono::Utc;
+use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 
 impl SyncCoordinator {
@@ -24,10 +25,15 @@ impl SyncCoordinator {
             .as_deref()
             .unwrap_or(logging_cfg.log_level.as_str())
             .trim();
-        let level_upper = level.to_ascii_uppercase();
+        let level_upper: Cow<'_, str> = match level {
+            "ERROR" | "WARN" | "WARNING" | "INFO" | "SUCCESS" | "DEBUG" | "TRACE" => {
+                Cow::Borrowed(level)
+            }
+            _ => Cow::Owned(level.to_ascii_uppercase()),
+        };
         let id = self.log_seq.fetch_add(1, Ordering::Relaxed);
         let allow_stream = Self::should_emit_log_for_level(effective_log_level, &level_upper);
-        match level_upper.as_str() {
+        match level_upper.as_ref() {
             "ERROR" => {
                 tracing::error!(
                     target: "strmflow::engine::logging",
@@ -82,41 +88,17 @@ impl SyncCoordinator {
         if !allow_stream {
             return;
         }
-        let ev = RealtimeLogEvent {
-            id,
-            timestamp: Utc::now(),
-            level: level.to_string(),
-            scope: scope.to_string(),
-            message: msg.clone(),
-        };
-        {
-            let mut ring = self.log_ring.lock();
-            if ring.len() >= 500 {
-                ring.pop_front();
-            }
-            ring.push_back(ev.clone());
-        }
-        let _ = self.log_tx.send(ev.clone());
-
-        if logging_cfg.log_save_enabled
+        let timestamp = Utc::now();
+        let disk_entry = if logging_cfg.log_save_enabled
             && !(self.block_default_log_dir && logging_cfg.log_dir.trim() == "./logs")
         {
             match validated_log_dir {
-                Ok(validated_dir) => {
-                    let entry = LogWriteEntry {
-                        log_dir: validated_dir,
-                        date: ev.timestamp.format("%Y-%m-%d").to_string(),
-                        line: format!(
-                            "{} [{}][{}] {}",
-                            ev.timestamp.to_rfc3339(),
-                            level,
-                            scope,
-                            msg
-                        ),
-                        max_size_bytes: logging_cfg.log_max_size_mb.saturating_mul(1024 * 1024),
-                    };
-                    self.log_writer.try_write(entry);
-                }
+                Ok(validated_dir) => Some(LogWriteEntry {
+                    log_dir: validated_dir,
+                    date: timestamp.format("%Y-%m-%d").to_string(),
+                    line: format!("{} [{}][{}] {}", timestamp.to_rfc3339(), level, scope, msg),
+                    max_size_bytes: logging_cfg.log_max_size_mb.saturating_mul(1024 * 1024),
+                }),
                 Err(err) => {
                     if !self.log_dir_warning_emitted.swap(true, Ordering::Relaxed) {
                         tracing::warn!(
@@ -126,8 +108,30 @@ impl SyncCoordinator {
                             "Skipping disk log write because logging.log_dir failed confinement validation"
                         );
                     }
+                    None
                 }
             }
+        } else {
+            None
+        };
+        let ev = RealtimeLogEvent {
+            id,
+            timestamp,
+            level: level.to_string(),
+            scope: scope.to_string(),
+            message: msg,
+        };
+        {
+            let mut ring = self.log_ring.lock();
+            if ring.len() >= 500 {
+                ring.pop_front();
+            }
+            ring.push_back(ev.clone());
+        }
+        let _ = self.log_tx.send(ev);
+
+        if let Some(entry) = disk_entry {
+            self.log_writer.try_write(entry);
         }
     }
 

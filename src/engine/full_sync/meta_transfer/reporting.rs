@@ -62,8 +62,7 @@ pub(super) fn build_progress_callback(
                 coord_p.update_job_progress(
                     &jid_owned,
                     format!(
-                        "正在并发拉取元数据 {}/{}（{} {} 并发 · {} 账号）",
-                        done, total, mode_tag, cur_c, acct_n
+                        "正在并发拉取元数据 {done}/{total}（{mode_tag} {cur_c} 并发 · {acct_n} 账号）"
                     ),
                     done,
                     Some(total),
@@ -79,10 +78,7 @@ pub(super) fn build_rate_limit_callback(coord: &SyncCoordinator) -> RateLimitCal
         coord_rl.emit_log(
             "WARN",
             "SyncMeta",
-            format!(
-                "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
-                prev, next
-            ),
+            format!("元数据并发拉取检测到连续 429 限流，本轮自动降速：{prev} → {next} 并发"),
         );
     })
 }
@@ -95,7 +91,7 @@ pub(super) fn map_pipeline_outcome(outcome: MetaDownloadOutcome) -> MetaDownload
         errors: outcome
             .errors
             .into_iter()
-            .map(|(rel, err)| format!("{}: {}", rel, err))
+            .map(|(rel, err)| format!("{rel}: {err}"))
             .collect(),
     }
 }
@@ -122,7 +118,7 @@ pub(super) fn apply_move_results(
                 );
             }
             Err(e) => {
-                if move_ctrl.is_some_and(|c| c.is_cancelled()) {
+                if move_ctrl.is_some_and(JobControl::is_cancelled) {
                     *was_cancelled = true;
                 } else {
                     errors.push(format!("{}: {}", row.rel_path, e));
@@ -144,5 +140,104 @@ pub(super) async fn cleanup_aborted_stage_batch(
         downloaded: 0,
         events: vec![None; orig_len],
         errors,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::anyhow;
+
+    fn sample_event(rel: &str) -> DownstreamChangeEvent {
+        DownstreamChangeEvent {
+            action: "create".to_string(),
+            media_kind: "meta".to_string(),
+            is_dir: false,
+            cloud_rel_path: rel.to_string(),
+            local_path: format!("/strm/{rel}"),
+            file_size: 128,
+        }
+    }
+
+    #[test]
+    fn map_pipeline_outcome_formats_errors_and_preserves_counts() {
+        let mapped = map_pipeline_outcome(MetaDownloadOutcome {
+            was_cancelled: true,
+            downloaded: 3,
+            events: vec![Some(sample_event("a.nfo")), None],
+            errors: vec![("b.nfo".to_string(), "timeout".to_string())],
+            succeeded_items: Vec::new(),
+        });
+        assert!(mapped.was_cancelled);
+        assert_eq!(mapped.downloaded, 3);
+        assert_eq!(mapped.events.len(), 2);
+        assert_eq!(mapped.errors, vec!["b.nfo: timeout".to_string()]);
+    }
+
+    #[test]
+    fn apply_move_results_handles_moved_skipped_error_and_cancelled() {
+        let mut moved_count = 0usize;
+        let mut final_events = vec![None; 3];
+        let mut was_cancelled = false;
+        let mut errors = Vec::new();
+
+        let rows = vec![
+            StagedMoveResultRow {
+                orig_idx: 2,
+                rel_path: "ok.nfo".to_string(),
+                final_dst: PathBuf::from("/strm/ok.nfo"),
+                event: sample_event("ok.nfo"),
+                res: Ok(StagedMoveOutcome::Moved),
+            },
+            StagedMoveResultRow {
+                orig_idx: 1,
+                rel_path: "gone.nfo".to_string(),
+                final_dst: PathBuf::from("/strm/gone.nfo"),
+                event: sample_event("gone.nfo"),
+                res: Ok(StagedMoveOutcome::SkippedDeletedParent),
+            },
+            StagedMoveResultRow {
+                orig_idx: 0,
+                rel_path: "fail.nfo".to_string(),
+                final_dst: PathBuf::from("/strm/fail.nfo"),
+                event: sample_event("fail.nfo"),
+                res: Err(anyhow!("permission denied")),
+            },
+        ];
+
+        apply_move_results(
+            rows,
+            None,
+            &mut moved_count,
+            &mut final_events,
+            &mut was_cancelled,
+            &mut errors,
+        );
+        assert_eq!(moved_count, 1);
+        assert!(final_events[2].is_some());
+        assert!(final_events[1].is_none());
+        assert!(final_events[0].is_none());
+        assert!(!was_cancelled);
+        assert_eq!(errors, vec!["fail.nfo: permission denied".to_string()]);
+
+        let ctrl = JobControl::new();
+        ctrl.cancel();
+        let cancel_rows = vec![StagedMoveResultRow {
+            orig_idx: 0,
+            rel_path: "cancel.nfo".to_string(),
+            final_dst: PathBuf::from("/strm/cancel.nfo"),
+            event: sample_event("cancel.nfo"),
+            res: Err(anyhow!("aborted")),
+        }];
+        apply_move_results(
+            cancel_rows,
+            Some(&ctrl),
+            &mut moved_count,
+            &mut final_events,
+            &mut was_cancelled,
+            &mut errors,
+        );
+        assert!(was_cancelled);
+        assert_eq!(errors.len(), 1);
     }
 }

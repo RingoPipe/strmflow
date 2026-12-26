@@ -332,3 +332,119 @@ fn test_windows_unc_device_prefixes_verbatim_edge_cases_and_multibyte_sanitize()
         "/A\u{FF1A} B//Mr\u{FF0E}/_CON.mkv/"
     );
 }
+
+#[test]
+fn test_sanitize_edge_cases_utf8_prefix_boundary_and_exact_utf16_threshold() {
+    // Empty, dot-only, space-only, multi-dot reserved, and trailing-space-before-dot reserved names.
+    assert_eq!(sanitize_windows_local_segment(""), "");
+    assert_eq!(sanitize_windows_local_segment("."), "\u{FF0E}");
+    assert_eq!(sanitize_windows_local_segment(".."), "\u{FF0E}\u{FF0E}");
+    assert_eq!(
+        sanitize_windows_local_segment("   "),
+        "\u{2420}\u{2420}\u{2420}"
+    );
+    assert_eq!(sanitize_windows_local_segment("CON."), "CON\u{FF0E}");
+    assert_eq!(sanitize_windows_local_segment("CON "), "CON\u{2420}");
+    assert_eq!(sanitize_windows_local_segment("CON.tar.gz"), "_CON.tar.gz");
+    assert_eq!(
+        sanitize_windows_local_segment("LPT9   .txt"),
+        "_LPT9   .txt"
+    );
+    assert_eq!(sanitize_windows_local_rel_path(""), "");
+
+    // Fallback detector triggers for every mapped character and reserved prefix, and stays false otherwise.
+    for flagged in [
+        "a\u{FF1A}b",
+        "a\u{FF0A}b",
+        "a\u{FF1F}b",
+        "a\u{FF02}b",
+        "a\u{FF1C}b",
+        "a\u{FF1E}b",
+        "a\u{FF5C}b",
+        "a\u{FF0E}",
+        "a\u{2420}",
+        "_con",
+        "_lpt9.mkv",
+    ] {
+        assert!(
+            segment_needs_windows_sanitize_fallback(flagged),
+            "expected fallback for {:?}",
+            flagged
+        );
+    }
+    for unflagged in ["", "_", "_COM0", "_CONSOLE", "_LPT10", "plain.mkv"] {
+        assert!(
+            !segment_needs_windows_sanitize_fallback(unflagged),
+            "unexpected fallback for {:?}",
+            unflagged
+        );
+    }
+
+    // Exact 8-byte UNC prefixes and multi-byte UTF-8 straddling byte index 8 never panic.
+    for exact_unc in [r"\\?\UNC\", r"\\.\UNC\", "//?/UNC/", "//./UNC/"] {
+        assert!(has_windows_unc_device_prefix(exact_unc));
+    }
+    let multibyte_at_8 = r"\\?\中文路径";
+    assert!(!has_windows_unc_device_prefix(multibyte_at_8));
+    assert_eq!(
+        strip_windows_verbatim_prefix_str(multibyte_at_8),
+        "中文路径"
+    );
+
+    // Exact UTF-16 threshold boundary (239 stays Borrowed, 240 becomes Owned) including surrogate pairs.
+    let drive_prefix = r"C:\";
+    let drive_239 = format!(
+        "{}{}",
+        drive_prefix,
+        "a".repeat(WINDOWS_LONG_PATH_THRESHOLD_UTF16 - 1 - drive_prefix.len())
+    );
+    assert_eq!(
+        drive_239.encode_utf16().count(),
+        WINDOWS_LONG_PATH_THRESHOLD_UTF16 - 1
+    );
+    assert!(matches!(
+        format_windows_io_path_str(&drive_239),
+        Cow::Borrowed(_)
+    ));
+
+    let drive_240 = format!("{}a", drive_239);
+    assert_eq!(
+        drive_240.encode_utf16().count(),
+        WINDOWS_LONG_PATH_THRESHOLD_UTF16
+    );
+    assert_eq!(
+        format_windows_io_path_str(&drive_240),
+        format!(r"\\?\{}", drive_240)
+    );
+
+    // Emoji occupies 2 UTF-16 code units, pushing a 238-unit path to exactly 240.
+    let drive_238 = format!(
+        "{}{}",
+        drive_prefix,
+        "a".repeat(WINDOWS_LONG_PATH_THRESHOLD_UTF16 - 2 - drive_prefix.len())
+    );
+    let drive_surrogate_240 = format!("{}🎬", drive_238);
+    assert_eq!(
+        drive_surrogate_240.encode_utf16().count(),
+        WINDOWS_LONG_PATH_THRESHOLD_UTF16
+    );
+    assert!(matches!(
+        format_windows_io_path_str(&drive_surrogate_240),
+        Cow::Owned(_)
+    ));
+
+    // Canonical verbatim UNC stays Borrowed, and `..` traversal clamps at share root.
+    let canon_unc = r"\\?\UNC\nas\share\dir\file.strm";
+    assert!(matches!(
+        format_windows_io_path_str(canon_unc),
+        Cow::Borrowed(s) if s == canon_unc
+    ));
+    assert_eq!(
+        format_windows_io_path_str("//?/UNC/nas/share/../../a/./b"),
+        r"\\?\UNC\nas\share\a\b"
+    );
+    assert_eq!(
+        format_windows_io_path_str("//?/UNC/nas/share"),
+        r"\\?\UNC\nas\share"
+    );
+}

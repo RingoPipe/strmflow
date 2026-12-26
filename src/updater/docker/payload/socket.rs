@@ -34,8 +34,7 @@ pub fn resolve_host_socket_path(inspect: &Value, socket_path: &str) -> String {
                 let dest = mount
                     .get("Destination")
                     .and_then(Value::as_str)
-                    .map(normalize_posix_path)
-                    .unwrap_or_default();
+                    .map_or_default(normalize_posix_path);
                 if dest == normalized_target {
                     if let Some(source) = mount
                         .get("Source")

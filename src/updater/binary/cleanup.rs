@@ -130,7 +130,7 @@ pub fn spawn_stale_backup_cleanup(target_exe: PathBuf) {
                     );
                     return;
                 }
-                Ok(Ok(false)) => return,
+                Ok(Ok(false)) | Err(_) => return,
                 Ok(Err(err)) => {
                     let retryable = is_transient_rename_lock_error(&err);
                     if !retryable || attempt + 1 >= STALE_BACKUP_CLEANUP_ATTEMPTS {
@@ -142,7 +142,6 @@ pub fn spawn_stale_backup_cleanup(target_exe: PathBuf) {
                         return;
                     }
                 }
-                Err(_) => return,
             }
             tokio::time::sleep(STALE_BACKUP_CLEANUP_RETRY_DELAY).await;
         }

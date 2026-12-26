@@ -666,9 +666,7 @@ fn test_scan_orphan_files_blocking_case_modes_verbatim_and_trailing_dots() {
     let mac_stale: HashSet<PathBuf> = mac_res.stale_strms.into_iter().map(|(p, _)| p).collect();
     assert_eq!(
         mac_stale,
-        [trailing_strm.clone(), orphan_strm.clone()]
-            .into_iter()
-            .collect()
+        [trailing_strm, orphan_strm].into_iter().collect()
     );
     assert_eq!(mac_res.local_only_metas.len(), 1);
     assert_eq!(mac_res.local_only_metas[0].local_path, orphan_meta);
@@ -720,7 +718,7 @@ fn test_scan_orphan_files_blocking_windows_sanitized_trailing_entries_zero_churn
     let mut expected_metas = PathLookupSet::with_mode(PathLookupMode::WindowsCaseInsensitive);
     expected_metas.insert(&expected_meta);
 
-    let roots = vec![(root.clone(), "/Drive/Library".to_string())];
+    let roots = vec![(root, "/Drive/Library".to_string())];
     let meta_exts: HashSet<String> = [".nfo".to_string()].into_iter().collect();
     let ctrl = JobControl::new();
 

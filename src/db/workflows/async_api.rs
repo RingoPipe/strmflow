@@ -27,7 +27,6 @@ impl Database {
             .await
     }
 
-    #[allow(dead_code)]
     pub async fn append_workflow_run(&self, run: &WorkflowRunRecord) -> Result<()> {
         let run = run.clone();
         self.run_blocking_write(move |db| db.append_workflow_run(&run))

@@ -80,14 +80,14 @@ async fn open_local_download_stream(
     .await?;
 
     let mut file = tokio::fs::File::open(&p).await?;
+    let ctype = mime_guess::from_path(&p)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_string();
     let byte_range_hdr = range_header
         .map(str::trim)
         .filter(|s| s.starts_with("bytes=") && !s.contains(','));
     if let Some(raw_range) = byte_range_hdr {
-        let ctype = mime_guess::from_path(&p)
-            .first_or_octet_stream()
-            .essence_str()
-            .to_string();
         if let Some((start, end)) = parse_single_byte_range(raw_range, size) {
             file.seek(SeekFrom::Start(start)).await?;
             let len = end.saturating_sub(start).saturating_add(1);
@@ -112,10 +112,6 @@ async fn open_local_download_stream(
         });
     }
 
-    let ctype = mime_guess::from_path(&name)
-        .first_or_octet_stream()
-        .essence_str()
-        .to_string();
     Ok(FmDownloadStream {
         body: local_file_chunk_body(file, size),
         filename: name,
@@ -168,7 +164,7 @@ async fn open_cloud_download_stream(
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(str::to_string);
     let content_length = resp.content_length().or_else(|| {
         if upstream_status == StatusCode::OK && node.size > 0 {
             Some(node.size as u64)

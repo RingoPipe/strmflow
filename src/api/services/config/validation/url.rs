@@ -68,3 +68,43 @@ pub(super) fn validate_oauth_redirect_uri_optional(raw: &str) -> Result<(), Stri
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_http_url_optional_checks_scheme_host_and_control_chars() {
+        assert!(validate_http_url_optional("u", "").is_ok());
+        assert!(validate_http_url_optional("u", "   ").is_ok());
+        assert!(validate_http_url_optional("u", "https://example.com:8443/path").is_ok());
+        assert!(validate_http_url_optional("u", "http://127.0.0.1:8096").is_ok());
+
+        assert!(validate_http_url_optional("u", "https://example.com\n").is_ok()); // trimmed
+        assert!(validate_http_url_optional("u", "https://exa\x07mple.com").is_err());
+        assert!(validate_http_url_optional("u", "not a url").is_err());
+        assert!(validate_http_url_optional("u", "ftp://example.com/file").is_err());
+        assert!(validate_http_url_optional("u", "javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn validate_strm_base_url_optional_rejects_control_chars_and_allows_empty() {
+        assert!(validate_strm_base_url_optional("base", "").is_ok());
+        assert!(validate_strm_base_url_optional("base", "   ").is_ok());
+        assert!(validate_strm_base_url_optional("base", "https://cdn.example.com/d").is_ok());
+        assert!(validate_strm_base_url_optional("base", "/mnt/media").is_ok());
+        assert!(validate_strm_base_url_optional("base", "https://a.com/\0bad").is_err());
+        assert!(validate_strm_base_url_optional("base", "https://a.com/\r\n").is_err());
+    }
+
+    #[test]
+    fn validate_oauth_redirect_uri_optional_rejects_query_and_fragment() {
+        assert!(validate_oauth_redirect_uri_optional("").is_ok());
+        assert!(
+            validate_oauth_redirect_uri_optional("https://app.example.com/oauth/callback").is_ok()
+        );
+        assert!(validate_oauth_redirect_uri_optional("https://app.example.com/cb?foo=1").is_err());
+        assert!(validate_oauth_redirect_uri_optional("https://app.example.com/cb#frag").is_err());
+        assert!(validate_oauth_redirect_uri_optional("ftp://app.example.com/cb").is_err());
+    }
+}

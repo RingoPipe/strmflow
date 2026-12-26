@@ -64,7 +64,7 @@ async fn backfill_single_node_ancestors(
         && hops < MAX_BACKFILL_HOPS_PER_NODE
         && state.backfill_calls < MAX_BACKFILL_CALLS_PER_BATCH
     {
-        if ctrl.is_some_and(|c| c.is_cancelled()) {
+        if ctrl.is_some_and(JobControl::is_cancelled) {
             bail!("任务已取消");
         }
         if state.failed_parent_ids.contains(&cur_pid)
@@ -153,7 +153,7 @@ pub(in crate::engine::incremental) async fn backfill_missing_ancestors(
     dry_run: bool,
     ctrl: Option<&JobControl>,
 ) -> Result<(StagedTreeOverlay, Vec<Option<String>>)> {
-    if ctrl.is_some_and(|c| c.is_cancelled()) {
+    if ctrl.is_some_and(JobControl::is_cancelled) {
         bail!("任务已取消");
     }
     let mut overlay = StagedTreeOverlay::default();
@@ -187,7 +187,7 @@ pub(in crate::engine::incremental) async fn backfill_missing_ancestors(
     };
 
     for (idx, sc) in staged_alive.iter().enumerate() {
-        if ctrl.is_some_and(|c| c.is_cancelled()) {
+        if ctrl.is_some_and(JobControl::is_cancelled) {
             bail!("任务已取消");
         }
         if state.backfill_calls >= MAX_BACKFILL_CALLS_PER_BATCH {

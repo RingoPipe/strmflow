@@ -12,7 +12,6 @@ mod test_harness;
 mod transfers;
 
 #[cfg(test)]
-#[allow(clippy::too_many_lines)]
 mod tests;
 
 #[cfg(test)]

@@ -42,5 +42,3 @@ pub(crate) use specs::{
 };
 #[cfg(test)]
 pub(super) use subtitles::spawn_deferred_subtitle_recheck;
-#[allow(unused_imports)]
-pub(crate) use subtitles::{find_paired_strm_paths_for_subtitle, is_external_subtitle_path};
