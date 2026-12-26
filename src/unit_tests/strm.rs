@@ -136,7 +136,9 @@ fn test_safe_join_under_root_and_target_strm_reject_traversal_inputs() {
         "a/./b.mkv",
         "/etc/passwd",
         r"\windows\system32",
+        "//server/share/a.mkv",
         "good/bad\0name.mkv",
+        "good/line\nbreak.mkv",
         "",
     ];
     for bad in bad_inputs {
@@ -1014,7 +1016,12 @@ fn test_windows_local_sanitization_before_validation_and_url_separation() {
         "a/./b.mkv",
         "/etc/passwd",
         r"\windows\system32",
+        "//server/share/a.mkv",
+        "C:",
+        "C:/foo.mkv",
+        r"C:\foo.mkv",
         "good/bad\0name.mkv",
+        "good/line\nbreak.mkv",
         "",
     ] {
         assert!(
@@ -1102,4 +1109,44 @@ fn test_windows_long_path_write_strm_if_changed() {
         std::fs::read_to_string(crate::path_utils::to_windows_io_path(&strm_path)).unwrap(),
         "http://example.com/ep01_v2.mkv"
     );
+}
+
+#[test]
+fn test_strm_strip_prefix_boundaries_and_multidot_or_extensionless_filenames() {
+    // Prefix stripping must respect path segment boundaries.
+    let mut task = sample_task(StrmMode::Cloud, CloudLinkType::Alist);
+    task.strm_strip_prefix = "/pilipili".into();
+    assert_eq!(
+        build_strm_content(
+            &task,
+            "/pilipili_backup/Anime/S01E01.mkv",
+            "Anime/S01E01.mkv"
+        ),
+        "http://192.168.1.10:5244/d/pilipili_backup/Anime/S01E01.mkv"
+    );
+
+    // Trailing slash and backslash prefixes normalize and strip cleanly.
+    task.strm_strip_prefix = "/pilipili/".into();
+    assert_eq!(
+        build_strm_content(&task, "/pilipili/Anime/S01E01.mkv", "Anime/S01E01.mkv"),
+        "http://192.168.1.10:5244/d/Anime/S01E01.mkv"
+    );
+    task.strm_strip_prefix = r"\pilipili".into();
+    assert_eq!(
+        build_strm_content(&task, r"\pilipili\Anime\S01E01.mkv", "Anime/S01E01.mkv"),
+        "http://192.168.1.10:5244/d/Anime/S01E01.mkv"
+    );
+
+    // Multi-dot and extensionless filenames map cleanly to `.strm` targets inside root.
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("strm_names");
+    std::fs::create_dir_all(&base).unwrap();
+
+    let multi_dot = target_strm_file_path(&base, "Movies/Dune.2024.2160p.HDR.mkv").unwrap();
+    assert_eq!(
+        multi_dot,
+        base.join("Movies").join("Dune.2024.2160p.HDR.strm")
+    );
+    let no_ext = target_strm_file_path(&base, "Movies/Episode01").unwrap();
+    assert_eq!(no_ext, base.join("Movies").join("Episode01.strm"));
 }

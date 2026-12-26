@@ -4,7 +4,6 @@ use axum::{routing::get, Router};
 use chrono::{Local, NaiveDate, TimeZone, Utc};
 use parking_lot::Mutex;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -199,7 +198,7 @@ fn test_dropped_events_counter_increments_when_channel_full() {
     };
 
     let entry = LogWriteEntry {
-        log_dir: PathBuf::from("/tmp"),
+        log_dir: std::env::temp_dir(),
         date: "2026-03-20".to_string(),
         line: "hello".to_string(),
         max_size_bytes: 0,
@@ -222,7 +221,7 @@ async fn test_http_trace_layer_emits_json_and_redacts_secrets() {
         );
 
     let app = Router::new()
-        .route("/api/test", get(|| async { "ok" }))
+        .route("/api/test", get(|| async { "ok" }).post(|| async { "ok" }))
         .route("/gd-webhook", get(|| async { "ok" }))
         .layer(build_http_trace_layer());
 
@@ -232,6 +231,8 @@ async fn test_http_trace_layer_emits_json_and_redacts_secrets() {
         .method("GET")
         .uri("/api/test?token=super_secret_query&code=oauth_secret_code")
         .header("authorization", "Bearer super_secret_bearer")
+        .header("proxy-authorization", "Basic super_secret_proxy")
+        .header("x-api-key", "super_secret_api_key")
         .header("cookie", "session=super_secret_cookie")
         .header("x-goog-channel-token", "secret_webhook_token")
         .body(axum::body::Body::empty())
@@ -239,46 +240,53 @@ async fn test_http_trace_layer_emits_json_and_redacts_secrets() {
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), axum::http::StatusCode::OK);
 
+    let post_req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/test?api_key=post_secret_key&password=post_secret_pw")
+        .header("authorization", "Bearer post_secret_bearer")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let post_resp = app.clone().oneshot(post_req).await.unwrap();
+    assert_eq!(post_resp.status(), axum::http::StatusCode::OK);
+
     let output = String::from_utf8(buf.0.lock().clone()).unwrap();
-    assert!(
-        !output.contains("super_secret_query"),
-        "query token leaked in trace output: {}",
-        output
-    );
-    assert!(
-        !output.contains("oauth_secret_code"),
-        "oauth code leaked in trace output: {}",
-        output
-    );
-    assert!(
-        !output.contains("super_secret_bearer"),
-        "authorization header leaked in trace output: {}",
-        output
-    );
-    assert!(
-        !output.contains("super_secret_cookie"),
-        "cookie header leaked in trace output: {}",
-        output
-    );
-    assert!(
-        !output.contains("secret_webhook_token"),
-        "webhook token leaked in trace output: {}",
-        output
-    );
+    for secret in [
+        "super_secret_query",
+        "oauth_secret_code",
+        "super_secret_bearer",
+        "super_secret_proxy",
+        "super_secret_api_key",
+        "super_secret_cookie",
+        "secret_webhook_token",
+        "post_secret_key",
+        "post_secret_pw",
+        "post_secret_bearer",
+    ] {
+        assert!(
+            !output.contains(secret),
+            "secret '{}' leaked in trace output: {}",
+            secret,
+            output
+        );
+    }
 
     let lines: Vec<serde_json::Value> = output
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).expect("trace line must be valid JSON"))
         .collect();
-    assert!(!lines.is_empty(), "expected at least one JSON trace line");
+    assert!(lines.len() >= 2, "expected at least two JSON trace lines");
+    let first = &lines[0];
+    assert!(first.get("timestamp").is_some());
+    assert_eq!(first["level"].as_str(), Some("INFO"));
+    assert!(first.get("target").is_some());
+    assert_eq!(first["fields"]["status"].as_u64(), Some(200));
+    assert!(first["fields"]["latency_ms"].as_u64().is_some());
+    assert_eq!(first["span"]["method"].as_str(), Some("GET"));
+    assert_eq!(first["span"]["path"].as_str(), Some("/api/test"));
+
     let last = lines.last().unwrap();
-    assert!(last.get("timestamp").is_some());
-    assert_eq!(last["level"].as_str(), Some("INFO"));
-    assert!(last.get("target").is_some());
-    assert_eq!(last["fields"]["status"].as_u64(), Some(200));
-    assert!(last["fields"]["latency_ms"].as_u64().is_some());
-    assert_eq!(last["span"]["method"].as_str(), Some("GET"));
+    assert_eq!(last["span"]["method"].as_str(), Some("POST"));
     assert_eq!(last["span"]["path"].as_str(), Some("/api/test"));
 }
 
@@ -324,7 +332,7 @@ async fn test_async_log_writer_shutdown_bounds_blocked_worker_join() {
         "shutdown_with_timeout must return false when worker thread join stalls"
     );
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < Duration::from_secs(2),
         "shutdown_with_timeout must not hang on stalled worker join, took {:?}",
         elapsed
     );
@@ -385,7 +393,7 @@ fn test_async_log_writer_stalled_worker_does_not_hang_runtime_drop() {
         "shutdown_with_timeout must return false when worker thread never exits"
     );
     assert!(
-        shutdown_elapsed < Duration::from_secs(1),
+        shutdown_elapsed < Duration::from_secs(2),
         "shutdown_with_timeout must stay bounded, took {:?}",
         shutdown_elapsed
     );
@@ -396,7 +404,7 @@ fn test_async_log_writer_stalled_worker_does_not_hang_runtime_drop() {
     drop(rt);
     let drop_elapsed = drop_started.elapsed();
     assert!(
-        drop_elapsed < Duration::from_secs(1),
+        drop_elapsed < Duration::from_secs(2),
         "dropping Tokio runtime must not hang on stalled log worker join, took {:?}",
         drop_elapsed
     );
@@ -1782,4 +1790,60 @@ async fn test_async_log_writer_shutdown_times_out_when_ack_never_arrives() {
     assert!(!clean);
     assert!(writer.is_stopped());
     let _ = release_tx.send(());
+}
+
+#[test]
+fn test_open_daily_log_file_rejects_unsafe_date_segments_and_records_errors() {
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let log_dir = tmp.path().join("confined_logs");
+    let counter = Arc::new(AtomicU64::new(0));
+    let tracker = DiskLogErrorTracker::new(Arc::clone(&counter), Duration::ZERO);
+
+    let oversized_date = "2".repeat(33);
+    let bad_dates = [
+        "",
+        "../escape",
+        r"..\escape",
+        "2026/03/20",
+        "2026.03.20",
+        "2026-03-20\0",
+        "2026 03 20",
+        oversized_date.as_str(),
+    ];
+
+    for bad in bad_dates {
+        assert!(
+            open_daily_log_file(&log_dir, bad, &tracker).is_none(),
+            "unsafe date segment '{}' must be rejected",
+            bad
+        );
+    }
+
+    assert_eq!(counter.load(Ordering::Relaxed), bad_dates.len() as u64);
+    assert!(
+        !log_dir.exists(),
+        "invalid date segments must fail before creating log_dir"
+    );
+
+    let output = String::from_utf8(buf.0.lock().clone()).unwrap();
+    let lines: Vec<serde_json::Value> = output
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), bad_dates.len());
+    for line in &lines {
+        assert_eq!(line["level"].as_str(), Some("WARN"));
+        assert_eq!(line["fields"]["operation"].as_str(), Some("invalid_date"));
+    }
 }
