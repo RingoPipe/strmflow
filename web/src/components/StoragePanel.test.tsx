@@ -65,7 +65,9 @@ function renderStoragePanel(options?: {
 }) {
   const initialConfig = options?.config ?? makeConfig();
   const tasks = options?.tasks ?? [];
-  const onSaveConfig = options?.onSaveConfig ?? vi.fn(async () => {});
+  const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(
+    options?.onSaveConfig ?? (async () => {})
+  );
 
   setAppDomainsStateForTest({ config: initialConfig, tasks });
   vi.spyOn(authApi, 'saveConfig').mockImplementation(async (next) => {
@@ -134,7 +136,7 @@ describe('StoragePanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(2);
     });
-    const updatedCfg = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[1][0] as AppConfig;
+    const updatedCfg = onSaveConfig.mock.calls[1][0];
     expect(updatedCfg.rclone_targets[0].clear_password).toBe(true);
 
     // Destructive delete: cancel then confirm
@@ -330,5 +332,33 @@ describe('StoragePanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('renders nothing when app config is not loaded and refreshes all Rclone targets from header', async () => {
+    const user = userEvent.setup();
+    setAppDomainsStateForTest({ config: null, tasks: [] });
+    const { container, unmount } = render(
+      <ConfirmProvider>
+        <StoragePanel />
+      </ConfirmProvider>
+    );
+    expect(container).toBeEmptyDOMElement();
+    unmount();
+
+    const calls = installFetchRouter({
+      'POST /api/actions/rclone-full-refresh': () => ({ results: ['Main Rclone: OK'] }),
+    });
+    renderStoragePanel({
+      config: makeConfig({ rclone_targets: [makeRclone()] }),
+    });
+
+    await user.click(screen.getByRole('button', { name: /刷新 Rclone 缓存/ }));
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0].url).toBe('/api/actions/rclone-full-refresh');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Main Rclone: OK' })
+    );
   });
 });

@@ -86,4 +86,22 @@ describe('MountCheckModal', () => {
       'http://127.0.0.1:8080/health'
     );
   });
+
+  it('disables actions while saving and displays validation error', () => {
+    render(
+      <MountCheckModal
+        editing={{ idx: -1, item: makeCheck() }}
+        saving={true}
+        fieldErrors={{ name: '请填写配置组名称' }}
+        onChange={vi.fn()}
+        onClose={vi.fn()}
+        onSave={vi.fn(async () => true)}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '添加掉盘检测组' });
+    expect(within(dialog).getByRole('button', { name: '取消' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '保存中...' })).toBeDisabled();
+    expect(within(dialog).getByText('请填写配置组名称')).toBeInTheDocument();
+  });
 });

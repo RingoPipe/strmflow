@@ -24,7 +24,7 @@ function StoragePanelContent({ config }: { config: AppConfig }) {
   };
   const ctrl = useStoragePanel({ config, tasks, onSaveConfig: handleSaveConfig });
   const tabsPrefix = useId();
-  useSubPageTitle(STORAGE_TAB_LABELS[ctrl.tab] ?? null);
+  useSubPageTitle(STORAGE_TAB_LABELS[ctrl.tab]);
 
   return (
     <div className="space-y-5">

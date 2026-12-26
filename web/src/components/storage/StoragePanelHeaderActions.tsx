@@ -71,7 +71,7 @@ export function StoragePanelHeaderActions({
     <button
       type="button"
       disabled={saving || !isDirty}
-      onClick={onSaveSharedRegex}
+      onClick={() => void onSaveSharedRegex()}
       className={btnPrimaryCls}
     >
       <Save className="h-3.5 w-3.5" aria-hidden="true" /> {saving ? '保存中...' : '保存规则'}

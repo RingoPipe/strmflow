@@ -90,4 +90,30 @@ describe('AlistTargetModal', () => {
     const dialog = screen.getByRole('dialog', { name: '编辑 Alist 实例' });
     expect(within(dialog).getByPlaceholderText('留空保持不变')).toBeInTheDocument();
   });
+
+  it('disables actions while saving and renders field validation errors', () => {
+    render(
+      <AlistTargetModal
+        editing={{ idx: -1, item: makeAlist({ name: '', host: '', token: '' }) }}
+        saving={true}
+        fieldErrors={{
+          name: '请填写名称',
+          host: '请填写 Alist 地址',
+          token: '请填写管理 Token',
+        }}
+        onChange={vi.fn()}
+        onClose={vi.fn()}
+        onTest={vi.fn(async () => {})}
+        onSave={vi.fn(async () => true)}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '添加 Alist 实例' });
+    expect(within(dialog).getByRole('button', { name: '取消' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '测试连接' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '保存中...' })).toBeDisabled();
+    expect(within(dialog).getByText('请填写名称')).toBeInTheDocument();
+    expect(within(dialog).getByText('请填写 Alist 地址')).toBeInTheDocument();
+    expect(within(dialog).getByText('请填写管理 Token')).toBeInTheDocument();
+  });
 });

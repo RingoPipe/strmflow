@@ -86,7 +86,7 @@ describe('useStoragePanel', () => {
       await result.current.saveRcloneItem();
     });
     expect(onSaveConfig).toHaveBeenCalledTimes(1);
-    expect((onSaveConfig.mock.calls[0][0] as AppConfig).rclone_targets).toHaveLength(2);
+    expect(onSaveConfig.mock.calls[0][0].rclone_targets).toHaveLength(2);
     expect(getToasts()).toContainEqual(
       expect.objectContaining({ type: 'success', text: 'Rclone 实例已保存' })
     );
@@ -100,7 +100,7 @@ describe('useStoragePanel', () => {
     await act(async () => {
       await result.current.toggleRclone(0, false);
     });
-    expect((onSaveConfig.mock.calls[1][0] as AppConfig).rclone_targets[0].enabled).toBe(false);
+    expect(onSaveConfig.mock.calls[1][0].rclone_targets[0].enabled).toBe(false);
 
     // Test connection success & failure
     await act(async () => {
@@ -139,7 +139,7 @@ describe('useStoragePanel', () => {
       await deletePromise!;
     });
     expect(onSaveConfig).toHaveBeenCalledTimes(3);
-    expect((onSaveConfig.mock.calls[2][0] as AppConfig).rclone_targets).toEqual([]);
+    expect(onSaveConfig.mock.calls[2][0].rclone_targets).toEqual([]);
   });
 
   it('manages Alist and MountCheck CRUD, probe testing, and confirmed Alist delete', async () => {
@@ -444,5 +444,19 @@ describe('useStoragePanel', () => {
     });
     expect(onSaveConfig).toHaveBeenCalledTimes(3);
     expect(onSaveConfig.mock.calls[2][0].mount_checks[2].enabled).toBe(false);
+  });
+
+  it('defaults sharedRegex to an empty array when rclone_shared_mappings is missing at runtime', () => {
+    const config = makeConfig({
+      rclone_shared_mappings: undefined as unknown as AppConfig['rclone_shared_mappings'],
+    });
+    const onSaveConfig = vi.fn<(next: AppConfig) => Promise<void>>(async () => {});
+
+    const { result } = renderHook(() => useStoragePanel({ config, onSaveConfig }), {
+      wrapper,
+    });
+
+    expect(result.current.sharedRegex).toEqual([]);
+    expect(result.current.isDirty).toBe(false);
   });
 });
