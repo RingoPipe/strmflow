@@ -68,10 +68,10 @@ pub(crate) async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> Shutd
         d.checked_sub(ctx.budgets.finalization_reserve())
             .unwrap_or(started_at)
     });
-    let bg_budget = bg_deadline.map_or_else(
-        || clamp_timer_budget(ctx.budgets.background_drain_budget()),
+    let bg_budget = clamp_timer_budget(bg_deadline.map_or_else(
+        || ctx.budgets.background_drain_budget(),
         |d| d.saturating_duration_since(Instant::now()),
-    );
+    ));
 
     let mut scheduler_handle = ctx.scheduler_handle;
     let mut pending_webhook_tasks = std::mem::take(&mut *ctx.webhook_tasks.lock());
@@ -350,7 +350,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_shutdown_teardown_cancels_active_jobs_and_clamps_all_max_budgets() {
+    async fn run_shutdown_teardown_cancels_active_jobs_and_drains_with_max_total_budget() {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = Database::open(&tmp.path().join("teardown_cancel_jobs.db")).unwrap();
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -371,6 +371,53 @@ mod tests {
             let _ = sched_rx.wait_for(|&v| v).await;
         });
 
+        // Finite finalization reserves keep bg_budget > 0 even when total/http_drain_cap are Duration::MAX.
+        let report = run_shutdown_teardown(ShutdownTeardownContext {
+            shutdown_tx,
+            coord,
+            db,
+            scheduler_handle,
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            shutdown_started_at: None,
+            budgets: ShutdownBudgets {
+                total: Duration::MAX,
+                http_drain_cap: Duration::MAX,
+                log_flush_timeout: Duration::from_secs(1),
+                wal_checkpoint_timeout: Duration::from_secs(2),
+            },
+        })
+        .await;
+
+        job_task.await.expect("active job should exit on cancel");
+        assert!(job_ctrl.is_cancelled());
+        assert!(report.scheduler_drained);
+        assert!(report.coord_drained);
+        assert!(report.log_writer_drained);
+        assert!(report.wal_checkpoint_ok);
+    }
+
+    #[tokio::test]
+    async fn run_shutdown_teardown_clamps_all_duration_max_budgets_without_panicking() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("teardown_all_max.db")).unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let coord = make_test_coord(db.clone(), shutdown_rx.clone());
+
+        let job_guard = coord.begin_job("task_sync", "d1", "Active Job", "sync", "running");
+        let job_ctrl = job_guard.control();
+        let job_ctrl_c = Arc::clone(&job_ctrl);
+        let job_task = tokio::spawn(async move {
+            let _guard = job_guard;
+            job_ctrl_c.cancelled().await;
+        });
+
+        let mut sched_rx = shutdown_rx.clone();
+        let scheduler_handle = tokio::spawn(async move {
+            let _ = sched_rx.wait_for(|&v| v).await;
+        });
+
+        // All-MAX reserves leave bg_budget == Duration::ZERO, so only verify non-panicking clamping,
+        // cancellation propagation, and finalization completion without asserting background drain timing.
         let report = run_shutdown_teardown(ShutdownTeardownContext {
             shutdown_tx,
             coord,
@@ -388,9 +435,8 @@ mod tests {
         .await;
 
         job_task.await.expect("active job should exit on cancel");
+        assert!(*shutdown_rx.borrow());
         assert!(job_ctrl.is_cancelled());
-        assert!(report.scheduler_drained);
-        assert!(report.coord_drained);
         assert!(report.log_writer_drained);
         assert!(report.wal_checkpoint_ok);
     }

@@ -30,8 +30,10 @@ pub(crate) fn redact_sensitive_text(raw: &str) -> String {
             .expect("valid url credential regex")
     });
     static AUTH_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{4,}")
-            .expect("valid auth header regex")
+        Regex::new(
+            r"(?i)\b((?:Bearer|Basic)|(?:Authorization\s*:\s*Token))\s+[A-Za-z0-9._~+/=-]{4,}",
+        )
+        .expect("valid auth header regex")
     });
     static SECRET_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -190,6 +192,11 @@ mod tests {
         assert!(!redacted_auth.contains("eyJhbGciOiJIUzI1NiJ9"));
         assert!(redacted_auth.contains("Bearer [REDACTED]"));
 
+        let token_header_err = "upstream rejected Authorization: Token ghp_secret1234";
+        let redacted_token_header = redact_sensitive_text(token_header_err);
+        assert!(!redacted_token_header.contains("ghp_secret1234"));
+        assert!(redacted_token_header.contains("Authorization: Token [REDACTED]"));
+
         let query_err = "GET https://api.example.com/v1?access_token=tok_123&page=2&api_key=k_456";
         let redacted_query = redact_sensitive_text(query_err);
         assert!(!redacted_query.contains("tok_123"));
@@ -200,5 +207,11 @@ mod tests {
 
         let benign = "container cid-123 restarted cleanly (HTTP 200)";
         assert_eq!(redact_sensitive_text(benign), benign);
+
+        let benign_token_prose = "token expired while refreshing session";
+        assert_eq!(
+            redact_sensitive_text(benign_token_prose),
+            benign_token_prose
+        );
     }
 }
