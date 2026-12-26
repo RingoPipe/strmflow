@@ -4,7 +4,7 @@ use super::emby_meta::{
 };
 use super::emby_path::{is_http_url, resolve_manual_emby_refresh_path};
 use crate::api::config::target_origin_matches;
-use crate::api::{bad_request_err, default_true_fn, err_resp, internal_err, ApiResult, ApiState};
+use crate::api::{bad_request_err, default_true_fn, err_resp, ApiResult, ApiState};
 use crate::engine::SyncCoordinator;
 use crate::filemanager::{
     check_blocking_fs_cancelled, collect_allowed_local_roots, run_blocking_fs_cancellable,
@@ -23,6 +23,51 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+
+const MAX_EMBY_HOST_BYTES: usize = 2048;
+const MAX_EMBY_SERVER_ID_BYTES: usize = 128;
+const MAX_EMBY_TARGET_PATH_BYTES: usize = 4096;
+const GENERIC_INTERNAL_ERR_MSG: &str = "内部服务错误，请查看服务端日志";
+
+fn sanitized_internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::error!(error = %e, "Emby API internal error");
+    err_resp(StatusCode::INTERNAL_SERVER_ERROR, GENERIC_INTERNAL_ERR_MSG)
+}
+
+fn validate_emby_target_path(raw: &str) -> Result<&str, (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(bad_request_err("请填写刷新路径"));
+    }
+    if trimmed.len() > MAX_EMBY_TARGET_PATH_BYTES || trimmed.contains('\0') {
+        return Err(bad_request_err("刷新路径长度超限或包含非法字符"));
+    }
+    Ok(trimmed)
+}
+
+fn validate_emby_server_id(raw: &str) -> Result<&str, (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_EMBY_SERVER_ID_BYTES
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(bad_request_err("媒体服务器 ID 无效"));
+    }
+    Ok(trimmed)
+}
+
+fn sanitize_url_for_error(raw_url: &str) -> String {
+    match url::Url::parse(raw_url) {
+        Ok(mut parsed) => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        }
+        Err(_) => "<invalid-url>".to_string(),
+    }
+}
 
 fn collect_audit_candidate_roots(
     cfg: &AppConfig,
@@ -51,6 +96,10 @@ pub(super) async fn test_emby_connection(
     State(st): State<ApiState>,
     Json(mut srv): Json<EmbyServerConfig>,
 ) -> ApiResult<EmbyTestResult> {
+    let host_trimmed = srv.host.trim();
+    if host_trimmed.len() > MAX_EMBY_HOST_BYTES || host_trimmed.chars().any(char::is_control) {
+        return Err(bad_request_err("媒体服务器地址长度超限或包含非法字符"));
+    }
     if srv.api_key.trim().is_empty() {
         if let Ok(existing) = st.coord.db.load_config() {
             if let Some(prev) = existing.emby_servers.iter().find(|e| e.id == srv.id) {
@@ -86,14 +135,20 @@ pub(super) async fn emby_library_audit(
     AxumPath(server_id): AxumPath<String>,
     Json(req): Json<EmbyAuditRequest>,
 ) -> ApiResult<EmbyAuditReport> {
-    let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let Some(srv) = cfg.emby_servers.iter().find(|s| s.id == server_id.trim()) else {
+    let clean_server_id = validate_emby_server_id(&server_id)?;
+    let cfg = st.coord.db.load_config().map_err(sanitized_internal_err)?;
+    let Some(srv) = cfg.emby_servers.iter().find(|s| s.id == clean_server_id) else {
         return Err(err_resp(
             StatusCode::NOT_FOUND,
-            format!("未找到媒体服务器: {}", server_id),
+            format!("未找到媒体服务器: {}", clean_server_id),
         ));
     };
-    let tasks = st.coord.db.list_tasks().await.map_err(internal_err)?;
+    let tasks = st
+        .coord
+        .db
+        .list_tasks()
+        .await
+        .map_err(sanitized_internal_err)?;
     let raw_roots = collect_audit_candidate_roots(&cfg, &tasks, req.task_id.as_deref())
         .map_err(bad_request_err)?;
     let allowed_roots = collect_allowed_local_roots(&st.coord)
@@ -154,17 +209,14 @@ pub(super) async fn emby_force_refresh_inspect(
     State(st): State<ApiState>,
     Json(req): Json<EmbyForceRefreshInspectReq>,
 ) -> ApiResult<EmbyForceRefreshInspectResp> {
-    let raw_input = req.target_path.trim();
-    if raw_input.is_empty() {
-        return Err(bad_request_err(anyhow::anyhow!("请填写刷新路径")));
-    }
+    let raw_input = validate_emby_target_path(&req.target_path)?;
     let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
     let drives = st.coord.db.list_drives().await.unwrap_or_default();
     let resolved = resolve_manual_emby_refresh_path(raw_input, &tasks, &drives);
     if is_http_url(&resolved.effective_path) && resolved.rewritten_from.is_none() {
         return Err(bad_request_err(anyhow::anyhow!(
             "无法将云端直链 URL 匹配到已配置的 Cloud STRM 任务，请检查任务的云端 Base URL、协议类型和附加路径配置: {}",
-            resolved.effective_path
+            sanitize_url_for_error(&resolved.effective_path)
         )));
     }
     let inspect = inspect_manual_emby_metadata(&st.coord, &resolved, &tasks, &drives)
@@ -203,15 +255,15 @@ pub(super) async fn emby_force_refresh(
             "仅神医同步模式请至少开启一项神医同步开关"
         )));
     }
-    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let raw_input = validate_emby_target_path(&req.target_path)?;
+    let cfg = st.coord.db.load_config().map_err(sanitized_internal_err)?;
     let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
     let drives = st.coord.db.list_drives().await.unwrap_or_default();
-    let raw_input = req.target_path.trim();
     let resolved = resolve_manual_emby_refresh_path(raw_input, &tasks, &drives);
     if is_http_url(&resolved.effective_path) && resolved.rewritten_from.is_none() {
         return Err(bad_request_err(anyhow::anyhow!(
             "无法将云端直链 URL 匹配到已配置的 Cloud STRM 任务，请检查任务的云端 Base URL、协议类型和附加路径配置: {}",
-            resolved.effective_path
+            sanitize_url_for_error(&resolved.effective_path)
         )));
     }
 
@@ -290,4 +342,57 @@ pub(super) async fn emby_force_refresh(
         "failed_count": failed_count,
         "partial_failure": partial_failure
     })))
+}
+
+#[cfg(test)]
+mod emby_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_url_for_error_strips_userinfo_query_and_fragment() {
+        let sanitized = sanitize_url_for_error(
+            "https://admin:topsecret@cdn.example.com/a/b.mkv?token=leak#frag",
+        );
+        assert_eq!(sanitized, "https://cdn.example.com/a/b.mkv");
+        assert!(!sanitized.contains("topsecret"));
+        assert!(!sanitized.contains("leak"));
+        assert_eq!(sanitize_url_for_error("not a url"), "<invalid-url>");
+    }
+
+    #[test]
+    fn target_path_and_server_id_validators_reject_invalid_inputs() {
+        assert_eq!(
+            validate_emby_target_path("   ").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_emby_target_path("/media/a\0b").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_emby_target_path(&"x".repeat(MAX_EMBY_TARGET_PATH_BYTES + 1))
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_emby_target_path(" /media/ok ").unwrap(),
+            "/media/ok"
+        );
+
+        assert_eq!(
+            validate_emby_server_id(" ").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_emby_server_id("srv\nid").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_emby_server_id(&"s".repeat(MAX_EMBY_SERVER_ID_BYTES + 1))
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 }

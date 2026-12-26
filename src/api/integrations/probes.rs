@@ -1,15 +1,31 @@
 use crate::api::config::target_origin_matches;
-use crate::api::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState};
+use crate::api::{bad_request_err, err_resp, fm_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::models::{AlistTarget, CloudStatusRule, RcloneTarget};
 use axum::{extract::State, http::StatusCode, Json};
 use serde_json::json;
 use std::sync::Arc;
 
+const MAX_PROBE_HOST_BYTES: usize = 2048;
+const GENERIC_INTERNAL_ERR_MSG: &str = "内部服务错误，请查看服务端日志";
+
+fn sanitized_internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::error!(error = %e, "Integrations probe API internal error");
+    err_resp(StatusCode::INTERNAL_SERVER_ERROR, GENERIC_INTERNAL_ERR_MSG)
+}
+
+fn validate_probe_host(host: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if host.len() > MAX_PROBE_HOST_BYTES || host.chars().any(char::is_control) {
+        return Err(bad_request_err("目标地址长度超限或包含非法字符"));
+    }
+    Ok(())
+}
+
 pub(super) async fn test_rclone_target(
     State(st): State<ApiState>,
     Json(mut target): Json<RcloneTarget>,
 ) -> ApiResult<serde_json::Value> {
+    validate_probe_host(&target.host)?;
     if target.clear_password {
         target.password.clear();
     } else if target.password.trim().is_empty() {
@@ -34,7 +50,7 @@ pub(super) async fn test_rclone_target(
 pub(super) async fn action_rclone_full_refresh(
     State(st): State<ApiState>,
 ) -> ApiResult<serde_json::Value> {
-    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let cfg = st.coord.db.load_config().map_err(sanitized_internal_err)?;
     let results = st
         .coord
         .dispatcher
@@ -58,7 +74,12 @@ pub(super) async fn action_sync_all_incremental(
     if st.is_shutting_down() {
         return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
     }
-    let drives = st.coord.db.list_drives().await.map_err(internal_err)?;
+    let drives = st
+        .coord
+        .db
+        .list_drives()
+        .await
+        .map_err(sanitized_internal_err)?;
     if st.is_shutting_down() {
         return Err(err_resp(StatusCode::SERVICE_UNAVAILABLE, "服务正在关闭"));
     }
@@ -131,6 +152,7 @@ pub(super) async fn test_alist_target(
     State(st): State<ApiState>,
     Json(mut target): Json<AlistTarget>,
 ) -> ApiResult<serde_json::Value> {
+    validate_probe_host(&target.host)?;
     if target.token.trim().is_empty() {
         if let Ok(existing) = st.coord.db.load_config() {
             if let Some(prev) = existing.alist_targets.iter().find(|e| e.id == target.id) {
@@ -163,4 +185,27 @@ pub(super) async fn test_mount_rule(
         .map_err(fm_err)?;
     st.coord.emit_log("SUCCESS", "MountProbe", msg.clone());
     Ok(Json(json!({ "message": msg })))
+}
+
+#[cfg(test)]
+mod probe_validation_tests {
+    use super::*;
+
+    #[test]
+    fn probe_host_and_internal_error_sanitization() {
+        assert!(validate_probe_host("http://127.0.0.1:5572").is_ok());
+        assert_eq!(
+            validate_probe_host("http://127.0.0.1\r\n").unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            validate_probe_host(&"h".repeat(MAX_PROBE_HOST_BYTES + 1))
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let (code, body) = sanitized_internal_err("internal db path /tmp/secret.db");
+        assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.0["error"], GENERIC_INTERNAL_ERR_MSG);
+    }
 }

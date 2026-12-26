@@ -18,10 +18,16 @@ pub(super) struct TestNotifyReq {
     pub config: AppConfig,
 }
 
+const MAX_TEMPLATE_META_BYTES: usize = 64;
+const MAX_TEMPLATE_BODY_BYTES: usize = 64 * 1024;
+
 pub(super) async fn test_message_notify(
     State(st): State<ApiState>,
     Json(mut req): Json<TestNotifyReq>,
 ) -> ApiResult<serde_json::Value> {
+    if !matches!(req.channel.as_str(), "telegram" | "wechat" | "custom") {
+        return Err(bad_request_err("不支持的通知渠道类型"));
+    }
     if let Ok(existing) = st.coord.db.load_config() {
         if telegram_origin_matches(
             &req.config.telegram.api_base_url,
@@ -69,12 +75,13 @@ pub(super) async fn test_message_notify(
             .send_wechat_test(&req.config.wechat, title, &content)
             .await
             .map_err(bad_request_err)?,
-        _ => st
+        "custom" => st
             .coord
             .dispatcher
             .send_custom_notify(&req.config.custom_notify, title, &content)
             .await
             .map_err(bad_request_err)?,
+        _ => return Err(bad_request_err("不支持的通知渠道类型")),
     };
     st.coord.emit_log("SUCCESS", "NotifyTest", msg.clone());
     Ok(Json(json!({ "message": msg })))
@@ -94,6 +101,14 @@ pub(super) struct ValidateTelegramTemplateReq {
 pub(super) async fn validate_telegram_template(
     Json(req): Json<ValidateTelegramTemplateReq>,
 ) -> ApiResult<TelegramTemplateValidationResult> {
+    if req.event.len() > MAX_TEMPLATE_META_BYTES || req.preset.len() > MAX_TEMPLATE_META_BYTES {
+        return Err(bad_request_err("模板事件或预设参数长度超限"));
+    }
+    if req.standard_template.len() > MAX_TEMPLATE_BODY_BYTES
+        || req.rich_html.len() > MAX_TEMPLATE_BODY_BYTES
+    {
+        return Err(bad_request_err("模板内容体积超出限制"));
+    }
     let res = validate_telegram_template_draft(
         &req.event,
         &req.preset,
@@ -113,6 +128,11 @@ pub(super) struct TranspileTelegramTemplateReq {
 pub(super) async fn transpile_telegram_template(
     Json(req): Json<TranspileTelegramTemplateReq>,
 ) -> ApiResult<serde_json::Value> {
+    if req.event.len() > MAX_TEMPLATE_META_BYTES
+        || req.standard_template.len() > MAX_TEMPLATE_BODY_BYTES
+    {
+        return Err(bad_request_err("模板参数或内容体积超出限制"));
+    }
     let rich_html = transpile_standard_to_rich_html(&req.event, &req.standard_template);
     Ok(Json(json!({ "rich_html": rich_html })))
 }
@@ -131,6 +151,9 @@ pub(super) async fn test_telegram_template(
     State(st): State<ApiState>,
     Json(mut req): Json<TestTelegramTemplateReq>,
 ) -> ApiResult<serde_json::Value> {
+    if req.event.len() > MAX_TEMPLATE_META_BYTES || req.scenario.len() > MAX_TEMPLATE_META_BYTES {
+        return Err(bad_request_err("模板测试参数长度超限"));
+    }
     if let Ok(existing) = st.coord.db.load_config() {
         if telegram_origin_matches(&req.telegram.api_base_url, &existing.telegram.api_base_url)
             && req.telegram.bot_token.trim().is_empty()
@@ -163,4 +186,48 @@ pub(super) async fn test_telegram_template(
     st.coord
         .emit_log("SUCCESS", "TelegramStudioTest", msg.clone());
     Ok(Json(json!({ "message": msg })))
+}
+
+#[cfg(test)]
+mod notify_validation_tests {
+    use super::*;
+    use crate::api::test_support::build_test_api_state;
+    use axum::http::StatusCode;
+
+    #[tokio::test]
+    async fn notify_and_template_handlers_reject_invalid_channel_and_oversized_templates() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = build_test_api_state(tmp.path(), &AppConfig::default());
+
+        let bad_channel = test_message_notify(
+            State(state.clone()),
+            Json(TestNotifyReq {
+                channel: "unknown_channel".into(),
+                config: AppConfig::default(),
+            }),
+        )
+        .await
+        .expect_err("unknown channel must fail");
+        assert_eq!(bad_channel.0, StatusCode::BAD_REQUEST);
+
+        let oversized_validate = validate_telegram_template(Json(ValidateTelegramTemplateReq {
+            event: "realtime_strm".into(),
+            preset: "compact".into(),
+            standard_template: "x".repeat(MAX_TEMPLATE_BODY_BYTES + 1),
+            rich_html: String::new(),
+        }))
+        .await
+        .expect_err("oversized template must fail");
+        assert_eq!(oversized_validate.0, StatusCode::BAD_REQUEST);
+
+        let oversized_transpile = transpile_telegram_template(Json(TranspileTelegramTemplateReq {
+            event: "e".repeat(MAX_TEMPLATE_META_BYTES + 1),
+            standard_template: String::new(),
+        }))
+        .await
+        .expect_err("oversized event must fail");
+        assert_eq!(oversized_transpile.0, StatusCode::BAD_REQUEST);
+
+        state.coord.shutdown_log_writer().await;
+    }
 }

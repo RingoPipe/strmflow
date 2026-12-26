@@ -72,14 +72,34 @@ pub(in crate::api::filemanager) fn is_safe_raster_image_content_type(ctype: &str
         || media_type.eq_ignore_ascii_case("image/avif")
 }
 
+const DEFAULT_OCTET_STREAM: &str = "application/octet-stream";
+
+fn sanitize_content_type_header(raw: &str) -> HeaderValue {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return HeaderValue::from_static(DEFAULT_OCTET_STREAM);
+    }
+    HeaderValue::from_str(trimmed)
+        .unwrap_or_else(|_| HeaderValue::from_static(DEFAULT_OCTET_STREAM))
+}
+
 pub(super) fn build_raw_file_response(body: Body, ctype: String) -> Response {
-    let is_raster = is_safe_raster_image_content_type(&ctype);
+    let content_type = sanitize_content_type_header(&ctype);
+    let is_raster = content_type
+        .to_str()
+        .is_ok_and(is_safe_raster_image_content_type);
     let mut resp = (
         [
-            (header::CONTENT_TYPE, ctype),
-            (header::CACHE_CONTROL, "no-store".to_string()),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-            (header::CONTENT_SECURITY_POLICY, RAW_FILE_CSP.to_string()),
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(RAW_FILE_CSP),
+            ),
         ],
         body,
     )
@@ -94,13 +114,23 @@ pub(super) fn build_raw_file_response(body: Body, ctype: String) -> Response {
 }
 
 pub(super) fn build_download_stream_response(dl: DownloadResponseParts) -> Response {
+    let content_type = sanitize_content_type_header(&dl.content_type);
     let mut resp = (
         dl.status,
         [
-            (header::CONTENT_TYPE, dl.content_type),
-            (header::CACHE_CONTROL, "no-store, no-transform".to_string()),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-            (header::CONTENT_SECURITY_POLICY, RAW_FILE_CSP.to_string()),
+            (header::CONTENT_TYPE, content_type),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, no-transform"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(RAW_FILE_CSP),
+            ),
         ],
         dl.body,
     )
@@ -138,4 +168,36 @@ pub(super) fn build_download_stream_response(dl: DownloadResponseParts) -> Respo
         }
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_content_type_rejects_control_chars_and_forces_attachment_on_raw_response() {
+        assert_eq!(
+            sanitize_content_type_header("image/png\r\nX-Injected: 1"),
+            HeaderValue::from_static(DEFAULT_OCTET_STREAM)
+        );
+        assert_eq!(
+            sanitize_content_type_header("   "),
+            HeaderValue::from_static(DEFAULT_OCTET_STREAM)
+        );
+        assert_eq!(
+            sanitize_content_type_header("image/webp"),
+            HeaderValue::from_static("image/webp")
+        );
+
+        let resp = build_raw_file_response(Body::empty(), "image/png\r\nX-Evil: 1".to_string());
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            DEFAULT_OCTET_STREAM
+        );
+        assert_eq!(
+            resp.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+            "attachment"
+        );
+    }
 }
