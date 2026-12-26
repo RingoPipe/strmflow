@@ -21,7 +21,10 @@ export function CloudDirTreeListRow<TNode extends CloudDirTreeNode>({
   const { selectAriaLabel, enterAriaLabel } = formatDirectoryActionLabels(dir.name, enterLabel);
 
   return (
-    <div className="flex items-center justify-between gap-2 py-2 px-1 hover:bg-surface-subtle/50">
+    <div
+      role="listitem"
+      className="flex items-center justify-between gap-2 py-2 px-1 hover:bg-surface-subtle/50"
+    >
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
         {onToggleSelect && (
           <input

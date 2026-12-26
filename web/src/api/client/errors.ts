@@ -19,6 +19,14 @@ export function isAbortError(err: unknown): boolean {
   return err.name === 'AbortError';
 }
 
+export function isTimeoutError(err: unknown): boolean {
+  if (!isRecord(err)) return false;
+  if (err instanceof ApiError) {
+    return err.status === 408 && err.body === 'TIMEOUT';
+  }
+  return err.name === 'TimeoutError';
+}
+
 export function isUnauthorizedError(err: unknown): boolean {
   if (!isRecord(err)) return false;
   if (err instanceof ApiError) return err.status === 401;
@@ -32,6 +40,10 @@ export function makeAbortError(signal?: AbortSignal | null): Error {
   const err = new Error('The operation was aborted.');
   err.name = 'AbortError';
   return err;
+}
+
+export function makeTimeoutError(timeoutMs: number): ApiError {
+  return new ApiError(`请求超时（>${Math.max(1, Math.round(timeoutMs))}ms）`, 408, 'TIMEOUT');
 }
 
 function summarizeNonJsonBody(text: string): string {

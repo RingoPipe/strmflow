@@ -400,4 +400,41 @@ describe('useCloudTreeBrowser', () => {
     expect(loaderB).toHaveBeenCalledTimes(1);
     expect(result.current.currentPath).toBe('/B');
   });
+
+  it('ignores late loader resolution and rejection after unmount even when loader ignores AbortSignal', async () => {
+    const onError = vi.fn();
+    let resolveUnmounted!: (val: CloudTreeLoadResult<SimpleNode>) => void;
+    let rejectUnmounted!: (reason: unknown) => void;
+
+    const loader1 = vi.fn<CloudTreeNodeLoader<SimpleNode>>(
+      () =>
+        new Promise((resolve) => {
+          resolveUnmounted = resolve;
+        })
+    );
+    const first = renderHook(() => useCloudTreeBrowser({ loader: loader1, onError }));
+    let pResolve!: Promise<boolean>;
+    act(() => {
+      pResolve = first.result.current.browse('drv-1', 'Drive 1');
+    });
+    first.unmount();
+    resolveUnmounted({ currentPath: '/Late', items: [] });
+    expect(await pResolve).toBe(false);
+
+    const loader2 = vi.fn<CloudTreeNodeLoader<SimpleNode>>(
+      () =>
+        new Promise((_, reject) => {
+          rejectUnmounted = reject;
+        })
+    );
+    const second = renderHook(() => useCloudTreeBrowser({ loader: loader2, onError }));
+    let pReject!: Promise<boolean>;
+    act(() => {
+      pReject = second.result.current.browse('drv-2', 'Drive 2');
+    });
+    second.unmount();
+    rejectUnmounted(new Error('late error after unmount'));
+    expect(await pReject).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
 });

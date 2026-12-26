@@ -55,9 +55,13 @@ export function useCloudTreeBrowser<TNode = CloudNode>({
   onErrorRef.current = onError;
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
       abortRef.current?.abort();
     };
   }, []);
@@ -69,7 +73,7 @@ export function useCloudTreeBrowser<TNode = CloudNode>({
       folderId = '',
       folderLabel = ''
     ): Promise<boolean> => {
-      if (!nextRootId) return false;
+      if (!nextRootId || !mountedRef.current) return false;
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -82,7 +86,7 @@ export function useCloudTreeBrowser<TNode = CloudNode>({
           folderId: folderId || nextRootId,
           signal: ctrl.signal,
         });
-        if (reqId !== requestSeqRef.current) return false;
+        if (!mountedRef.current || reqId !== requestSeqRef.current) return false;
 
         setCurrentPath(res.currentPath);
         setItems(res.items);
@@ -99,13 +103,13 @@ export function useCloudTreeBrowser<TNode = CloudNode>({
         return true;
       } catch (e: unknown) {
         if (isAbortError(e)) return false;
-        if (reqId === requestSeqRef.current) {
+        if (mountedRef.current && reqId === requestSeqRef.current) {
           const err = e instanceof Error ? e : new Error(String(e));
           onErrorRef.current?.(err);
         }
         return false;
       } finally {
-        if (reqId === requestSeqRef.current) {
+        if (mountedRef.current && reqId === requestSeqRef.current) {
           setLoading(false);
         }
       }

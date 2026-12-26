@@ -5,6 +5,7 @@ import { authApi } from './auth';
 import {
   ApiError,
   isAbortError,
+  isTimeoutError,
   isUnauthorizedError,
   purgeLegacyStoredToken,
   reloadForServerBuild,
@@ -642,6 +643,144 @@ describe('api/client helpers', () => {
       expect(listener).toHaveBeenLastCalledWith('build-1');
     } finally {
       unsub();
+    }
+  });
+
+  it('identifies TimeoutError objects and ApiError(408, TIMEOUT)', () => {
+    expect(isTimeoutError(new ApiError('请求超时（>500ms）', 408, 'TIMEOUT'))).toBe(true);
+    expect(isTimeoutError(new ApiError('Request Timeout', 408))).toBe(false);
+    expect(isTimeoutError({ name: 'TimeoutError' })).toBe(true);
+    expect(isTimeoutError(new Error('Network error'))).toBe(false);
+    expect(isTimeoutError(null)).toBe(false);
+  });
+
+  it('aborts hung requests after timeoutMs with ApiError(408) without retrying and strips timeoutMs from fetch init', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementationOnce((_input, init) => {
+        const signal = init?.signal;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      });
+
+      const pending = req('/api/slow', { timeoutMs: 250 });
+      const settled = pending.catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(250);
+
+      const err = await settled;
+      expect(err).toBeInstanceOf(ApiError);
+      expect(isTimeoutError(err)).toBe(true);
+      expect((err as ApiError).status).toBe(408);
+      expect((err as ApiError).message).toContain('250ms');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('timeoutMs');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('propagates caller AbortSignal before timeoutMs and handles already-aborted signal with timeoutMs', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      fetchMock.mockImplementationOnce((_input, init) => {
+        const signal = init?.signal;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      });
+
+      const pending = req('/api/slow-abort', { signal: controller.signal, timeoutMs: 1000 });
+      const settled = pending.catch((err: unknown) => err);
+      await Promise.resolve();
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(100);
+
+      const err = await settled;
+      expect(isAbortError(err)).toBe(true);
+      expect(isTimeoutError(err)).toBe(false);
+
+      const alreadyAborted = new AbortController();
+      alreadyAborted.abort();
+      fetchMock.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+      const alreadyErr = await req('/api/already-aborted-timeout', {
+        signal: alreadyAborted.signal,
+        timeoutMs: 1000,
+      }).catch((e: unknown) => e);
+      expect(isAbortError(alreadyErr)).toBe(true);
+      expect(isTimeoutError(alreadyErr)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles timeout and abort during response body reading and skips default Content-Type for FormData', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementationOnce((_input, init) => {
+        const signal = init?.signal;
+        const fakeRes = {
+          status: 200,
+          ok: true,
+          statusText: 'OK',
+          headers: new Headers(),
+          text: () =>
+            new Promise<string>((_resolve, reject) => {
+              signal?.addEventListener('abort', () => {
+                reject(new DOMException('Aborted', 'AbortError'));
+              });
+            }),
+        } as unknown as Response;
+        return Promise.resolve(fakeRes);
+      });
+
+      const bodyTimeout = req('/api/body-timeout', { timeoutMs: 150 });
+      const settledTimeout = bodyTimeout.catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(isTimeoutError(await settledTimeout)).toBe(true);
+
+      const ctrl = new AbortController();
+      fetchMock.mockImplementationOnce((_input, init) => {
+        const signal = init?.signal;
+        const fakeRes = {
+          status: 200,
+          ok: true,
+          statusText: 'OK',
+          headers: new Headers(),
+          text: () =>
+            new Promise<string>((_resolve, reject) => {
+              if (signal?.aborted) {
+                reject(new DOMException('Aborted', 'AbortError'));
+                return;
+              }
+              signal?.addEventListener('abort', () => {
+                reject(new DOMException('Aborted', 'AbortError'));
+              });
+            }),
+        } as unknown as Response;
+        return Promise.resolve(fakeRes);
+      });
+
+      const bodyAbort = req('/api/body-abort', { signal: ctrl.signal });
+      const settledAbort = bodyAbort.catch((err: unknown) => err);
+      await Promise.resolve();
+      await Promise.resolve();
+      ctrl.abort();
+      expect(isAbortError(await settledAbort)).toBe(true);
+
+      fetchMock.mockResolvedValueOnce(jsonResponse({ uploaded: true }));
+      const form = new FormData();
+      form.append('file', 'hello');
+      await req('/api/upload', { method: 'POST', body: form });
+      const lastInit = fetchMock.mock.calls[fetchMock.mock.calls.length - 1][1];
+      expect(lastInit?.headers).toEqual({});
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

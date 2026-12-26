@@ -375,4 +375,43 @@ describe('useAppSession', () => {
     expect(result.current.pendingServerBuild).toBeNull();
     expect(onResetUiState).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores stale bootstrap resolution after unauthorized reset or unmount', async () => {
+    const spies = stubStoresForSession();
+    let unauthorizedListener: (() => void) | null = null;
+    vi.spyOn(apiClient, 'subscribeUnauthorized').mockImplementation((listener) => {
+      unauthorizedListener = listener;
+      return () => {
+        unauthorizedListener = null;
+      };
+    });
+
+    let resolveBootstrap!: (val: {
+      ok: boolean;
+      aborted: boolean;
+      unauthorized: boolean;
+      error: string | null;
+    }) => void;
+    spies.bootstrapSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveBootstrap = resolve;
+        })
+    );
+
+    const { result, unmount } = renderHook(() => useAppSession(makeOptions()));
+
+    act(() => {
+      unauthorizedListener?.();
+    });
+    expect(result.current.authRequired).toBe(true);
+
+    await act(async () => {
+      resolveBootstrap({ ok: true, aborted: false, unauthorized: false, error: null });
+      await Promise.resolve();
+    });
+    expect(result.current.authRequired).toBe(true);
+
+    unmount();
+  });
 });

@@ -5,21 +5,78 @@ import {
   buildNonJsonOkError,
   isAbortError,
   makeAbortError,
+  makeTimeoutError,
   parseResponseBody,
 } from './errors';
 import { handleServerBuildHeader } from './serverBuild';
 
 export interface ApiRequestOptions {
   signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 export interface ReqInit extends RequestInit {
   skipUnauthorizedHandler?: boolean;
+  timeoutMs?: number;
 }
 
 function isIdempotentMethod(method?: string): boolean {
   const m = (method || 'GET').trim().toUpperCase();
   return m === 'GET' || m === 'HEAD';
+}
+
+function createRequestSignal(
+  callerSignal?: AbortSignal | null,
+  timeoutMs?: number
+): {
+  signal?: AbortSignal;
+  didTimeout: () => boolean;
+  cleanup: () => void;
+} {
+  const hasTimeout = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0;
+  if (!hasTimeout) {
+    return {
+      signal: callerSignal ?? undefined,
+      didTimeout: () => false,
+      cleanup: () => undefined,
+    };
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+
+  if (callerSignal?.aborted) {
+    controller.abort(callerSignal.reason);
+    return {
+      signal: controller.signal,
+      didTimeout: () => false,
+      cleanup: () => undefined,
+    };
+  }
+
+  if (callerSignal) {
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(makeTimeoutError(timeoutMs));
+  }, timeoutMs);
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+    },
+  };
 }
 
 function waitAbortable(ms: number, signal?: AbortSignal | null): Promise<void> {
@@ -42,16 +99,27 @@ function waitAbortable(ms: number, signal?: AbortSignal | null): Promise<void> {
   });
 }
 
-async function fetchWithTransientRetry(path: string, init: RequestInit): Promise<Response> {
+async function fetchWithTransientRetry(
+  path: string,
+  init: RequestInit,
+  didTimeout: () => boolean,
+  timeoutMs?: number
+): Promise<Response> {
   const canRetry = isIdempotentMethod(init.method);
   try {
     return await fetch(path, init);
   } catch (err) {
+    if (didTimeout() && typeof timeoutMs === 'number') {
+      throw makeTimeoutError(timeoutMs);
+    }
     if (init.signal?.aborted) {
       throw makeAbortError(init.signal);
     }
     if (canRetry && err instanceof TypeError && !isAbortError(err)) {
       await waitAbortable(350, init.signal);
+      if (didTimeout() && typeof timeoutMs === 'number') {
+        throw makeTimeoutError(timeoutMs);
+      }
       if (init.signal?.aborted) {
         throw makeAbortError(init.signal);
       }
@@ -61,7 +129,7 @@ async function fetchWithTransientRetry(path: string, init: RequestInit): Promise
   }
 }
 
-function mergeRequestHeaders(input?: HeadersInit): Record<string, string> {
+function mergeRequestHeaders(input?: HeadersInit, body?: BodyInit | null): Record<string, string> {
   const headers: Record<string, string> = {};
   let hasContentType = false;
   const assign = (key: string, value: string) => {
@@ -85,35 +153,58 @@ function mergeRequestHeaders(input?: HeadersInit): Record<string, string> {
       }
     }
   }
-  if (!hasContentType) {
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+  if (!hasContentType && !isFormData) {
     headers['Content-Type'] = 'application/json';
   }
   return headers;
 }
 
 export async function req<T>(path: string, init?: ReqInit): Promise<T> {
-  const { skipUnauthorizedHandler, ...fetchInit } = init ?? {};
-  const headers = mergeRequestHeaders(fetchInit.headers);
-  const res = await fetchWithTransientRetry(path, {
-    cache: 'no-store',
-    credentials: 'same-origin',
-    ...fetchInit,
-    headers,
-  });
-  if (res.status === 401) {
-    if (!skipUnauthorizedHandler) {
-      notifyUnauthorized();
+  const { skipUnauthorizedHandler, timeoutMs, signal: callerSignal, ...fetchInit } = init ?? {};
+  const headers = mergeRequestHeaders(fetchInit.headers, fetchInit.body);
+  const { signal, didTimeout, cleanup } = createRequestSignal(callerSignal, timeoutMs);
+  try {
+    const res = await fetchWithTransientRetry(
+      path,
+      {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        ...fetchInit,
+        ...(signal ? { signal } : {}),
+        headers,
+      },
+      didTimeout,
+      timeoutMs
+    );
+    if (res.status === 401) {
+      if (!skipUnauthorizedHandler) {
+        notifyUnauthorized();
+      }
+      throw new ApiError('UNAUTHORIZED', 401);
     }
-    throw new ApiError('UNAUTHORIZED', 401);
+    let text: string;
+    try {
+      text = await res.text();
+    } catch (err) {
+      if (didTimeout() && typeof timeoutMs === 'number') {
+        throw makeTimeoutError(timeoutMs);
+      }
+      if (signal?.aborted) {
+        throw makeAbortError(signal);
+      }
+      throw err;
+    }
+    const { data, parsedJson } = parseResponseBody(text);
+    if (!res.ok) {
+      throw buildHttpError(res, text, data, parsedJson);
+    }
+    if (text && !parsedJson) {
+      throw buildNonJsonOkError(res, text);
+    }
+    handleServerBuildHeader(res.headers?.get?.('x-strmflow-build'));
+    return data as T;
+  } finally {
+    cleanup();
   }
-  const text = await res.text();
-  const { data, parsedJson } = parseResponseBody(text);
-  if (!res.ok) {
-    throw buildHttpError(res, text, data, parsedJson);
-  }
-  if (text && !parsedJson) {
-    throw buildNonJsonOkError(res, text);
-  }
-  handleServerBuildHeader(res.headers?.get?.('x-strmflow-build'));
-  return data as T;
 }

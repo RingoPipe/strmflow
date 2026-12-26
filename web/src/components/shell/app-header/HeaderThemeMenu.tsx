@@ -68,8 +68,11 @@ export const HeaderThemeMenu = memo(function HeaderThemeMenu({
         onValueChange={(next) => {
           if (next === 'system') {
             onSelectSystemTheme?.();
-          } else {
-            onSelectTheme(next as ThemeId);
+            return;
+          }
+          const matchedPreset = THEME_PRESETS.find((preset) => preset.id === next);
+          if (matchedPreset) {
+            onSelectTheme(matchedPreset.id);
           }
         }}
       >

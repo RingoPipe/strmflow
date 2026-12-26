@@ -108,14 +108,23 @@ export function useCommandPaletteState({
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.key === 'Process') {
+      return;
+    }
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setSelectedIndex((prev) => (filtered.length ? (prev + 1) % filtered.length : 0));
+      if (!filtered.length) return;
+      setSelectedIndex((prev) => {
+        const clamped = Math.min(prev, filtered.length - 1);
+        return (clamped + 1) % filtered.length;
+      });
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setSelectedIndex((prev) =>
-        filtered.length ? (prev - 1 + filtered.length) % filtered.length : 0
-      );
+      if (!filtered.length) return;
+      setSelectedIndex((prev) => {
+        const clamped = Math.min(prev, filtered.length - 1);
+        return (clamped - 1 + filtered.length) % filtered.length;
+      });
     } else if (event.key === 'Enter' && activeIndex >= 0 && filtered[activeIndex]) {
       event.preventDefault();
       executeItem(filtered[activeIndex]);

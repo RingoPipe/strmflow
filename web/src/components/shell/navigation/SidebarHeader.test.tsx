@@ -46,4 +46,17 @@ describe('SidebarHeader', () => {
       window.removeEventListener('strmflow:open-settings-section', eventSpy);
     }
   });
+
+  it('aborts in-flight update status probe when unmounted', () => {
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(authApi, 'getUpdateStatus').mockImplementation((opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise(() => {});
+    });
+
+    const { unmount } = render(<SidebarHeader onNavigate={vi.fn()} />);
+    expect(capturedSignal?.aborted).toBe(false);
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+  });
 });

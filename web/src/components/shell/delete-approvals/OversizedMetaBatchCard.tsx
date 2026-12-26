@@ -37,7 +37,10 @@ export function OversizedMetaBatchCard({
     .reduce((acc, it) => acc + Math.max(0, it.file_size), 0);
 
   return (
-    <div className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-2.5">
+    <article
+      aria-label={`超大元数据审批：${batch.task_name}`}
+      className="rounded-lg border border-border-default bg-surface-subtle/70 p-3 space-y-2.5"
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -57,6 +60,7 @@ export function OversizedMetaBatchCard({
           <button
             type="button"
             disabled={batchLocked || selectedKeys.length === 0}
+            aria-busy={isBusy || batchRunning || undefined}
             onClick={() => void onApproveSelected(batch, selectedKeys)}
             className={btnPrimaryCls}
           >
@@ -141,6 +145,6 @@ export function OversizedMetaBatchCard({
           </div>
         </div>
       )}
-    </div>
+    </article>
   );
 }

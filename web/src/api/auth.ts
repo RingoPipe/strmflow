@@ -7,6 +7,7 @@ export const authApi = {
   authStatus: (opts?: ApiRequestOptions) =>
     req<{ auth_enabled: boolean; username?: string; brand_icon?: string }>('/api/auth/status', {
       signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
     }),
   login: (username: string, password: string) => {
     purgeLegacyStoredToken();
@@ -24,13 +25,17 @@ export const authApi = {
     });
   },
   getOverview: (opts?: ApiRequestOptions) =>
-    req<OverviewResp>('/api/overview?summary=true', { signal: opts?.signal }),
+    req<OverviewResp>('/api/overview?summary=true', {
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
+    }),
   listActiveJobs: (opts?: ApiRequestOptions) =>
-    req<ActiveJob[]>('/api/jobs/active', { signal: opts?.signal }),
-  pauseJob: (id: string) => req(`/api/jobs/${id}/pause`, { method: 'POST' }),
-  resumeJob: (id: string) => req(`/api/jobs/${id}/resume`, { method: 'POST' }),
-  cancelJob: (id: string) => req(`/api/jobs/${id}/cancel`, { method: 'POST' }),
-  getConfig: (opts?: ApiRequestOptions) => req<AppConfig>('/api/config', { signal: opts?.signal }),
+    req<ActiveJob[]>('/api/jobs/active', { signal: opts?.signal, timeoutMs: opts?.timeoutMs }),
+  pauseJob: (id: string) => req(`/api/jobs/${encodeURIComponent(id)}/pause`, { method: 'POST' }),
+  resumeJob: (id: string) => req(`/api/jobs/${encodeURIComponent(id)}/resume`, { method: 'POST' }),
+  cancelJob: (id: string) => req(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  getConfig: (opts?: ApiRequestOptions) =>
+    req<AppConfig>('/api/config', { signal: opts?.signal, timeoutMs: opts?.timeoutMs }),
   saveConfig: (cfg: AppConfig, opts?: { restore?: boolean }) =>
     req<AppConfig>(opts?.restore ? '/api/config?restore=true' : '/api/config', {
       method: 'PUT',

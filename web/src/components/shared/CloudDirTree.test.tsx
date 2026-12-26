@@ -68,6 +68,9 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
       />
     );
 
+    const dirList = screen.getByRole('list', { name: '云端目录列表' });
+    expect(within(dirList).getAllByRole('listitem')).toHaveLength(2);
+
     const checkboxes = screen.getAllByRole('checkbox');
     expect(checkboxes).toHaveLength(2);
     expect(checkboxes[0]).toBeChecked();

@@ -15,8 +15,9 @@ const SidebarVersionBadge = memo(function SidebarVersionBadge({
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     authApi
-      .getUpdateStatus()
+      .getUpdateStatus({ signal: controller.signal })
       .then((snap) => {
         if (active) setStatus(snap);
       })
@@ -25,6 +26,7 @@ const SidebarVersionBadge = memo(function SidebarVersionBadge({
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, []);
 
@@ -45,6 +47,7 @@ const SidebarVersionBadge = memo(function SidebarVersionBadge({
       <span>{versionLabel}</span>
       {hasUpdate && (
         <span
+          role="img"
           aria-label="有可用更新"
           className="h-1.5 w-1.5 rounded-full bg-indicator-good ring-2 ring-indicator-good/30"
         />

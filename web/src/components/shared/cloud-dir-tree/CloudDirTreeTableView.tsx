@@ -36,7 +36,7 @@ export function CloudDirTreeTableView<TNode extends CloudDirTreeNode>({
       )}
       <ScrollableTable label={tableLabel} className={scrollContainerClassName}>
         <thead>{tableHead}</thead>
-        <tbody>
+        <tbody aria-busy={loading || undefined}>
           {loading ? (
             <SkeletonTableRows cols={colSpan} rows={5} label={loadingText} />
           ) : items.length === 0 ? (

@@ -1,5 +1,5 @@
 import type React from 'react';
-import { memo, useId, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { authApi } from '../../api/auth';
 import { getErrorMessage } from '../../utils/error';
@@ -16,9 +16,17 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
   const [loginErr, setLoginErr] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
   const loginUserId = useId();
   const loginPassId = useId();
   const loginErrId = useId();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,13 +36,19 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
     setLoginErr('');
     try {
       await authApi.login(loginUser, loginPass);
-      setLoginPass('');
+      if (mountedRef.current) {
+        setLoginPass('');
+      }
       await onLoginSuccess();
     } catch (err: unknown) {
-      setLoginErr(getErrorMessage(err, '登录失败'));
+      if (mountedRef.current) {
+        setLoginErr(getErrorMessage(err, '登录失败'));
+      }
     } finally {
       submittingRef.current = false;
-      setSubmitting(false);
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 

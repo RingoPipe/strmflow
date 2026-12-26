@@ -75,8 +75,10 @@ describe('AppHeader', () => {
     // Command palette and theme switcher derive accessible names from DOM text
     const cmdBtn = screen.getByRole('button', { name: '跳转或执行命令...' });
     expect(cmdBtn).not.toHaveAttribute('aria-label');
+    expect(cmdBtn).toHaveAttribute('aria-haspopup', 'dialog');
     expect(cmdBtn).toHaveAttribute('aria-keyshortcuts', 'Meta+K Control+K');
     expect(cmdBtn.querySelector('kbd')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByRole('group', { name: '系统状态概览' })).toBeInTheDocument();
     await user.click(cmdBtn);
     expect(props.onOpenCommandPalette).toHaveBeenCalledTimes(1);
 

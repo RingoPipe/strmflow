@@ -210,4 +210,29 @@ describe('AppNavigation', () => {
     expect(onNavigateSpy).toHaveBeenCalledWith('accounts');
     expect(accountsBtn).toHaveAttribute('aria-current', 'page');
   });
+
+  it('supports ArrowDown, ArrowUp, Home, and End focus navigation across sidebar items', async () => {
+    const user = userEvent.setup();
+    render(<NavigationHarness initialTab="dashboard" />);
+
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    const navButtons = within(nav).getAllByRole('button');
+    expect(navButtons.length).toBeGreaterThan(2);
+
+    navButtons[0].focus();
+    await user.keyboard('{ArrowDown}');
+    expect(navButtons[1]).toHaveFocus();
+
+    await user.keyboard('{ArrowUp}');
+    expect(navButtons[0]).toHaveFocus();
+
+    await user.keyboard('{ArrowUp}');
+    expect(navButtons[navButtons.length - 1]).toHaveFocus();
+
+    await user.keyboard('{Home}');
+    expect(navButtons[0]).toHaveFocus();
+
+    await user.keyboard('{End}');
+    expect(navButtons[navButtons.length - 1]).toHaveFocus();
+  });
 });
