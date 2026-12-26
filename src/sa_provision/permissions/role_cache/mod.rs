@@ -50,7 +50,13 @@ impl SaProvisionService {
             return Ok(());
         };
         if !roles.is_empty() {
-            let _ = self.db.upsert_account_drive_roles_batch(&roles).await;
+            if let Err(err) = self.db.upsert_account_drive_roles_batch(&roles).await {
+                tracing::warn!(
+                    role_count = roles.len(),
+                    error = %crate::sa_provision::helpers::sanitize_error_for_log(&err.to_string()),
+                    "Failed to persist refreshed SA drive role cache batch"
+                );
+            }
         }
         Ok(())
     }

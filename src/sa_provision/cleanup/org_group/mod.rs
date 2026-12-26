@@ -4,7 +4,7 @@ mod members;
 use super::{CleanupJobCtx, CleanupRunOutput, CleanupTargets};
 use crate::models::{SaCleanupReq, SaProvisionStepLog};
 use crate::sa_provision::SaProvisionService;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 
 impl SaProvisionService {
     pub(super) async fn cleanup_stage_2_org_group(
@@ -39,10 +39,13 @@ impl SaProvisionService {
         }
 
         let org_acc = self
-            .db
-            .get_account(req.org_group_account_id.trim())
-            .await?
-            .ok_or_else(|| anyhow!("阶段 2（域名群组清理）请选择域名群组管理员账号（角色 C）"))?;
+            .resolve_oauth_admin_account(
+                &req.org_group_account_id,
+                req.dry_run,
+                "阶段 2（域名群组清理）请选择域名群组管理员账号（角色 C）",
+                "阶段 2（域名群组清理）域名群组管理员账号必须是人类 OAuth 账号",
+            )
+            .await?;
 
         if req.remove_from_org_group && !targets.emails_lower.is_empty() {
             self.cleanup_remove_org_group_members(&org_acc, targets, req.dry_run, ctx, out)

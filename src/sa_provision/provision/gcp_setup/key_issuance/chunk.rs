@@ -2,7 +2,7 @@ use super::super::SaCreationBatchCtx;
 use super::persist::{PendingSaPersist, PersistSaOutcome};
 use super::ChunkKeyOutcome;
 use crate::models::{SaProvisionRunReport, SaProvisionRunReq, SaProvisionStepLog};
-use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
 use crate::sa_provision::SaProvisionService;
 
 pub(in super::super) struct KeyIssuanceState<'a> {
@@ -111,7 +111,11 @@ impl SaProvisionService {
         let parsed = match key_res {
             Ok(p) => p,
             Err(e) => {
-                let msg = format!("签发 SA 私钥 '{}' 失败: {}", sa_email, e);
+                let msg = format!(
+                    "签发 SA 私钥 '{}' 失败: {}",
+                    sa_email,
+                    sanitize_error_for_log(&e.to_string())
+                );
                 self.emit_log("WARN", "AutoSA", msg.clone());
                 report.errors.push(msg.clone());
                 report.steps.push(SaProvisionStepLog {

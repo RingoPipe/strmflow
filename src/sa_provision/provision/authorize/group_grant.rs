@@ -1,5 +1,6 @@
 use super::super::ProvisionJobCtx;
 use crate::models::{DriveRecord, GoogleAccount, SaProvisionRunReport, SaProvisionStepLog};
+use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
 use anyhow::Result;
 
@@ -66,7 +67,9 @@ impl SaProvisionService {
                 Err(e) => {
                     let msg = format!(
                         "授权{}到网盘「{}」失败: {}",
-                        group_kind_label, drv.drive_name, e
+                        group_kind_label,
+                        drv.drive_name,
+                        sanitize_error_for_log(&e.to_string())
                     );
                     report.errors.push(msg.clone());
                     report.steps.push(SaProvisionStepLog {

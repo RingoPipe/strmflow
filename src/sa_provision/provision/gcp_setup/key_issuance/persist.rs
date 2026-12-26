@@ -1,6 +1,7 @@
 use super::super::SaCreationBatchCtx;
 use crate::gdrive::ParsedServiceAccountJson;
 use crate::models::{SaProvisionRunReport, SaProvisionRunReq, SaProvisionStepLog};
+use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
 use chrono::Utc;
 
@@ -37,7 +38,11 @@ impl SaProvisionService {
         let acc =
             Self::build_provisioned_sa_account(target.req, project_id, target.sa_id, target.parsed);
         if let Err(e) = crate::gdrive::sign_service_account_jwt(&acc, Utc::now().timestamp()) {
-            let msg = format!("验证 SA '{}' JWT 私钥失败: {}", target.sa_email, e);
+            let msg = format!(
+                "验证 SA '{}' JWT 私钥失败: {}",
+                target.sa_email,
+                sanitize_error_for_log(&e.to_string())
+            );
             self.emit_log("WARN", "AutoSA", msg.clone());
             report.errors.push(msg);
             self.rollback_unpersisted_sa(
@@ -51,7 +56,11 @@ impl SaProvisionService {
             return PersistSaOutcome::ValidationFailed;
         }
         if let Err(e) = self.db.upsert_account(&acc).await {
-            let msg = format!("写入本地 SA '{}' 失败: {}", target.sa_email, e);
+            let msg = format!(
+                "写入本地 SA '{}' 失败: {}",
+                target.sa_email,
+                sanitize_error_for_log(&e.to_string())
+            );
             self.emit_log("WARN", "AutoSA", msg.clone());
             report.errors.push(msg.clone());
             report.steps.push(SaProvisionStepLog {

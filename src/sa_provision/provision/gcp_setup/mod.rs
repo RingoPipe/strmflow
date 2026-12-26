@@ -6,9 +6,9 @@ mod sa_creation;
 use self::key_issuance::{ChunkKeyOutcome, KeyIssuanceState};
 use super::ProvisionJobCtx;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionRunReq};
-use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
 use crate::sa_provision::SaProvisionService;
-use anyhow::{anyhow, bail, Result};
+use anyhow::Result;
 use std::collections::HashSet;
 
 const SA_PIPELINE_BATCH_SIZE: usize = 8;
@@ -35,14 +35,19 @@ impl SaProvisionService {
         report: &mut SaProvisionRunReport,
     ) -> Result<(Vec<String>, bool)> {
         let gcp_acc = self
-            .db
-            .get_account(req.gcp_account_id.trim())
-            .await?
-            .ok_or_else(|| anyhow!("请选择用于创建 SA 的 GCP OAuth 账号"))?;
-        if gcp_acc.is_service_account() {
-            bail!("GCP 建号账号必须是人类 OAuth 账号");
-        }
+            .resolve_oauth_admin_account(
+                &req.gcp_account_id,
+                false,
+                "请选择用于创建 SA 的 GCP OAuth 账号",
+                "GCP 建号账号必须是人类 OAuth 账号",
+            )
+            .await?;
         let sa_count = req.sa_count.clamp(1, 100);
+
+        if ctx.ctrl.wait_if_paused_or_cancelled().await {
+            report.cancelled = true;
+            return Ok((Vec::new(), false));
+        }
 
         let project_id = self
             .resolve_or_create_gcp_project(req, &gcp_acc, sa_count, ctx, report)
@@ -52,6 +57,11 @@ impl SaProvisionService {
         self.ensure_gcp_project_apis(&gcp_acc, &project_id, sa_count, ctx, report)
             .await;
         if report.cancelled {
+            return Ok((Vec::new(), false));
+        }
+
+        if ctx.ctrl.wait_if_paused_or_cancelled().await {
+            report.cancelled = true;
             return Ok((Vec::new(), false));
         }
 
@@ -112,12 +122,22 @@ impl SaProvisionService {
             0,
             Some(sa_count),
         );
-        let existing_sas = self
+        let existing_sas = match self
             .gdrive
             .admin()
             .list_project_service_accounts(gcp_acc, project_id)
             .await
-            .unwrap_or_default();
+        {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::warn!(
+                    project_id = %project_id,
+                    error = %sanitize_error_for_log(&err.to_string()),
+                    "Failed to list existing project service accounts before planning SA IDs"
+                );
+                Vec::new()
+            }
+        };
         let existing_set: HashSet<String> = existing_sas.into_iter().collect();
         let prefix = if req.sa_name_prefix.trim().is_empty() {
             "sf-sa"

@@ -5,7 +5,7 @@ use self::delete::{GcpSaDeleteProgress, GcpSaDeleteTarget};
 use super::{CleanupJobCtx, CleanupRunOutput};
 use crate::models::{GoogleAccount, SaCleanupReq, SaProvisionStepLog};
 use crate::sa_provision::SaProvisionService;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 
 impl SaProvisionService {
     pub(super) async fn cleanup_stage_3_gcp_sas(
@@ -17,10 +17,13 @@ impl SaProvisionService {
     ) -> Result<()> {
         let errors_before = out.report.errors.len();
         let gcp_acc = self
-            .db
-            .get_account(req.gcp_account_id.trim())
-            .await?
-            .ok_or_else(|| anyhow!("阶段 3（GCP 云端 SA 清理）请选择 GCP 建号账号（角色 A）"))?;
+            .resolve_oauth_admin_account(
+                &req.gcp_account_id,
+                req.dry_run,
+                "阶段 3（GCP 云端 SA 清理）请选择 GCP 建号账号（角色 A）",
+                "阶段 3（GCP 云端 SA 清理）GCP 建号账号必须是人类 OAuth 账号",
+            )
+            .await?;
         if target_sa_accounts.is_empty() {
             bail!("阶段 3（GCP 云端 SA 清理）未找到任何目标 Service Account");
         }
@@ -31,56 +34,68 @@ impl SaProvisionService {
             out.report,
         );
         let existing_by_project = self
-            .list_existing_gcp_sas_by_project(&gcp_acc, by_project.keys(), out.report)
+            .list_existing_gcp_sas_by_project(
+                &gcp_acc,
+                by_project.keys(),
+                req.dry_run,
+                ctx,
+                out.report,
+            )
             .await;
 
         let mut progress = GcpSaDeleteProgress {
             total: by_project.values().map(Vec::len).sum(),
             done: 0,
         };
-        for (pid, emails) in by_project {
-            match existing_by_project.get(&pid) {
-                Some(Ok(cloud_set)) => {
-                    for em in emails {
-                        let exists = cloud_set.contains(&em.to_lowercase());
-                        if !self
-                            .cleanup_delete_single_gcp_sa(
-                                &gcp_acc,
-                                GcpSaDeleteTarget {
-                                    pid: &pid,
-                                    email: em,
-                                    exists,
-                                    dry_run: req.dry_run,
-                                },
-                                &mut progress,
-                                ctx,
-                                out,
-                            )
-                            .await
-                        {
-                            break;
+        if !out.report.cancelled {
+            for (pid, emails) in by_project {
+                if !req.dry_run && ctx.is_cancelled().await {
+                    out.report.cancelled = true;
+                    break;
+                }
+                match existing_by_project.get(&pid) {
+                    Some(Ok(cloud_set)) => {
+                        for em in emails {
+                            let exists = cloud_set.contains(&em.to_lowercase());
+                            if !self
+                                .cleanup_delete_single_gcp_sa(
+                                    &gcp_acc,
+                                    GcpSaDeleteTarget {
+                                        pid: &pid,
+                                        email: em,
+                                        exists,
+                                        dry_run: req.dry_run,
+                                    },
+                                    &mut progress,
+                                    ctx,
+                                    out,
+                                )
+                                .await
+                            {
+                                break;
+                            }
                         }
                     }
+                    Some(Err(list_err)) => {
+                        Self::record_unlisted_project_sas(
+                            &pid,
+                            emails,
+                            format!("查询项目 SA 列表失败，云端状态未知: {}", list_err),
+                            out,
+                        );
+                    }
+                    None => {
+                        Self::record_unlisted_project_sas(
+                            &pid,
+                            emails,
+                            "未能获取项目 SA 列表，云端状态未知".into(),
+                            out,
+                        );
+                    }
                 }
-                Some(Err(list_err)) => {
-                    Self::record_unlisted_project_sas(
-                        &pid,
-                        emails,
-                        format!("查询项目 SA 列表失败，云端状态未知: {}", list_err),
-                        out,
-                    );
+                if out.report.cancelled {
+                    break;
                 }
-                None => {
-                    Self::record_unlisted_project_sas(
-                        &pid,
-                        emails,
-                        "未能获取项目 SA 列表，云端状态未知".into(),
-                        out,
-                    );
-                }
-            }
-            if out.report.cancelled {
-                break;
             }
         }
 

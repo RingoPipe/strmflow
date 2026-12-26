@@ -1,6 +1,6 @@
 use super::{DirectSaPermTarget, DriveDirectSaCounters};
 use crate::models::{GoogleAccount, SaProvisionRunReport};
-use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
 use crate::sa_provision::SaProvisionService;
 
 impl SaProvisionService {
@@ -38,7 +38,9 @@ impl SaProvisionService {
                 Err(e) => {
                     report.errors.push(format!(
                         "更新 {} 在「{}」的角色失败: {}",
-                        email, drv.drive_name, e
+                        email,
+                        drv.drive_name,
+                        sanitize_error_for_log(&e.to_string())
                     ));
                     false
                 }
@@ -63,7 +65,9 @@ impl SaProvisionService {
             Err(e) => {
                 report.errors.push(format!(
                     "直加 {} 到「{}」失败: {}",
-                    email, drv.drive_name, e
+                    email,
+                    drv.drive_name,
+                    sanitize_error_for_log(&e.to_string())
                 ));
                 false
             }

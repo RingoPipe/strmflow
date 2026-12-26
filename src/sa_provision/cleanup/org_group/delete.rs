@@ -1,5 +1,6 @@
 use super::super::{CleanupJobCtx, CleanupRunOutput};
 use crate::models::{GoogleAccount, SaCleanupReq, SaProvisionStepLog};
+use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
 
 impl SaProvisionService {
@@ -11,8 +12,8 @@ impl SaProvisionService {
         ctx: &CleanupJobCtx<'_>,
         out: &mut CleanupRunOutput<'_>,
     ) {
-        out.report.org_group_will_delete = true;
         if req.dry_run {
+            out.report.org_group_will_delete = true;
             out.report.steps.push(SaProvisionStepLog {
                 stage: "org_group_delete".into(),
                 ok: true,
@@ -20,6 +21,11 @@ impl SaProvisionService {
             });
             return;
         }
+        if ctx.is_cancelled().await {
+            out.report.cancelled = true;
+            return;
+        }
+        out.report.org_group_will_delete = true;
 
         ctx.update_progress(
             self,
@@ -47,7 +53,11 @@ impl SaProvisionService {
                 } else {
                     out.failure_tracker.block_pool();
                 }
-                let msg = format!("删除域名群组 {} 失败: {}", ge_trimmed, e);
+                let msg = format!(
+                    "删除域名群组 {} 失败: {}",
+                    ge_trimmed,
+                    sanitize_error_for_log(&e.to_string())
+                );
                 out.report.errors.push(msg.clone());
                 out.report.steps.push(SaProvisionStepLog {
                     stage: "org_group_delete".into(),

@@ -1,6 +1,6 @@
 use super::super::{CleanupJobCtx, CleanupRunOutput};
 use crate::models::{GcpSaCleanupItem, GoogleAccount};
-use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
 use crate::sa_provision::SaProvisionService;
 
 pub(super) struct GcpSaDeleteTarget<'a> {
@@ -48,10 +48,10 @@ impl SaProvisionService {
             exists,
             dry_run,
         } = target;
-        if exists {
-            out.report.gcp_sas_matched += 1;
-        }
         if dry_run || !exists {
+            if exists {
+                out.report.gcp_sas_matched += 1;
+            }
             out.report.gcp_sas.push(GcpSaCleanupItem {
                 project_id: pid.to_string(),
                 sa_email: em,
@@ -70,6 +70,7 @@ impl SaProvisionService {
             out.report.cancelled = true;
             return false;
         }
+        out.report.gcp_sas_matched += 1;
         progress.done += 1;
         ctx.update_progress(
             self,
@@ -98,7 +99,7 @@ impl SaProvisionService {
             }
             Err(e) => {
                 out.failure_tracker.block_email(&em);
-                let emsg = e.to_string();
+                let emsg = sanitize_error_for_log(&e.to_string());
                 out.report
                     .errors
                     .push(format!("删除 GCP SA {} 失败: {}", em, emsg));

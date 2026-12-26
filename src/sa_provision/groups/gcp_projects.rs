@@ -1,4 +1,5 @@
 use crate::models::GcpProjectBrief;
+use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 
@@ -29,7 +30,12 @@ impl SaProvisionService {
         if acc.is_service_account() {
             bail!("GCP 建号账号必须为人类 OAuth 账号（授权模式需含 GCP SA 自动签发权限）");
         }
-        let mut projects = self.gdrive.admin().list_gcp_projects(&acc).await?;
+        let mut projects = self
+            .gdrive
+            .admin()
+            .list_gcp_projects(&acc)
+            .await
+            .map_err(|e| anyhow!("{}", sanitize_error_for_log(&format!("{:#}", e))))?;
         let target_pid = inspect_project_id.map(str::trim).filter(|s| !s.is_empty());
         let auto_inspect_all = projects.len() <= 3;
 

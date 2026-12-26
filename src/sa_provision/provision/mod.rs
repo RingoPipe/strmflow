@@ -21,7 +21,13 @@ impl SaProvisionService {
         let auth_mode = resolve_provision_auth_mode(req)?;
         let norm_role = normalize_drive_perm_role(&req.drive_role);
         if crate::gdrive::is_free_google_group_email(req.group_email.trim()) {
-            let _ = self.record_free_group_history(req.group_email.trim()).await;
+            if let Err(err) = self.record_free_group_history(req.group_email.trim()).await {
+                tracing::warn!(
+                    group_email = %req.group_email.trim(),
+                    error = %err,
+                    "Failed to persist free Google Group history during provisioning"
+                );
+            }
         }
 
         if self.has_active_job("sa_provision", "global") {
@@ -84,6 +90,7 @@ impl SaProvisionService {
         // Phase C: Auto-Refresh Real Drive Role Cache
         if granted_any_drive
             && !abort_after_phase_a
+            && !report.cancelled
             && !target_accounts.is_empty()
             && !target_drives.is_empty()
         {
