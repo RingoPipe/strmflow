@@ -186,4 +186,23 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn sync_gdrive_metrics_handle_extreme_durations_and_adversarial_workflow_statuses() {
+        let handle = crate::metrics::install_prometheus_recorder().expect("install recorder");
+        for status in ["", "SUCCESS", "failed\ninjected=\"1\"", "status,bad"] {
+            record_workflow_run(status, f64::NEG_INFINITY);
+            record_workflow_run(status, f64::MAX);
+        }
+        record_gdrive_api_call("boundary_ok", Duration::ZERO);
+        record_gdrive_api_call("boundary_ok", Duration::MAX);
+        record_gdrive_rate_slot_wait(Duration::ZERO);
+        record_gdrive_rate_slot_wait(Duration::MAX);
+        set_pending_approval_batches(usize::MAX);
+        set_pending_oversized_meta_batches(usize::MAX);
+
+        let rendered = handle.render();
+        assert!(!rendered.contains("injected=\"1\""));
+        assert!(!rendered.contains("status,bad"));
+    }
 }

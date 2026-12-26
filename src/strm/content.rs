@@ -38,7 +38,10 @@ pub(crate) fn build_strm_content_with_windows_local(
             let mut target = full_cloud_or_source_path.replace('\\', "/");
             let strip = task.strm_strip_prefix.trim().replace('\\', "/");
             if !strip.is_empty() && target.starts_with(&strip) {
-                target = target[strip.len()..].to_string();
+                let rest = &target[strip.len()..];
+                if strip.ends_with('/') || rest.is_empty() || rest.starts_with('/') {
+                    target = rest.to_string();
+                }
             }
             if !target.starts_with('/') {
                 target = format!("/{}", target);

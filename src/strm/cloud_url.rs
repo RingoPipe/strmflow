@@ -173,8 +173,14 @@ impl CloudUrlCodec {
         };
 
         let decoded = percent_decode_str(encoded_rel).decode_utf8_lossy();
-        let trimmed = decoded.replace('\\', "/");
-        let trimmed = trimmed.trim_matches('/');
+        if decoded.contains('\0') || decoded.chars().any(|c| c.is_control()) {
+            return None;
+        }
+        let normalized = decoded.replace('\\', "/");
+        if normalized.split('/').any(|seg| seg == "." || seg == "..") {
+            return None;
+        }
+        let trimmed = normalized.trim_matches('/');
         if trimmed.is_empty() {
             Some("/".to_string())
         } else {

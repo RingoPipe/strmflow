@@ -3,13 +3,14 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 pub(super) const MAX_EXTRACTED_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 1024;
 
 fn validate_archive_entry_path(raw: &Path) -> Result<PathBuf> {
     let raw_str = raw
         .to_str()
         .ok_or_else(|| anyhow!("更新包包含无效的 UTF-8 文件路径"))?;
-    if raw_str.is_empty() || raw_str.contains('\0') {
-        bail!("更新包包含非法空路径或 NUL 字节");
+    if raw_str.is_empty() || raw_str.contains('\0') || raw_str.chars().any(|c| c.is_control()) {
+        bail!("更新包包含非法空路径、NUL 字节或控制字符");
     }
     if raw_str.starts_with('/') || raw_str.starts_with('\\') {
         bail!("更新包包含非法绝对路径: {}", raw_str);
@@ -72,8 +73,13 @@ fn extract_tar_gz_safely(
     let gz = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(gz);
     let mut total_extracted = 0u64;
+    let mut entry_count = 0usize;
 
     for entry_res in archive.entries().context("读取 tar.gz 更新包条目失败")? {
+        entry_count += 1;
+        if entry_count > MAX_ARCHIVE_ENTRIES {
+            bail!("更新包条目数量超过上限 {}", MAX_ARCHIVE_ENTRIES);
+        }
         let entry = entry_res.context("解析 tar.gz 条目失败")?;
         let entry_type = entry.header().entry_type();
         if entry_type.is_symlink() || entry_type.is_hard_link() {
@@ -115,6 +121,9 @@ fn extract_zip_safely(archive_path: &Path, extract_dir: &Path, max_total_bytes: 
     let file = std::fs::File::open(archive_path)
         .with_context(|| format!("打开 zip 更新包失败: {}", archive_path.display()))?;
     let mut archive = zip::ZipArchive::new(file).context("解析 zip 更新包失败")?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        bail!("更新包条目数量超过上限 {}", MAX_ARCHIVE_ENTRIES);
+    }
     let mut total_extracted = 0u64;
 
     for idx in 0..archive.len() {
@@ -161,6 +170,14 @@ pub(crate) fn extract_binary_from_archive_with_limit(
     binary_name: &str,
     max_output_bytes: u64,
 ) -> Result<PathBuf> {
+    if binary_name.is_empty()
+        || binary_name == "."
+        || binary_name == ".."
+        || binary_name.contains(['/', '\\', '\0'])
+        || binary_name.chars().any(|c| c.is_control())
+    {
+        bail!("无效的目标可执行文件名: {}", binary_name);
+    }
     std::fs::create_dir_all(extract_dir)?;
     let archive_name = archive_path
         .file_name()

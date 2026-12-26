@@ -552,3 +552,158 @@ async fn test_apply_native_binary_update_with_cancel_error_paths() {
     .expect_err("checksum mismatch must fail");
     assert!(err.to_string().contains("SHA-256 校验失败"));
 }
+
+#[tokio::test]
+async fn test_updater_hardening_asset_name_fail_fast_checksum_and_partial_download_cleanup() {
+    use axum::routing::get;
+    use axum::Router;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let asset_hits = Arc::new(AtomicUsize::new(0));
+    let asset_hits_c = Arc::clone(&asset_hits);
+    let app = Router::new()
+        .route(
+            "/sums-missing",
+            get(|| async {
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.tar.gz\n"
+            }),
+        )
+        .route(
+            "/asset-hit",
+            get(move || {
+                let hits = Arc::clone(&asset_hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    vec![b'x'; 256]
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let policy = OutboundPolicy::from_options(false, &[]);
+
+    for bad_name in [
+        "../evil.tar.gz",
+        "dir/evil.tar.gz",
+        r"dir\evil.tar.gz",
+        "evil\0.tar.gz",
+        "evil\n.tar.gz",
+    ] {
+        let err = apply_native_binary_update_with_cancel(
+            &client,
+            &policy,
+            BinaryUpdateSpec {
+                asset_name: bad_name,
+                asset_url: &format!("http://{}/asset-hit", addr),
+                checksums_url: &format!("http://{}/sums-missing", addr),
+                binary_name: "strmflow",
+            },
+            None,
+        )
+        .await
+        .expect_err("traversal or control-char asset_name must be rejected");
+        assert!(err.to_string().contains("无效的更新包文件名"));
+    }
+
+    // Missing checksum entry must fail fast before requesting the archive URL.
+    let err = apply_native_binary_update_with_cancel(
+        &client,
+        &policy,
+        BinaryUpdateSpec {
+            asset_name: "strmflow-test.tar.gz",
+            asset_url: &format!("http://{}/asset-hit", addr),
+            checksums_url: &format!("http://{}/sums-missing", addr),
+            binary_name: "strmflow",
+        },
+        None,
+    )
+    .await
+    .expect_err("missing checksum entry must fail");
+    assert!(err.to_string().contains("SHA256SUMS.txt 中未找到"));
+    assert_eq!(
+        asset_hits.load(Ordering::SeqCst),
+        0,
+        "archive endpoint must not be fetched when SHA256SUMS.txt lacks the asset"
+    );
+
+    // Partial download file must be removed when size limit is exceeded.
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("partial.tar.gz");
+    let resp = client
+        .get(format!("http://{}/asset-hit", addr))
+        .send()
+        .await
+        .unwrap();
+    let err = download_file_with_sha256(resp, &dest, 64, "test archive")
+        .await
+        .expect_err("oversized download must fail");
+    assert!(err.to_string().contains("超过上限"));
+    assert!(!dest.exists(), "partial download file must be cleaned up");
+}
+
+#[test]
+fn test_updater_hardening_archive_entry_cap_invalid_binary_name_and_symlink_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tar_path = tmp.path().join("many.tar.gz");
+    {
+        let file = std::fs::File::create(&tar_path).unwrap();
+        let gz = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        let mut builder = tar::Builder::new(gz);
+        for i in 0..1030 {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(0);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, format!("f_{}.txt", i), std::io::empty())
+                .unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+
+    let extract_dir = tmp.path().join("extract");
+    let err = extract_binary_from_archive_with_limit(&tar_path, &extract_dir, "strmflow", 1024)
+        .expect_err("archive exceeding entry cap must be rejected");
+    assert!(err.to_string().contains("条目数量超过上限"));
+
+    for bad_bin in ["", ".", "..", "../evil", "a/b", "bad\nbin"] {
+        let err = extract_binary_from_archive_with_limit(&tar_path, &extract_dir, bad_bin, 1024)
+            .expect_err("invalid binary_name must be rejected");
+        assert!(err.to_string().contains("无效的目标可执行文件名"));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let target_exe = tmp.path().join("strmflow");
+        let outside = tmp.path().join("outside");
+        std::fs::write(&target_exe, b"old").unwrap();
+        std::fs::write(&outside, b"external").unwrap();
+        let backup = backup_path_for(&target_exe).unwrap();
+        symlink(&outside, &backup).unwrap();
+
+        let err = restore_backup_executable(&target_exe)
+            .expect_err("symlink .bak must be refused by restore_backup_executable");
+        assert!(err.to_string().contains("拒绝回滚"));
+        assert_eq!(std::fs::read(&target_exe).unwrap(), b"old");
+
+        // copy_reader_to_synced_file must unlink a pre-existing symlink rather than writing through it.
+        let staged = tmp.path().join("staged_link");
+        symlink(&outside, &staged).unwrap();
+        let mut src = std::io::Cursor::new(b"new-binary");
+        copy_reader_to_synced_file(&mut src, &staged).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"external");
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new-binary");
+        assert!(!std::fs::symlink_metadata(&staged)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+}

@@ -30,6 +30,10 @@ pub fn is_access_denied_error(msg: &str) -> bool {
     msg.starts_with(ACCESS_DENIED_PREFIX)
 }
 
+fn is_bidi_control_char(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 pub fn validate_single_name(name: &str) -> Result<String> {
     let trimmed = name.trim();
     if trimmed.is_empty()
@@ -38,6 +42,9 @@ pub fn validate_single_name(name: &str) -> Result<String> {
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains('\0')
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || is_bidi_control_char(c))
     {
         bail!("文件名 '{}' 不合法（不能包含路径分隔符或为空）", name);
     }

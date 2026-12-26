@@ -123,7 +123,35 @@ fn is_protected_windows_path_str(display_slash: &str) -> bool {
     false
 }
 
+fn is_windows_device_or_nt_namespace(p: &Path) -> bool {
+    let raw = p.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let slash = trimmed.replace('\\', "/");
+    let lower = slash.to_ascii_lowercase();
+    if lower == "/??" || lower.starts_with("/??/") {
+        return true;
+    }
+    if let Some(rest) = lower
+        .strip_prefix("//?/")
+        .or_else(|| lower.strip_prefix("//./"))
+    {
+        return rest == "globalroot"
+            || rest.starts_with("globalroot/")
+            || rest.starts_with("volume{")
+            || rest.starts_with("physicaldrive")
+            || rest == "pipe"
+            || rest.starts_with("pipe/");
+    }
+    false
+}
+
 fn is_protected_display_str(p: &Path) -> bool {
+    if is_windows_device_or_nt_namespace(p) {
+        return true;
+    }
     let s = path_to_display_slash(p);
     let norm_str = s.trim().trim_end_matches('/');
     norm_str.is_empty() || norm_str == "/" || is_protected_windows_path_str(&s)

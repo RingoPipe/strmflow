@@ -65,8 +65,10 @@ where
 /// Restores `<target_exe>.bak` back onto `target_exe` after a failed swap or restart.
 pub fn restore_backup_executable(target_exe: &Path) -> Result<()> {
     let backup = backup_path_for(target_exe)?;
-    if !backup.exists() {
-        bail!("未找到可回滚的备份文件: {}", backup.display());
+    let meta = std::fs::symlink_metadata(&backup)
+        .map_err(|_| anyhow!("未找到可回滚的备份文件: {}", backup.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        bail!("拒绝回滚非常规备份文件或符号链接: {}", backup.display());
     }
     #[cfg(unix)]
     {

@@ -6,6 +6,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(super) const DISK_LOG_WARN_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_DAILY_LOG_ROTATIONS: u64 = 10_000;
+
+fn is_safe_log_date_segment(date: &str) -> bool {
+    !date.is_empty()
+        && date.len() <= 32
+        && date
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct LogWriteEntry {
@@ -114,15 +123,23 @@ pub(super) fn flush_and_drop_log_writer<W: Write>(
     }
 }
 
-fn next_rotation_path(log_dir: &Path, date: &str) -> PathBuf {
-    let mut idx = 1u64;
-    loop {
+fn next_rotation_path_with_limit(
+    log_dir: &Path,
+    date: &str,
+    max_rotations: u64,
+) -> Option<PathBuf> {
+    let limit = max_rotations.max(1);
+    for idx in 1..=limit {
         let candidate = log_dir.join(format!("strmflow-{}.{}.log", date, idx));
-        if !candidate.exists() {
-            return candidate;
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return Some(candidate);
         }
-        idx = idx.saturating_add(1);
     }
+    None
+}
+
+fn next_rotation_path(log_dir: &Path, date: &str) -> Option<PathBuf> {
+    next_rotation_path_with_limit(log_dir, date, MAX_DAILY_LOG_ROTATIONS)
 }
 
 pub(super) fn open_daily_log_file(
@@ -130,6 +147,14 @@ pub(super) fn open_daily_log_file(
     date: &str,
     tracker: &DiskLogErrorTracker,
 ) -> Option<OpenLogFile> {
+    if !is_safe_log_date_segment(date) {
+        let err = std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing disk log write because date segment is invalid",
+        );
+        tracker.record_error("invalid_date", log_dir, &err);
+        return None;
+    }
     let clean_dir = crate::path_confinement::strip_trailing_separators(log_dir);
     if std::fs::symlink_metadata(&clean_dir).is_ok_and(|m| m.file_type().is_symlink()) {
         let err = std::io::Error::new(
@@ -205,10 +230,17 @@ pub(crate) fn write_log_entry_buffered_with_tracker(
     if should_rotate {
         flush_and_drop_log_writer(state, tracker);
         let active_path = entry.log_dir.join(format!("strmflow-{}.log", entry.date));
-        if active_path.exists() {
-            let rotated_path = next_rotation_path(&entry.log_dir, &entry.date);
-            if let Err(err) = std::fs::rename(&active_path, &rotated_path) {
-                tracker.record_error("rename", &active_path, &err);
+        if std::fs::symlink_metadata(&active_path).is_ok_and(|m| m.file_type().is_file()) {
+            match next_rotation_path(&entry.log_dir, &entry.date) {
+                Some(rotated_path) => {
+                    if let Err(err) = std::fs::rename(&active_path, &rotated_path) {
+                        tracker.record_error("rename", &active_path, &err);
+                    }
+                }
+                None => {
+                    let err = std::io::Error::other("daily log rotation limit reached");
+                    tracker.record_error("rotate_limit", &active_path, &err);
+                }
             }
         }
         *state = open_daily_log_file(&entry.log_dir, &entry.date, tracker);
@@ -340,5 +372,43 @@ mod tests {
         let tracker = DiskLogErrorTracker::new(Arc::clone(&counter), DISK_LOG_WARN_INTERVAL);
         assert!(open_daily_log_file(&trailing, "2026-05-01", &tracker).is_none());
         assert_eq!(counter.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_open_daily_log_rejects_invalid_date_and_bounds_rotation_slots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_dir = tmp.path().join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        let counter = Arc::new(AtomicU64::new(0));
+        let tracker = DiskLogErrorTracker::new(Arc::clone(&counter), DISK_LOG_WARN_INTERVAL);
+
+        for bad_date in [
+            "",
+            "../escape",
+            "2026/05/01",
+            r"2026\05\01",
+            "2026-05-01\0",
+            "2026-05-01\n",
+            "2026-05-01.extra",
+        ] {
+            assert!(
+                open_daily_log_file(&log_dir, bad_date, &tracker).is_none(),
+                "expected invalid date {:?} to be rejected",
+                bad_date
+            );
+        }
+        assert_eq!(counter.load(Ordering::Relaxed), 7);
+
+        std::fs::write(log_dir.join("strmflow-2026-05-02.1.log"), "one").unwrap();
+        std::fs::write(log_dir.join("strmflow-2026-05-02.2.log"), "two").unwrap();
+        assert_eq!(
+            next_rotation_path_with_limit(&log_dir, "2026-05-02", 2),
+            None
+        );
+        assert_eq!(
+            next_rotation_path_with_limit(&log_dir, "2026-05-02", 3),
+            Some(log_dir.join("strmflow-2026-05-02.3.log"))
+        );
     }
 }

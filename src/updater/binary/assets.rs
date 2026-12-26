@@ -38,9 +38,8 @@ pub fn current_release_asset_spec() -> Option<(&'static [&'static str], &'static
     release_asset_spec_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
-/// Verifies a precomputed lowercase SHA-256 hex digest against the matching `filename` entry
-/// in `SHA256SUMS.txt`.
-pub(crate) fn verify_sha256_hex(sums_text: &str, filename: &str, actual_hex: &str) -> Result<()> {
+/// Looks up the expected lowercase SHA-256 hex digest for `filename` in `SHA256SUMS.txt`.
+pub(super) fn find_expected_sha256(sums_text: &str, filename: &str) -> Result<String> {
     let expected = sums_text.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
         let hash = parts.next()?.trim();
@@ -56,10 +55,16 @@ pub(crate) fn verify_sha256_hex(sums_text: &str, filename: &str, actual_hex: &st
         }
     });
 
-    let Some(expected_hex) = expected else {
-        bail!("SHA256SUMS.txt 中未找到 {} 的校验记录", filename);
-    };
+    match expected {
+        Some(expected_hex) => Ok(expected_hex),
+        None => bail!("SHA256SUMS.txt 中未找到 {} 的校验记录", filename),
+    }
+}
 
+/// Verifies a precomputed lowercase SHA-256 hex digest against the matching `filename` entry
+/// in `SHA256SUMS.txt`.
+pub(crate) fn verify_sha256_hex(sums_text: &str, filename: &str, actual_hex: &str) -> Result<()> {
+    let expected_hex = find_expected_sha256(sums_text, filename)?;
     let normalized_actual = actual_hex.trim().to_ascii_lowercase();
     if normalized_actual != expected_hex {
         bail!(

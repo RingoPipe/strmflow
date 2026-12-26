@@ -55,12 +55,26 @@ pub(super) fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
     }
 }
 
+fn has_windows_drive_root_prefix(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    b.len() >= 2
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b.len() == 2 || b[2] == b'/' || b[2] == b'\\')
+}
+
 pub(super) fn sanitize_rel_for_windows(raw: &str) -> Result<String> {
     if raw.contains('\0') {
         bail!("相对路径包含空字符 (NUL)");
     }
+    if raw.chars().any(|c| c.is_control()) {
+        bail!("相对路径包含非法控制字符：'{}'", raw);
+    }
     if raw.starts_with('/') || raw.starts_with('\\') {
         bail!("相对路径不能为绝对路径：'{}'", raw);
+    }
+    if has_windows_drive_root_prefix(raw) {
+        bail!("相对路径包含非法前缀组件：'{}'", raw);
     }
     let normalized: Cow<'_, str> = if raw.contains('\\') {
         Cow::Owned(raw.replace('\\', "/"))
@@ -89,6 +103,9 @@ pub(super) fn validate_and_split_rel<'a>(
 ) -> Result<Vec<&'a str>> {
     if raw.contains('\0') {
         bail!("相对路径包含空字符 (NUL)");
+    }
+    if raw.chars().any(|c| c.is_control()) {
+        bail!("相对路径包含非法控制字符：'{}'", raw);
     }
     if raw.starts_with('/') || raw.starts_with('\\') {
         bail!("相对路径不能为绝对路径：'{}'", raw);

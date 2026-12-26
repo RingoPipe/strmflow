@@ -101,40 +101,48 @@ pub(super) async fn download_file_with_sha256_cancellable(
     let mut file = tokio::fs::File::create(dest_path)
         .await
         .with_context(|| format!("创建临时下载文件失败: {}", dest_path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut total_bytes = 0u64;
-    let mut stream = resp.bytes_stream();
-    loop {
-        let next = tokio::select! {
-            biased;
-            () = wait_shutdown_signal(shutdown_rx) => {
-                bail!("服务正在关闭，已取消下载 {}", label);
+    let download_res: Result<String> = async {
+        let mut hasher = Sha256::new();
+        let mut total_bytes = 0u64;
+        let mut stream = resp.bytes_stream();
+        loop {
+            let next = tokio::select! {
+                biased;
+                () = wait_shutdown_signal(shutdown_rx) => {
+                    bail!("服务正在关闭，已取消下载 {}", label);
+                }
+                chunk = stream.next() => chunk,
+            };
+            let Some(chunk) = next else {
+                break;
+            };
+            let chunk = chunk.map_err(|e| {
+                super::super::format_request_error(&format!("读取 {} 数据失败", label), e)
+            })?;
+            let next_total = total_bytes
+                .checked_add(chunk.len() as u64)
+                .ok_or_else(|| anyhow!("{} 大小计算溢出", label))?;
+            if next_total > max_bytes {
+                bail!("{} 大小超过上限 {} 字节", label, max_bytes);
             }
-            chunk = stream.next() => chunk,
-        };
-        let Some(chunk) = next else {
-            break;
-        };
-        let chunk = chunk.map_err(|e| {
-            super::super::format_request_error(&format!("读取 {} 数据失败", label), e)
-        })?;
-        let next_total = total_bytes
-            .checked_add(chunk.len() as u64)
-            .ok_or_else(|| anyhow!("{} 大小计算溢出", label))?;
-        if next_total > max_bytes {
-            bail!("{} 大小超过上限 {} 字节", label, max_bytes);
+            hasher.update(&chunk);
+            file.write_all(&chunk)
+                .await
+                .with_context(|| format!("写入临时下载文件失败: {}", dest_path.display()))?;
+            total_bytes = next_total;
         }
-        hasher.update(&chunk);
-        file.write_all(&chunk)
+        file.flush()
             .await
-            .with_context(|| format!("写入临时下载文件失败: {}", dest_path.display()))?;
-        total_bytes = next_total;
+            .with_context(|| format!("刷新临时下载文件失败: {}", dest_path.display()))?;
+        file.sync_all()
+            .await
+            .with_context(|| format!("同步临时下载文件失败: {}", dest_path.display()))?;
+        Ok(format!("{:x}", hasher.finalize()))
     }
-    file.flush()
-        .await
-        .with_context(|| format!("刷新临时下载文件失败: {}", dest_path.display()))?;
-    file.sync_all()
-        .await
-        .with_context(|| format!("同步临时下载文件失败: {}", dest_path.display()))?;
-    Ok(format!("{:x}", hasher.finalize()))
+    .await;
+    drop(file);
+    if download_res.is_err() {
+        let _ = tokio::fs::remove_file(dest_path).await;
+    }
+    download_res
 }

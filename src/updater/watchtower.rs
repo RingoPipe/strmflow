@@ -29,7 +29,10 @@ pub(super) async fn trigger_watchtower_update(cfg: &AppConfig) -> Result<String>
     if !token.is_empty() {
         req = req.header("Authorization", format!("Bearer {}", token));
     }
-    let resp = req.send().await.context("调用 Watchtower 更新接口失败")?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| super::client::format_request_error("调用 Watchtower 更新接口失败", e))?;
     if !resp.status().is_success() {
         bail!("Watchtower 返回异常状态 HTTP {}", resp.status().as_u16());
     }
