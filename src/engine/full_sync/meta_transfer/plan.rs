@@ -131,10 +131,16 @@ pub(in crate::engine::full_sync) async fn snapshot_pending_meta_dl_parents(
         .map(|item| item.dst.parent().map(Path::to_path_buf))
         .collect();
     let existing_flags = tokio::task::spawn_blocking(move || {
+        let mut dir_cache: std::collections::HashMap<PathBuf, bool> =
+            std::collections::HashMap::new();
         parents
             .into_iter()
             .map(|parent_opt| {
-                parent_opt.is_some_and(|p| crate::path_utils::to_windows_io_path(&p).is_dir())
+                parent_opt.is_some_and(|p| {
+                    *dir_cache
+                        .entry(p)
+                        .or_insert_with_key(|k| crate::path_utils::to_windows_io_path(k).is_dir())
+                })
             })
             .collect::<Vec<bool>>()
     })

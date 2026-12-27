@@ -77,10 +77,14 @@ fn build_oversized_meta_downloads(
     let mut failed_items = Vec::new();
     for item in to_download {
         let dst_path = PathBuf::from(&item.dst_path);
-        let within_root = task_strm_roots
-            .iter()
-            .any(|r| !r.as_os_str().is_empty() && dst_path.starts_with(r))
-            || (!base_strm_root.as_os_str().is_empty() && dst_path.starts_with(base_strm_root));
+        let has_parent_traversal = dst_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+        let within_root = !has_parent_traversal
+            && (task_strm_roots
+                .iter()
+                .any(|r| crate::path_utils::path_strictly_within(&dst_path, r))
+                || crate::path_utils::path_strictly_within(&dst_path, base_strm_root));
         if !within_root {
             stats.errors.push(format!(
                 "{}: 目标路径超出任务输出目录，已拒绝下载",
@@ -170,7 +174,9 @@ async fn finalize_oversized_meta_approval(
     if failed_items.is_empty() {
         let _ = coord.db.take_pending_approval(&batch.id).await?;
     } else {
-        let total_bytes: i64 = failed_items.iter().map(|i| i.file_size.max(0)).sum();
+        let total_bytes: i64 = failed_items
+            .iter()
+            .fold(0i64, |acc, i| acc.saturating_add(i.file_size.max(0)));
         let limit_mb = failed_items
             .first()
             .map_or(task.max_meta_size_mb, |i| i.limit_mb);
@@ -372,13 +378,19 @@ mod tests {
             &base_root.join("Show/poster.jpg"),
         );
         let outside = make_item("bad", "d2", "escape.jpg", Path::new("/other/escape.jpg"));
+        let traversal = make_item(
+            "trav",
+            "d2",
+            "../escape.jpg",
+            Path::new("/media/strm/../escape.jpg"),
+        );
 
         let mut stats = SyncExecutionStats::default();
         let (pending_dls, dl_items, failed_items) = build_oversized_meta_downloads(
             &task,
             &roots,
             &base_root,
-            vec![inside, outside],
+            vec![inside, outside, traversal],
             &mut stats,
         );
 
@@ -386,9 +398,11 @@ mod tests {
         assert_eq!(pending_dls[0].node.drive_id, "task-drive");
         assert_eq!(pending_dls[0].node.name, "poster.jpg");
         assert_eq!(dl_items.len(), 1);
-        assert_eq!(failed_items.len(), 1);
+        assert_eq!(failed_items.len(), 2);
         assert_eq!(failed_items[0].item_key, "bad");
-        assert_eq!(stats.errors.len(), 1);
+        assert_eq!(failed_items[1].item_key, "trav");
+        assert_eq!(stats.errors.len(), 2);
         assert!(stats.errors[0].contains("目标路径超出任务输出目录"));
+        assert!(stats.errors[1].contains("目标路径超出任务输出目录"));
     }
 }

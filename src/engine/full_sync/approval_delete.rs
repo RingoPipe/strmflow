@@ -178,7 +178,11 @@ async fn run_delete_approval_blocking(
             None
         } else if let Some(ref task) = live_task {
             match preloaded_cloud_subtrees {
-                Some(subtrees) => Some(build_approval_live_snapshot_from_cloud(task, subtrees)?),
+                Some(subtrees) => Some(build_approval_live_snapshot_from_cloud(
+                    task,
+                    subtrees,
+                    &job_ctrl_bg,
+                )?),
                 None => Some(build_approval_live_snapshot_from_local(task, &job_ctrl_bg)?),
             }
         } else {
@@ -224,6 +228,7 @@ async fn run_delete_approval_blocking(
             clean_empty_folders,
             direct_folder_delete_fastpath,
             live_snapshot,
+            job_ctrl: Some(job_ctrl_bg),
         })
     })
     .await

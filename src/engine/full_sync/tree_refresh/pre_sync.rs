@@ -4,10 +4,17 @@ use crate::engine::tree_pull::TreeRebuildOutcome;
 use crate::engine::SyncCoordinator;
 use crate::job_control::JobControl;
 use crate::models::{DriveRecord, SyncTask, SyncTriggerMode};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use std::sync::Arc;
 
-async fn peek_dry_run_tree_staleness(coord: &SyncCoordinator, drv: &DriveRecord) -> Option<String> {
+async fn peek_dry_run_tree_staleness(
+    coord: &SyncCoordinator,
+    drv: &DriveRecord,
+    task_ctrl: &JobControl,
+) -> Option<String> {
+    if task_ctrl.is_cancelled() {
+        return None;
+    }
     let watch_aid = drv.effective_watch_account_id().to_string();
     let primary_aid = drv.account_id.clone();
     let peek_acc = coord
@@ -22,19 +29,21 @@ async fn peek_dry_run_tree_staleness(coord: &SyncCoordinator, drv: &DriveRecord)
         .await
         .ok()
         .flatten()?;
-    match coord
-        .gdrive
-        .drive()
-        .fetch_incremental_changes_with_progress(
-            &peek_acc,
-            &drv.drive_id,
-            drv.is_team_drive,
-            &drv.start_page_token,
-            Some(3),
-            |_, _| {},
-        )
-        .await
-    {
+    let drive = coord.gdrive.drive();
+    let fetch_fut = drive.fetch_incremental_changes_with_progress(
+        &peek_acc,
+        &drv.drive_id,
+        drv.is_team_drive,
+        &drv.start_page_token,
+        Some(3),
+        |_, _| {},
+    );
+    let fetch_res = tokio::select! {
+        biased;
+        _ = task_ctrl.cancelled() => return None,
+        res = fetch_fut => res,
+    };
+    match fetch_res {
         Ok((_, raw_pending)) if !raw_pending.is_empty() => Some(format!(
             "[目录树提示] 云端尚有 {} 条未追平变更；正式执行「树同步」前会自动先增量追平至最新",
             raw_pending.len()
@@ -96,6 +105,10 @@ async fn catchup_or_heal_tree_before_sync(
     };
 
     let es = e.to_string();
+    if task_ctrl.is_cancelled() || es.contains("任务已取消") || es.contains("已手动停止")
+    {
+        bail!("任务已取消");
+    }
     if es.contains("INCREMENTAL_BACKLOG_OVERFLOW") {
         coord.emit_log(
             "WARN",
@@ -171,6 +184,9 @@ pub(in crate::engine::full_sync) async fn prepare_pre_sync_tree_state(
     task_job_id: &str,
     task_ctrl: &Arc<JobControl>,
 ) -> Result<PreSyncTreeState> {
+    if task_ctrl.is_cancelled() {
+        bail!("任务已取消");
+    }
     let mut pre_sync_tree_notice = None;
     let mut deferred_tree_outcome = None;
 
@@ -238,7 +254,8 @@ pub(in crate::engine::full_sync) async fn prepare_pre_sync_tree_state(
                     catchup_or_heal_tree_before_sync(coord, task, &drv, task_job_id, task_ctrl)
                         .await?;
             } else if !drv.start_page_token.trim().is_empty() {
-                pre_sync_tree_notice = peek_dry_run_tree_staleness(coord, &drv).await;
+                pre_sync_tree_notice =
+                    peek_dry_run_tree_staleness(coord, &drv, task_ctrl.as_ref()).await;
             }
         }
     }

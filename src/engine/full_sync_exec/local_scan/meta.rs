@@ -9,6 +9,7 @@ pub(super) fn reconcile_full_local_meta_file(
     ctx: &LocalScanCtx,
     rel_path: &str,
     entry: &walkdir::DirEntry,
+    src_md: Option<&walkdir::Metadata>,
     fsize: i64,
     out: &mut FullLocalScanOutcome,
 ) -> Result<bool> {
@@ -26,9 +27,7 @@ pub(super) fn reconcile_full_local_meta_file(
     let same = dst_md
         .as_ref()
         .is_some_and(|md| i64::try_from(md.len()).unwrap_or(i64::MAX) == fsize);
-    let src_mtime = entry
-        .metadata()
-        .ok()
+    let src_mtime = src_md
         .and_then(|md| md.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -61,7 +60,17 @@ pub(super) fn reconcile_full_local_meta_file(
             }
         }
         if !ctx.dry_run {
-            crate::path_utils::atomic_copy_file(entry.path(), &dst_meta, None)?;
+            if let Err(err) = crate::path_utils::atomic_copy_file(
+                entry.path(),
+                &dst_meta,
+                Some(ctx.ctrl.as_ref()),
+            ) {
+                if ctx.ctrl.is_cancelled() {
+                    out.was_cancelled = true;
+                    return Ok(false);
+                }
+                return Err(err);
+            }
         }
         return Ok(true);
     }

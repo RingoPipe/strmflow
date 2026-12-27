@@ -49,19 +49,32 @@ async fn classify_local_only_metadata_filters_missing_and_builds_parent_paths() 
         ]
     };
 
-    let classified = classify_local_only_metadata(&task, &rules, true, make_items())
+    let ctrl = Arc::new(JobControl::new());
+    let classified = classify_local_only_metadata(&task, &rules, true, &ctrl, make_items())
         .await
         .expect("classify with drive");
+    assert!(!classified.cancelled);
     assert!(classified.local_metas_to_delete.is_empty());
     assert_eq!(classified.upload_candidates.len(), 2);
     assert_eq!(classified.upload_candidates[0].1, "/media/");
     assert_eq!(classified.upload_candidates[1].1, "/media/season");
 
-    let without_drive = classify_local_only_metadata(&task, &rules, false, make_items())
+    let without_drive = classify_local_only_metadata(&task, &rules, false, &ctrl, make_items())
         .await
         .expect("classify without drive");
+    assert!(!without_drive.cancelled);
     assert!(without_drive.upload_candidates.is_empty());
     assert!(without_drive.local_metas_to_delete.is_empty());
+
+    let cancelled_ctrl = Arc::new(JobControl::new());
+    cancelled_ctrl.cancel();
+    let cancelled =
+        classify_local_only_metadata(&task, &rules, true, &cancelled_ctrl, make_items())
+            .await
+            .expect("classify cancelled");
+    assert!(cancelled.cancelled);
+    assert!(cancelled.upload_candidates.is_empty());
+    assert!(cancelled.local_metas_to_delete.is_empty());
 }
 
 #[tokio::test]
@@ -73,11 +86,13 @@ async fn delete_or_defer_respects_dry_run_and_circuit_breaker() {
     std::fs::write(&remove_file, b"b").expect("write remove");
 
     let task = SyncTask::default();
+    let ctrl = Arc::new(JobControl::new());
     let mut state = FullSyncRunState::new(&task, "full", true, None);
     let mut pending = None;
 
     delete_or_defer_local_only_metas(
         true,
+        &ctrl,
         vec![(keep_file.clone(), "dry.nfo".into())],
         &mut pending,
         &mut state,
@@ -92,6 +107,7 @@ async fn delete_or_defer_respects_dry_run_and_circuit_breaker() {
     let mut cb_pending = Some((PendingApprovalBatch::default(), CircuitBreakerReason::Ratio));
     delete_or_defer_local_only_metas(
         false,
+        &ctrl,
         vec![(keep_file.clone(), "dry.nfo".into())],
         &mut cb_pending,
         &mut cb_state,
@@ -109,9 +125,26 @@ async fn delete_or_defer_respects_dry_run_and_circuit_breaker() {
         1
     );
 
+    let cancelled_ctrl = Arc::new(JobControl::new());
+    cancelled_ctrl.cancel();
+    let mut cancelled_state = FullSyncRunState::new(&task, "full", false, None);
+    delete_or_defer_local_only_metas(
+        false,
+        &cancelled_ctrl,
+        vec![(remove_file.clone(), "real.nfo".into())],
+        &mut pending,
+        &mut cancelled_state,
+    )
+    .await
+    .expect("cancelled delete");
+    assert!(cancelled_state.was_cancelled);
+    assert!(remove_file.exists());
+    assert_eq!(cancelled_state.stats.meta_deleted_or_gc, 0);
+
     let mut real_state = FullSyncRunState::new(&task, "full", false, None);
     delete_or_defer_local_only_metas(
         false,
+        &ctrl,
         vec![(remove_file.clone(), "real.nfo".into())],
         &mut pending,
         &mut real_state,
