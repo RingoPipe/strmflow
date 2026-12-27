@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type React from 'react';
 
 export interface SegmentedOption<T extends string> {
@@ -26,7 +26,33 @@ export function SegmentedControl<T extends string>({
 }: SegmentedControlProps<T>) {
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   buttonRefs.current.length = options.length;
-  const padCls = size === 'xs' ? 'px-2 py-1 text-[11.5px]' : 'px-2.5 py-1 text-xs';
+  const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null);
+
+  const isXs = size === 'xs';
+  const containerSizeCls = isXs ? 'h-7 max-lg:h-11 p-[2px]' : 'h-8 max-lg:h-11 p-[3px]';
+  const thumbInsetCls = isXs
+    ? 'top-[2px] bottom-[2px] rounded-[6px]'
+    : 'top-[3px] bottom-[3px] rounded-[5px]';
+  const buttonSizeCls = isXs ? 'px-2 text-[11.5px] rounded-[6px]' : 'px-2.5 text-xs rounded-[5px]';
+
+  const activeIdx = options.findIndex((opt) => opt.value === value);
+
+  useLayoutEffect(() => {
+    const activeBtn = activeIdx >= 0 ? buttonRefs.current[activeIdx] : null;
+    if (!activeBtn) {
+      setIndicator(null);
+      return;
+    }
+    const nextLeft = activeBtn.offsetLeft;
+    const nextWidth = activeBtn.offsetWidth;
+    if (nextWidth > 0) {
+      setIndicator((prev) =>
+        prev && prev.left === nextLeft && prev.width === nextWidth
+          ? prev
+          : { left: nextLeft, width: nextWidth }
+      );
+    }
+  }, [activeIdx, options.length, size]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (options.length <= 1 || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -53,8 +79,18 @@ export function SegmentedControl<T extends string>({
     <div
       role="group"
       aria-label={ariaLabel}
-      className={`inline-flex items-center rounded-lg border border-border-default bg-surface-subtle p-0.5 ${className}`.trim()}
+      className={`relative inline-flex items-center rounded-lg border border-border-default bg-surface-subtle shrink-0 ${containerSizeCls} ${className}`.trim()}
     >
+      {indicator && (
+        <span
+          aria-hidden="true"
+          style={{
+            width: `${indicator.width}px`,
+            transform: `translate3d(${indicator.left}px, 0, 0)`,
+          }}
+          className={`pointer-events-none absolute left-0 bg-surface-card dark:bg-surface-elevated shadow-card transition-[transform,width] duration-200 ease-[var(--ease-spring)] ${thumbInsetCls}`}
+        />
+      )}
       {options.map((opt, idx) => {
         const active = opt.value === value;
         return (
@@ -67,15 +103,17 @@ export function SegmentedControl<T extends string>({
             aria-pressed={active}
             onClick={() => onChange(opt.value)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={`inline-flex items-center gap-1.5 rounded-[6px] font-medium transition-[color,background-color,box-shadow] duration-150 whitespace-nowrap ${padCls} ${
+            className={`relative z-10 inline-flex items-center justify-center gap-1.5 h-full leading-none font-medium transition-colors duration-150 whitespace-nowrap ${buttonSizeCls} ${
               active
-                ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
+                ? indicator
+                  ? 'text-ink-primary'
+                  : 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
                 : 'text-ink-secondary hover:text-ink-primary'
             }`}
           >
-            <span>{opt.label}</span>
+            <span className="inline-flex items-center gap-1.5">{opt.label}</span>
             {opt.badge !== undefined && (
-              <span className="font-mono text-[10.5px] text-ink-muted tabular-nums">
+              <span className="text-[10.5px] leading-none text-ink-muted tabular-nums">
                 {opt.badge}
               </span>
             )}

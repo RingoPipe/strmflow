@@ -4,7 +4,7 @@ import type { FmCompareStrmResp } from '../../../../types/filemanager';
 import { formatBytes } from '../../../../utils/format';
 import { PathDisplay } from '../../../ui/PathDisplay';
 import { TabPanel, UnderlineTabs } from '../../../ui/UnderlineTabs';
-import { btnDangerCls, btnPrimaryCls } from '../../../ui/styles';
+import { btnDangerToolbarCls, btnPrimaryCls } from '../../../ui/styles';
 import type { CompareStrmTab } from './useCompareStrmModal';
 
 export function CompareStrmResultsPanel({
@@ -55,7 +55,7 @@ export function CompareStrmResultsPanel({
               type="button"
               disabled={fixing}
               onClick={onDeleteOrphans}
-              className={btnDangerCls}
+              className={btnDangerToolbarCls}
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               清理全部孤儿

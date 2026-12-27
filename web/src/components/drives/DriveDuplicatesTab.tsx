@@ -123,7 +123,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
             className={`text-left rounded-lg border bg-surface-card px-3 py-2 transition-colors ${
               dupFilter === 'dir_duplicate'
                 ? 'border-ink-primary bg-surface-subtle sf-row-selected'
-                : 'border-border-subtle hover:border-border-strong'
+                : 'border-border-default hover:border-border-strong'
             }`}
           >
             <div className="text-[11px] text-ink-muted">同名目录（优先合并）</div>
@@ -153,11 +153,11 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
             className={`text-left rounded-lg border bg-surface-card px-3 py-2 transition-colors ${
               dupFilter === 'file_size_mismatch'
                 ? 'border-ink-primary bg-surface-subtle sf-row-selected'
-                : 'border-border-default hover:border-rose-400'
+                : 'border-border-default hover:border-border-danger'
             }`}
           >
             <div className="text-[11px] text-ink-muted">同名但大小不同</div>
-            <div className="mt-0.5 font-mono tabular-nums text-lg font-semibold text-rose-600 dark:text-rose-400">
+            <div className="mt-0.5 font-mono tabular-nums text-lg font-semibold text-ink-danger">
               {dupSummary.duplicate_file_mismatch_groups}
             </div>
           </button>
@@ -178,13 +178,13 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           </button>
           <div className="rounded-lg border border-border-default bg-surface-card px-3 py-2">
             <div className="text-[11px] text-ink-muted">全盘 0B 空文件</div>
-            <div className="mt-0.5 font-mono tabular-nums text-lg font-semibold text-slate-700 dark:text-zinc-200">
+            <div className="mt-0.5 font-mono tabular-nums text-lg font-semibold text-ink-primary">
               {dupSummary.standalone_zero_byte_files}
             </div>
           </div>
           <div className="rounded-lg border border-border-default bg-surface-card px-3 py-2">
             <div className="text-[11px] text-ink-muted">全盘空目录</div>
-            <div className="mt-0.5 font-mono tabular-nums text-lg font-semibold text-slate-700 dark:text-zinc-200">
+            <div className="mt-0.5 font-mono tabular-nums text-lg font-semibold text-ink-primary">
               {dupSummary.empty_dirs}
             </div>
           </div>

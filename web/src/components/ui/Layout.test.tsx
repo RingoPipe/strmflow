@@ -66,7 +66,7 @@ describe('Layout (Toolbar & Panel)', () => {
     expect(screen.getByText('3 / 8')).toBeInTheDocument();
     expect(screen.getByText('紧凑内容').parentElement).toHaveClass(
       'overflow-hidden',
-      'rounded-b-xl'
+      'rounded-b-[11px]'
     );
 
     rerender(
@@ -88,7 +88,7 @@ describe('Layout (Toolbar & Panel)', () => {
     expect(container.firstElementChild?.tagName).toBe('DIV');
     expect(screen.getByText('纯内容卡片').parentElement).toHaveClass(
       'overflow-hidden',
-      'rounded-xl'
+      'rounded-[11px]'
     );
 
     rerender(

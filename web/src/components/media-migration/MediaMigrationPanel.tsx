@@ -25,7 +25,10 @@ import {
 } from '../../stores/mediaCatalogStore';
 import { notify } from '../../stores/toastStore';
 import { PageHeader } from '../ui/PageHeader';
-import { UnderlineTabs } from '../ui/UnderlineTabs';
+import { FloatingActionDock } from '../ui/PrecisionPrimitives';
+import { SegmentedControl } from '../ui/SegmentedControl';
+import { TabPanel, UnderlineTabs } from '../ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { MigrationRulesTab } from './MigrationRulesTab';
 import { PosterWallCard } from './PosterWallCard';
 import { SeriesDetailDrawer } from './SeriesDetailDrawer';
@@ -59,6 +62,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
   const catalogItems = useMemo(() => catalog?.items ?? [], [catalog?.items]);
   const loading = Boolean(srcTaskId && loadingTaskId === srcTaskId);
 
+  const tabsId = useId();
   const srcSelectId = useId();
   const dstSelectId = useId();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -258,7 +262,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
   };
 
   return (
-    <div className="space-y-4 min-w-0 w-full max-w-full pb-20">
+    <div className="max-w-[1440px] mx-auto w-full space-y-4 min-w-0 pb-20">
       <PageHeader
         title="媒体迁移"
         description="基于本地多版本分桶与 TMDB 剧集组/Bangumi 官方基准的海报墙视图，支持整部、单季或单一版本无损归档与自动规则"
@@ -266,6 +270,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
 
       <UnderlineTabs
         ariaLabel="媒体迁移视图切换"
+        idPrefix={tabsId}
         active={subTab}
         onChange={setMediaSubTab}
         tabs={[
@@ -275,7 +280,11 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
       />
 
       {subTab === 'wall' ? (
-        <div className="space-y-4">
+        <TabPanel
+          id={`${tabsId}-panel-wall`}
+          labelledBy={`${tabsId}-tab-wall`}
+          className="space-y-4"
+        >
           <div className="rounded-xl border border-border-default surface-card p-3 space-y-2.5">
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="flex items-center gap-2 text-xs">
@@ -288,7 +297,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                   value={srcTaskId}
                   disabled={tasks.length === 0}
                   onChange={(e) => selectMediaSrcTask(e.target.value)}
-                  className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink-primary disabled:opacity-50"
+                  className="h-8 max-lg:h-11 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-xs max-lg:text-base leading-none font-medium text-ink-primary disabled:opacity-50"
                 >
                   {tasks.length === 0 ? (
                     <option value="">暂无可用同步任务</option>
@@ -312,7 +321,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                   value={dstTaskId}
                   disabled={tasks.length === 0}
                   onChange={(e) => selectMediaDstTask(e.target.value)}
-                  className="rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 py-1.5 text-xs font-medium text-ink-primary disabled:opacity-50"
+                  className="h-8 max-lg:h-11 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-xs max-lg:text-base leading-none font-medium text-ink-primary disabled:opacity-50"
                 >
                   <option value="">请选择目标任务...</option>
                   {tasks
@@ -336,43 +345,21 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                   value={search}
                   onChange={(e) => setMediaSearch(e.target.value)}
                   placeholder="搜索剧名 / 原名 / 目录..."
-                  className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle pl-8 pr-3 py-1.5 text-xs text-ink-primary"
+                  className="w-full h-8 max-lg:h-11 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle pl-8 pr-3 text-xs max-lg:text-base leading-none text-ink-primary"
                 />
               </div>
 
-              <div className="ml-auto flex items-center gap-2">
-                <div
-                  role="group"
-                  aria-label="海报墙密度"
-                  className="inline-flex rounded-lg border border-border-default bg-surface-subtle p-0.5 text-[11px]"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={density === 'compact'}
-                    onClick={() => setPosterWallDensity('compact')}
-                    className={cn(
-                      'rounded-md px-2 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
-                      density === 'compact'
-                        ? 'bg-surface-accent text-ink-accent'
-                        : 'text-ink-secondary hover:text-ink-primary'
-                    )}
-                  >
-                    紧凑
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={density === 'comfortable'}
-                    onClick={() => setPosterWallDensity('comfortable')}
-                    className={cn(
-                      'rounded-md px-2 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
-                      density === 'comfortable'
-                        ? 'bg-surface-accent text-ink-accent'
-                        : 'text-ink-secondary hover:text-ink-primary'
-                    )}
-                  >
-                    标准
-                  </button>
-                </div>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <SegmentedControl
+                  size="sm"
+                  ariaLabel="海报墙密度"
+                  value={density}
+                  onChange={setPosterWallDensity}
+                  options={[
+                    { value: 'compact', label: '紧凑' },
+                    { value: 'comfortable', label: '标准' },
+                  ]}
+                />
 
                 <button
                   type="button"
@@ -385,10 +372,10 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                     lastPendingCountRef.current = null;
                     void loadMediaCatalog(srcTaskId, true);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
+                  className="inline-flex items-center justify-center gap-1.5 h-8 max-lg:h-11 rounded-lg border border-control-border bg-surface-card px-3 text-xs leading-none font-medium text-ink-secondary hover:bg-surface-subtle hover:border-control-border-hover hover:text-ink-primary disabled:opacity-50 transition-colors"
                 >
                   <RefreshCw
-                    className={cn('w-3.5 h-3.5', loading && 'animate-spin')}
+                    className={cn('w-3.5 h-3.5 shrink-0', loading && 'animate-spin')}
                     aria-hidden="true"
                   />
                   刷新数据
@@ -409,7 +396,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                     aria-pressed={filter === opt.key}
                     onClick={() => setMediaFilter(opt.key)}
                     className={cn(
-                      'rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary',
+                      'inline-flex items-center justify-center h-7 max-lg:min-h-[44px] rounded-lg px-2.5 text-xs leading-none font-medium transition-colors',
                       filter === opt.key
                         ? 'bg-surface-accent text-ink-accent'
                         : 'bg-surface-subtle text-ink-secondary hover:text-ink-primary'
@@ -448,7 +435,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                     type="button"
                     aria-pressed={allFilteredSelected}
                     onClick={toggleSelectAllFiltered}
-                    className="inline-flex items-center gap-1 rounded px-1 text-xs font-medium text-ink-secondary hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
+                    className="inline-flex items-center gap-1 h-7 max-lg:min-h-[44px] rounded-md px-1.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-subtle transition-colors tabular-nums"
                   >
                     {allFilteredSelected ? (
                       <CheckSquare className="w-3.5 h-3.5 text-ink-success" aria-hidden="true" />
@@ -508,45 +495,41 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
             </div>
           )}
 
-          {selectedIds.length > 0 && (
-            <div
-              role="region"
-              aria-label="批量迁移操作栏"
-              className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 flex flex-wrap items-center gap-3 rounded-xl border border-border-strong surface-elevated px-4 py-2.5 backdrop-blur-md"
+          <FloatingActionDock visible={selectedIds.length > 0} label="批量迁移操作栏">
+            <span
+              aria-live="polite"
+              className="text-xs font-semibold text-ink-primary tabular-nums px-1"
             >
-              <span
-                aria-live="polite"
-                className="text-xs font-semibold text-ink-primary tabular-nums"
-              >
-                已选中 {selectedIds.length} 部条目
-              </span>
-              <button
-                type="button"
-                disabled={batchMigrating}
-                onClick={() => setSelectedIds([])}
-                className="rounded px-1 text-xs text-ink-muted hover:text-ink-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
-              >
-                清空
-              </button>
-              <button
-                type="button"
-                disabled={batchMigrating || !dstTaskId}
-                aria-busy={batchMigrating || undefined}
-                onClick={() => void handleBatchMigrate()}
-                className="sf-btn-primary inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
-              >
-                {batchMigrating ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <ArrowRightLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                一键批量无损迁移
-              </button>
-            </div>
-          )}
-        </div>
+              已选中 {selectedIds.length} 部条目
+            </span>
+            <button
+              type="button"
+              disabled={batchMigrating}
+              onClick={() => setSelectedIds([])}
+              className={btnSecondaryCls}
+            >
+              清空
+            </button>
+            <button
+              type="button"
+              disabled={batchMigrating || !dstTaskId}
+              aria-busy={batchMigrating || undefined}
+              onClick={() => void handleBatchMigrate()}
+              className={btnPrimaryCls}
+            >
+              {batchMigrating ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <ArrowRightLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              一键批量无损迁移
+            </button>
+          </FloatingActionDock>
+        </TabPanel>
       ) : (
-        <MigrationRulesTab tasks={tasks} />
+        <TabPanel id={`${tabsId}-panel-rules`} labelledBy={`${tabsId}-tab-rules`}>
+          <MigrationRulesTab tasks={tasks} />
+        </TabPanel>
       )}
 
       <SeriesDetailDrawer

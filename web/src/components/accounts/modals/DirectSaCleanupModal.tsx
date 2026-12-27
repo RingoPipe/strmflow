@@ -3,7 +3,7 @@ import type { AccountPool, GoogleAccount } from '../../../types/accounts';
 import type { ActiveJob } from '../../../types/common';
 import type { DriveRecord } from '../../../types/drives';
 import { Modal } from '../../ui/Modal';
-import { btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../../ui/styles';
+import { btnDangerToolbarCls, btnPrimaryCls, btnSecondaryCls } from '../../ui/styles';
 import { SaCleanupFlow } from '../SaCleanupFlow';
 
 export function DirectSaCleanupModal({
@@ -73,7 +73,7 @@ export function DirectSaCleanupModal({
                     disabled={Boolean(busy)}
                     aria-busy={busy === 'execute' || undefined}
                     onClick={() => void handleExecute()}
-                    className={btnDangerCls}
+                    className={btnDangerToolbarCls}
                   >
                     {busy === 'execute' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

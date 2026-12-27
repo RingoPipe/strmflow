@@ -501,11 +501,11 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
     fireEvent.click(selectAllBtn);
     expect(screen.getByText('已选中 3 部条目')).toBeInTheDocument();
     fireEvent.click(selectAllBtn);
-    expect(screen.queryByText(/已选中/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '批量迁移操作栏' })).not.toBeInTheDocument();
 
     fireEvent.click(selectAllBtn);
     fireEvent.click(screen.getByRole('button', { name: '清空' }));
-    expect(screen.queryByText(/已选中/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '批量迁移操作栏' })).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('选择目标同步任务'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('选择源同步任务'), { target: { value: 't-done' } });

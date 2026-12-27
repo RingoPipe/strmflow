@@ -66,7 +66,7 @@ export function ExecutionRecordsView() {
   const activityBuckets = useMemo(() => buildActivityBuckets(history), [history]);
 
   return (
-    <div className="space-y-5">
+    <div className="max-w-[1440px] mx-auto w-full space-y-5">
       <PageHeader
         title="执行记录"
         count={history.length}

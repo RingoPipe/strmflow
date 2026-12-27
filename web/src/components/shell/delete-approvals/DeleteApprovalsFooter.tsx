@@ -1,4 +1,4 @@
-import { btnDangerCls, btnSecondaryCls } from '../../ui/styles';
+import { btnDangerToolbarCls, btnSecondaryCls } from '../../ui/styles';
 
 interface DeleteApprovalsFooterProps {
   hasOversized: boolean;
@@ -30,7 +30,7 @@ export function DeleteApprovalsFooter({
             type="button"
             disabled={isBusy || hasAnyRunningApproval}
             onClick={() => void onRejectAll()}
-            className={btnDangerCls}
+            className={btnDangerToolbarCls}
           >
             全部忽略
           </button>

@@ -36,7 +36,7 @@ function SystemSettingsPanelContent({ config }: { config: AppConfig }) {
   } = useSystemSettingsPanel(config);
 
   return (
-    <div className="space-y-4">
+    <div className="max-w-[1440px] mx-auto w-full space-y-4">
       <PageHeader
         title="系统设置"
         description="界面外观、登录鉴权、网络代理、默认同步策略与系统版本更新"
