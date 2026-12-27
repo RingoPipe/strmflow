@@ -843,4 +843,85 @@ fn test_symlink_chains_traversed_symlink_no_cache_and_trailing_slash_mutation() 
     )
     .unwrap_err();
     assert!(is_access_denied_error(&out_missing.to_string()));
+
+    // Trailing slash and trailing '/.' on a symlink escaping allowed_roots must still be blocked
+    // by check_symlink_confined_for_data_dir (preventing POSIX lstat dereference bypass).
+    let escape_trailing_slash = PathBuf::from(format!("{}/", base.join("hop1_out").display()));
+    let escape_trailing_dot = PathBuf::from(format!("{}/.", base.join("hop1_out").display()));
+    assert!(is_access_denied_error(
+        &check_symlink_confined_for_data_dir(
+            Some(&data_dir),
+            &escape_trailing_slash,
+            &allowed_roots
+        )
+        .unwrap_err()
+        .to_string()
+    ));
+    assert!(is_access_denied_error(
+        &check_symlink_confined_for_data_dir(Some(&data_dir), &escape_trailing_dot, &allowed_roots)
+            .unwrap_err()
+            .to_string()
+    ));
+
+    // Trailing slash on a confined symlink reports Ok(true) instead of Ok(false).
+    let in_trailing_slash = PathBuf::from(format!("{}/", base.join("hop1_in").display()));
+    assert!(check_symlink_confined_for_data_dir(
+        Some(&data_dir),
+        &in_trailing_slash,
+        &allowed_roots
+    )
+    .unwrap());
+
+    // Non-UTF-8 Unix paths with trailing '/' and '/.' are stripped cleanly.
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let non_utf8_with_dot = std::path::Path::new(OsStr::from_bytes(b"/tmp/bad\xfflink/./"));
+    let stripped_non_utf8 = super::strip_trailing_separators(non_utf8_with_dot);
+    assert_eq!(
+        stripped_non_utf8.as_os_str().as_bytes(),
+        b"/tmp/bad\xfflink"
+    );
+}
+
+#[test]
+fn test_control_characters_rejected_across_local_path_validators() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("allowed");
+    std::fs::create_dir_all(&base).unwrap();
+    let canon_base = canonicalize_clean(&base).unwrap();
+    let policy = LocalConfinementPolicy::new(None, vec![canon_base.clone()]);
+    let allowed_roots = vec![canon_base.clone()];
+
+    for suffix in ["bad\npath", "bad\rpath", "bad\x1bpath", "bad\0path"] {
+        let raw = format!("{}/{}", canon_base.display(), suffix);
+        assert!(is_access_denied_error(
+            &validate_local_root_with_policy(&policy, &raw, false)
+                .unwrap_err()
+                .to_string()
+        ));
+        assert!(is_access_denied_error(
+            &validate_log_dir_with_policy(&policy, &raw, None)
+                .unwrap_err()
+                .to_string()
+        ));
+        assert!(is_access_denied_error(
+            &resolve_allowed_existing_path_with_roots_for_data_dir(None, &raw, &allowed_roots)
+                .unwrap_err()
+                .to_string()
+        ));
+        assert!(is_access_denied_error(
+            &resolve_allowed_target_path_with_roots_for_data_dir(None, &raw, &allowed_roots)
+                .unwrap_err()
+                .to_string()
+        ));
+        assert!(is_access_denied_error(
+            &resolve_allowed_existing_mutation_path_with_roots_for_data_dir(
+                None,
+                &raw,
+                &allowed_roots
+            )
+            .unwrap_err()
+            .to_string()
+        ));
+    }
 }

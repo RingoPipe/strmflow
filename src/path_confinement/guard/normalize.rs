@@ -91,12 +91,21 @@ pub fn strip_trailing_separators(p: &Path) -> PathBuf {
         {
             use std::os::unix::ffi::OsStrExt;
             let bytes = p.as_os_str().as_bytes();
-            let trimmed = match bytes.iter().rposition(|&b| b != b'/') {
-                Some(last_non_slash) => &bytes[..=last_non_slash],
-                None if !bytes.is_empty() => &bytes[..1],
-                None => bytes,
-            };
-            return PathBuf::from(std::ffi::OsStr::from_bytes(trimmed));
+            if bytes.is_empty() {
+                return PathBuf::new();
+            }
+            let mut cur = bytes;
+            loop {
+                while cur.len() > 1 && cur.ends_with(b"/") {
+                    cur = &cur[..cur.len() - 1];
+                }
+                if cur.len() > 2 && cur.ends_with(b"/.") {
+                    cur = &cur[..cur.len() - 2];
+                    continue;
+                }
+                break;
+            }
+            return PathBuf::from(std::ffi::OsStr::from_bytes(cur));
         }
         #[cfg(not(unix))]
         {

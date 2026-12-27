@@ -83,9 +83,10 @@ fn classify_ipv4(v4: Ipv4Addr) -> IpClass {
     {
         return IpClass::PrivateOrLocal;
     }
-    // Reserved, broadcast (255.255.255.255), documentation, benchmarking
+    // Reserved, broadcast (255.255.255.255), documentation, benchmarking, deprecated 6to4 relay
     if o[0] >= 240
         || (o[0] == 192 && o[1] == 0 && (o[2] == 0 || o[2] == 2))
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99)
         || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
         || (o[0] == 198 && o[1] == 51 && o[2] == 100)
         || (o[0] == 203 && o[1] == 0 && o[2] == 113)
@@ -105,12 +106,21 @@ fn classify_ipv6(v6: Ipv6Addr) -> IpClass {
     if v6.is_multicast() {
         return IpClass::Multicast;
     }
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return classify_ipv4(mapped);
+    }
     // AWS IPv6 IMDSv2 (fd00:ec2::254) must be unconditionally blocked before ULA check
     const AWS_IPV6_IMDS: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
     if v6 == AWS_IPV6_IMDS {
         return IpClass::LinkLocalOrMetadata;
     }
     let segs = v6.segments();
+    // Deprecated IPv4-compatible IPv6 (::a.b.c.d)
+    if segs[0..6] == [0, 0, 0, 0, 0, 0] {
+        if let Some(compat) = v6.to_ipv4() {
+            return classify_ipv4(compat);
+        }
+    }
     // NAT64 well-known prefix (64:ff9b::/96, RFC 6052) and IPv4-translated (::ffff:0:0:0/96, RFC 2765)
     if (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0])
         || (segs[0..4] == [0, 0, 0, 0] && segs[4] == 0xffff && segs[5] == 0x0000)

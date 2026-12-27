@@ -359,3 +359,46 @@ fn test_compare_unicode_case_folding_empty_root_keys_and_set_dedup() {
     assert!(left.contains("/MEDIA/SHOW/EP1.STRM"));
     assert!(left.contains("/MEDIA/SHOW/EP2.STRM"));
 }
+
+#[test]
+fn test_prefix_confusion_and_reserved_name_security_invariants() {
+    // Prefix confusion (/data/foo vs /data/foobar) must be rejected across all containment helpers.
+    for (candidate, root) in [
+        ("/data/foobar", "/data/foo"),
+        ("/data/foobar/file.strm", "/data/foo"),
+        ("/DATA/FOOBAR/file.strm", "/data/foo"),
+        (r"\\?\/data/foobar/file.strm", "/data/foo"),
+    ] {
+        assert!(!path_eq_or_starts_with(
+            Path::new(candidate),
+            Path::new(root)
+        ));
+        assert!(!path_strictly_within(Path::new(candidate), Path::new(root)));
+        assert!(!path_eq_or_starts_with_case_insensitive(
+            Path::new(candidate),
+            Path::new(root),
+            true
+        ));
+        assert!(!path_strictly_within_case_insensitive(
+            Path::new(candidate),
+            Path::new(root),
+            true
+        ));
+        assert!(!is_strict_descendant_path(candidate, root));
+    }
+
+    // Windows reserved DOS device names are neutralized with leading '_' even with spaces/extensions.
+    for reserved in ["CON", "prn.txt", "Aux.mkv", "NUL", "COM1 .strm", "lpt9.nfo"] {
+        assert!(
+            is_windows_reserved_device_name(reserved),
+            "expected reserved device name: {}",
+            reserved
+        );
+        let sanitized = sanitize_windows_local_segment(reserved);
+        assert!(
+            sanitized.starts_with('_'),
+            "expected leading '_' for sanitized {:?}",
+            sanitized
+        );
+    }
+}

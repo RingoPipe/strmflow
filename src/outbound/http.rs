@@ -135,7 +135,7 @@ pub fn truncate_body_for_log(body: &str, max_chars: usize) -> String {
     let mut cleaned: String = chars
         .by_ref()
         .take(max_chars)
-        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     if chars.next().is_some() {
         cleaned.push_str("...(truncated)");

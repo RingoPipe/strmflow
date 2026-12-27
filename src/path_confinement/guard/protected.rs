@@ -24,6 +24,10 @@ const PROTECTED_UNIX_ROOTS: &[&str] = &[
     "/System",
     #[cfg(target_os = "macos")]
     "/Library",
+    #[cfg(target_os = "macos")]
+    "/private/etc",
+    #[cfg(target_os = "macos")]
+    "/private/var",
 ];
 
 #[cfg(any(test, target_os = "macos"))]

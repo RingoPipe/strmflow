@@ -18,6 +18,25 @@ pub(super) fn parse_bool_str(val: &str) -> Option<bool> {
     }
 }
 
+fn strip_balanced_brackets(raw: &str) -> Option<&str> {
+    if let Some(rest) = raw.strip_prefix('[') {
+        rest.strip_suffix(']')
+    } else if raw.ends_with(']') {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
+fn is_valid_allowlist_host_body(host: &str) -> bool {
+    !host.is_empty()
+        && !host.starts_with('.')
+        && !host.contains("..")
+        && !host.contains('*')
+        && !host.contains(char::is_whitespace)
+        && !host.chars().any(|c| c.is_control())
+}
+
 pub(super) fn parse_allowlist_entry(raw: &str) -> Option<AllowlistEntry> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -27,7 +46,7 @@ pub(super) fn parse_allowlist_entry(raw: &str) -> Option<AllowlistEntry> {
     // Check CIDR notation (e.g. "192.168.1.0/24" or "fd00::/8")
     if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
         let prefix_len: u8 = prefix_part.trim().parse().ok()?;
-        let ip_clean = ip_part.trim().trim_start_matches('[').trim_end_matches(']');
+        let ip_clean = strip_balanced_brackets(ip_part.trim())?;
         let ip: IpAddr = ip_clean.parse().ok()?;
         return match ip {
             IpAddr::V4(v4) => {
@@ -56,31 +75,33 @@ pub(super) fn parse_allowlist_entry(raw: &str) -> Option<AllowlistEntry> {
     }
 
     // Check exact IP literal (optionally bracketed for IPv6)
-    let ip_clean = trimmed.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = ip_clean.parse::<IpAddr>() {
-        return Some(AllowlistEntry::Ip(canonicalize_ip(ip)));
+    if let Some(ip_clean) = strip_balanced_brackets(trimmed) {
+        if let Ok(ip) = ip_clean.parse::<IpAddr>() {
+            return Some(AllowlistEntry::Ip(canonicalize_ip(ip)));
+        }
+    }
+
+    // Reject unbalanced brackets even if they fall through to hostname parsing
+    if trimmed.contains('[') || trimmed.contains(']') {
+        return None;
     }
 
     // Check wildcard domain suffix ("*.lan" or ".lan")
     let lower = normalize_hostname(trimmed);
     if let Some(rest) = lower.strip_prefix("*.") {
-        if !rest.is_empty() && !rest.contains('*') {
+        if is_valid_allowlist_host_body(rest) {
             return Some(AllowlistEntry::HostSuffix(format!(".{}", rest)));
         }
         return None;
     }
     if let Some(rest) = lower.strip_prefix('.') {
-        if !rest.is_empty() && !rest.contains('*') {
+        if is_valid_allowlist_host_body(rest) {
             return Some(AllowlistEntry::HostSuffix(format!(".{}", rest)));
         }
         return None;
     }
 
-    if !lower.is_empty()
-        && !lower.contains('*')
-        && !lower.contains(char::is_whitespace)
-        && !lower.chars().any(|c| c.is_control())
-    {
+    if is_valid_allowlist_host_body(&lower) {
         Some(AllowlistEntry::Host(lower))
     } else {
         None
