@@ -5,9 +5,9 @@ import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
 import { setOverviewSnapshot } from '../stores/overviewStore';
 
 const sectionRenderCounts = vi.hoisted(() => ({
-  kpiGrid: 0,
+  heroWidget: 0,
   posterWall: 0,
-  activitySection: 0,
+  recentAdded: 0,
 }));
 
 async function wrapTrackedMemo<P extends object>(
@@ -22,29 +22,29 @@ async function wrapTrackedMemo<P extends object>(
   });
 }
 
-vi.mock('./dashboard/DashboardKpiGrid', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./dashboard/DashboardKpiGrid')>();
+vi.mock('./dashboard/widgets/HeroWidget', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dashboard/widgets/HeroWidget')>();
   return {
-    DashboardKpiGrid: await wrapTrackedMemo(actual.DashboardKpiGrid, () => {
-      sectionRenderCounts.kpiGrid += 1;
+    HeroWidget: await wrapTrackedMemo(actual.HeroWidget, () => {
+      sectionRenderCounts.heroWidget += 1;
     }),
   };
 });
 
-vi.mock('./dashboard/MediaPosterWall', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./dashboard/MediaPosterWall')>();
+vi.mock('./dashboard/widgets/PosterWallWidget', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dashboard/widgets/PosterWallWidget')>();
   return {
-    MediaPosterWall: await wrapTrackedMemo(actual.MediaPosterWall, () => {
+    PosterWallWidget: await wrapTrackedMemo(actual.PosterWallWidget, () => {
       sectionRenderCounts.posterWall += 1;
     }),
   };
 });
 
-vi.mock('./dashboard/MediaActivitySection', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./dashboard/MediaActivitySection')>();
+vi.mock('./dashboard/widgets/RecentAddedWidget', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dashboard/widgets/RecentAddedWidget')>();
   return {
-    MediaActivitySection: await wrapTrackedMemo(actual.MediaActivitySection, () => {
-      sectionRenderCounts.activitySection += 1;
+    RecentAddedWidget: await wrapTrackedMemo(actual.RecentAddedWidget, () => {
+      sectionRenderCounts.recentAdded += 1;
     }),
   };
 });
@@ -462,9 +462,10 @@ describe('DashboardPanel decomposed sections', () => {
 
 describe('DashboardPanel overview render isolation', () => {
   beforeEach(() => {
-    sectionRenderCounts.kpiGrid = 0;
+    window.localStorage.clear();
+    sectionRenderCounts.heroWidget = 0;
     sectionRenderCounts.posterWall = 0;
-    sectionRenderCounts.activitySection = 0;
+    sectionRenderCounts.recentAdded = 0;
   });
 
   it('skips child commits across 10 idle uptime_seconds polls and keeps media sections idle across 5 uptime_display ticks', async () => {
@@ -513,11 +514,10 @@ describe('DashboardPanel overview render isolation', () => {
     expect(await screen.findByText('连续运行 1h 0m')).toBeInTheDocument();
 
     const baseline = { ...sectionRenderCounts };
-    expect(baseline.kpiGrid).toBeGreaterThan(0);
+    expect(baseline.heroWidget).toBeGreaterThan(0);
     expect(baseline.posterWall).toBeGreaterThan(0);
-    expect(baseline.activitySection).toBeGreaterThan(0);
+    expect(baseline.recentAdded).toBeGreaterThan(0);
 
-    // 10 idle polls where only uptime_seconds increments produce 0 post-initial commits
     for (let i = 1; i <= 10; i += 1) {
       act(() => {
         setOverviewSnapshot(
@@ -532,7 +532,6 @@ describe('DashboardPanel overview render isolation', () => {
 
     expect(sectionRenderCounts).toEqual(baseline);
 
-    // 5 uptime_display ticks update DashboardKpiGrid while MediaPosterWall and MediaActivitySection stay idle
     for (let i = 1; i <= 5; i += 1) {
       act(() => {
         setOverviewSnapshot(
@@ -546,8 +545,8 @@ describe('DashboardPanel overview render isolation', () => {
     }
 
     expect(screen.getByText('连续运行 1h 5m')).toBeInTheDocument();
-    expect(sectionRenderCounts.kpiGrid).toBe(baseline.kpiGrid + 5);
+    expect(sectionRenderCounts.heroWidget).toBe(baseline.heroWidget + 5);
     expect(sectionRenderCounts.posterWall).toBe(baseline.posterWall);
-    expect(sectionRenderCounts.activitySection).toBe(baseline.activitySection);
+    expect(sectionRenderCounts.recentAdded).toBe(baseline.recentAdded);
   });
 });
