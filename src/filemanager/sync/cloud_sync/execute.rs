@@ -43,13 +43,19 @@ pub async fn sync_selected_from_cloud(
         cooldown_base_secs: w_cd,
     };
 
+    let shutdown_guard = coord.shutdown_linked_control();
+    let shutdown_ctrl = shutdown_guard.control_arc();
+    if shutdown_ctrl.is_cancelled() {
+        anyhow::bail!("服务正在关闭，已取消文件管理同步");
+    }
+
     let fs_guard = if !req.dry_run {
         let mut lock_dirs = vec![out_root_raw.clone()];
         if !crate::path_utils::path_eq(&out_root_raw, &out_root) {
             lock_dirs.push(out_root.clone());
         }
         let guard = coord
-            .lock_for_strm_dirs_cancellable(&lock_dirs, None)
+            .lock_for_strm_dirs_cancellable(&lock_dirs, Some(shutdown_ctrl.as_ref()))
             .await?;
         let out_root_mkdir = out_root.clone();
         run_blocking_fs(
@@ -88,7 +94,7 @@ pub async fn sync_selected_from_cloud(
         acc: &acc,
         base_task: &base_task,
     };
-    if !req.dry_run && !plan.pending_dls.is_empty() {
+    if !req.dry_run && !plan.pending_dls.is_empty() && !shutdown_ctrl.is_cancelled() {
         run_pooled_meta_downloads(
             &transfer_ctx,
             req,
@@ -102,7 +108,7 @@ pub async fn sync_selected_from_cloud(
     // Release directory locks as soon as local writes finish so reconciliation never nests locks.
     drop(fs_guard);
 
-    if !req.dry_run && !plan.pending_ups.is_empty() {
+    if !req.dry_run && !plan.pending_ups.is_empty() && !shutdown_ctrl.is_cancelled() {
         let uploaded_nodes =
             run_pooled_meta_uploads(&transfer_ctx, &write_pool, plan.pending_ups, &mut plan.out)
                 .await;

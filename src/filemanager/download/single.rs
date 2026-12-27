@@ -31,7 +31,7 @@ fn local_file_chunk_body(file: tokio::fs::File, stream_len: u64) -> Body {
         if rem == 0 {
             return Ok::<_, std::io::Error>(None);
         }
-        let want = (rem as usize).min(DOWNLOAD_CHUNK_BYTES);
+        let want = rem.min(DOWNLOAD_CHUNK_BYTES as u64) as usize;
         let mut buf = vec![0u8; want];
         let n = reader.read(&mut buf).await?;
         if n == 0 {

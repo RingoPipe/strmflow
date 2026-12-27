@@ -35,6 +35,14 @@ fn delete_or_record_file(
         deleted_paths.insert(path.to_path_buf());
         return;
     }
+    if std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        resp.errors
+            .push(format!("{}: 拒绝删除符号链接", path.display()));
+        return;
+    }
     match std::fs::remove_file(path) {
         Ok(_) => {
             resp.deleted_total += 1;
@@ -127,7 +135,7 @@ pub(super) fn clean_empty_directories(
         check_blocking_fs_cancelled(cancel, "本地目录整理")?;
         let is_empty_after = if dry_run {
             std::fs::read_dir(&d)
-                .map(|rd| rd.flatten().all(|e| deleted_paths.contains(&e.path())))
+                .map(|mut rd| rd.all(|res| res.is_ok_and(|e| deleted_paths.contains(&e.path()))))
                 .unwrap_or(false)
         } else {
             std::fs::read_dir(&d)

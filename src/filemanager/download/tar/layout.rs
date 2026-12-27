@@ -1,5 +1,6 @@
 use super::super::ArchiveSourceEntry;
 use super::header::build_tar_entry_header_bytes;
+use anyhow::{anyhow, Result};
 
 #[derive(Debug, Clone)]
 pub(in crate::filemanager::download) enum TarVirtualSegment {
@@ -35,10 +36,10 @@ pub(in crate::filemanager::download) struct TarVirtualLayout {
     pub(in crate::filemanager::download) total_size: u64,
 }
 
-pub(in crate::filemanager::download) fn build_tar_virtual_layout(
+pub(in crate::filemanager::download) fn try_build_tar_virtual_layout(
     entries: &[ArchiveSourceEntry],
     mtime: u64,
-) -> TarVirtualLayout {
+) -> Result<TarVirtualLayout> {
     let mut segments = Vec::with_capacity(entries.len() * 3 + 1);
     let mut cursor: u64 = 0;
     for (entry_idx, entry) in entries.iter().enumerate() {
@@ -50,7 +51,9 @@ pub(in crate::filemanager::download) fn build_tar_virtual_layout(
             offset: cursor,
             data: hdr,
         });
-        cursor = cursor.saturating_add(hdr_len);
+        cursor = cursor
+            .checked_add(hdr_len)
+            .ok_or_else(|| anyhow!("TAR 归档总大小超出 u64 上限"))?;
 
         if size > 0 {
             segments.push(TarVirtualSegment::Entry {
@@ -58,7 +61,9 @@ pub(in crate::filemanager::download) fn build_tar_virtual_layout(
                 entry_idx,
                 size,
             });
-            cursor = cursor.saturating_add(size);
+            cursor = cursor
+                .checked_add(size)
+                .ok_or_else(|| anyhow!("TAR 归档总大小超出 u64 上限"))?;
         }
 
         let pad = (512 - (size % 512)) % 512;
@@ -67,16 +72,28 @@ pub(in crate::filemanager::download) fn build_tar_virtual_layout(
                 offset: cursor,
                 data: vec![0u8; pad as usize],
             });
-            cursor = cursor.saturating_add(pad);
+            cursor = cursor
+                .checked_add(pad)
+                .ok_or_else(|| anyhow!("TAR 归档总大小超出 u64 上限"))?;
         }
     }
     segments.push(TarVirtualSegment::Bytes {
         offset: cursor,
         data: vec![0u8; 1024],
     });
-    cursor = cursor.saturating_add(1024);
-    TarVirtualLayout {
+    cursor = cursor
+        .checked_add(1024)
+        .ok_or_else(|| anyhow!("TAR 归档总大小超出 u64 上限"))?;
+    Ok(TarVirtualLayout {
         segments,
         total_size: cursor,
-    }
+    })
+}
+
+#[cfg(test)]
+pub(in crate::filemanager::download) fn build_tar_virtual_layout(
+    entries: &[ArchiveSourceEntry],
+    mtime: u64,
+) -> TarVirtualLayout {
+    try_build_tar_virtual_layout(entries, mtime).expect("test TAR layout should not overflow u64")
 }

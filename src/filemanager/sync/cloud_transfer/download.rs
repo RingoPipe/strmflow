@@ -52,21 +52,22 @@ pub(in super::super) async fn run_pooled_meta_downloads(
     let (read_accts, read_pkey, read_strat, _pc, read_cd) =
         ctx.coord.resolve_drive_read_pool(ctx.drive, ctx.acc).await;
     let read_projects = crate::gdrive::count_distinct_projects(&read_accts);
-    let desired_conc = req.concurrency.filter(|c| *c > 0).unwrap_or_else(|| {
-        let (cfg, cap) = if !req.task_id.trim().is_empty() {
+    let (cfg_streams, cap) = match req.concurrency.filter(|c| *c > 0) {
+        Some(requested) => (requested, ctx.base_task.meta_download_cap),
+        None if !req.task_id.trim().is_empty() => {
             (ctx.base_task.num_threads, ctx.base_task.meta_download_cap)
-        } else {
-            (0, 0)
-        };
-        SyncCoordinator::resolve_meta_download_streams(
-            cfg,
-            read_accts.len(),
-            read_projects,
-            cap,
-            false,
-            pending_dls.len(),
-        )
-    });
+        }
+        None => (0, 0),
+    };
+    let all_local_mount = !pending_dls.is_empty() && pending_dls.iter().all(|d| d.use_local_mount);
+    let desired_conc = SyncCoordinator::resolve_meta_download_streams(
+        cfg_streams,
+        read_accts.len(),
+        read_projects,
+        cap,
+        all_local_mount,
+        pending_dls.len(),
+    );
     let read_pool = MetaReadPool {
         accounts: Arc::new(read_accts),
         pool_key: read_pkey,

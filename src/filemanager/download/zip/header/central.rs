@@ -77,7 +77,12 @@ pub(in crate::filemanager::download) fn write_zip_central_directory<W: Write>(
     for e in entries {
         let entry_size =
             write_central_directory_entry(w, e, version, ZIP_STREAMING_UTF8_FLAGS, use_zip64)?;
-        cd_size = cd_size.saturating_add(entry_size);
+        cd_size = cd_size.checked_add(entry_size).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ZIP central directory size overflow",
+            )
+        })?;
     }
 
     if use_zip64 {

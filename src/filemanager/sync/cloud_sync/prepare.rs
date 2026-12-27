@@ -6,6 +6,7 @@ use crate::filemanager::security::{
     resolve_allowed_target_path_with_roots,
 };
 use crate::filemanager::types::FmSyncSelectedReq;
+use crate::filemanager::{ensure_cloud_node_belongs_to_drive, validate_cloud_id};
 use crate::integrations::RcloneRefreshHint;
 use crate::models::{CloudNode, DriveRecord, GoogleAccount, MetaDownloadSource, SyncTask};
 use anyhow::{anyhow, Result};
@@ -41,7 +42,10 @@ pub(super) async fn load_sync_context(
             };
             let first_node_path = first_item_id
                 .as_deref()
-                .and_then(|id| db.resolve_node_path(id).ok().flatten())
+                .and_then(|id| validate_cloud_id(id, "云端节点 ID").ok())
+                .and_then(|id| db.get_node(&id).ok().flatten())
+                .filter(|node| node.drive_id == drive.drive_id)
+                .and_then(|node| db.resolve_node_path(&node.id).ok().flatten())
                 .unwrap_or_default();
             Ok((drive, acc, maybe_task, first_node_path))
         })
@@ -100,9 +104,11 @@ fn collect_candidates_in_db(
     let mut rclone_hints = Vec::new();
     let mut seen_ids = HashSet::new();
     for id in item_ids {
-        let Some(node) = db.get_node(id)? else {
+        let clean_id = validate_cloud_id(id, "云端节点 ID")?;
+        let Some(node) = db.get_node(&clean_id)? else {
             continue;
         };
+        ensure_cloud_node_belongs_to_drive(&node, drive_id)?;
         if node.is_dir {
             let folder_full = db
                 .resolve_node_path(&node.id)?

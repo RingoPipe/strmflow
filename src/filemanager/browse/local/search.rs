@@ -51,7 +51,9 @@ fn build_local_search_entry(
     let size = if is_dir {
         0
     } else {
-        meta.as_ref().map(|m| m.len() as i64).unwrap_or(0)
+        meta.as_ref()
+            .map(|m| i64::try_from(m.len()).unwrap_or(i64::MAX))
+            .unwrap_or(0)
     };
     let modified_time = meta
         .as_ref()

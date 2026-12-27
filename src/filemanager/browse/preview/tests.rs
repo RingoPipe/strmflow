@@ -488,3 +488,100 @@ async fn test_preview_and_stream_cloud_file_validation_and_kinds() {
 
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_preview_cloud_file_bounds_stale_oversized_text_stream() {
+    use super::cloud::preview_cloud_file;
+    use super::helpers::MAX_TEXT_BYTES;
+    use axum::{body::Body, routing::get, Router};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("preview_cloud_bounded.db")).unwrap();
+
+    let oversize_payload = vec![b'x'; MAX_TEXT_BYTES + 4096];
+    let payload_c = oversize_payload.clone();
+    let app = Router::new().route(
+        "/drive/v3/files/:id",
+        get(move || {
+            let body = payload_c.clone();
+            async move { Body::from(body) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let acc = GoogleAccount {
+        id: "acc_bound".into(),
+        name: "AccBound".into(),
+        email: "bound@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_bound".into(),
+        drive_name: "BoundDrive".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 1,
+        provider_type: Default::default(),
+        provider_config_json: "{}".into(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+    db.upsert_drive(&drive).await.unwrap();
+    db.upsert_nodes_batch(&[CloudNode {
+        id: "stale_nfo".into(),
+        drive_id: "drv_bound".into(),
+        parent_id: "drv_bound".into(),
+        name: "stale.nfo".into(),
+        is_dir: false,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 100,
+        mime_type: "text/plain".into(),
+        trashed: false,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+    }])
+    .await
+    .unwrap();
+
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    gdrive.seed_test_access_token(&acc.id, "tok_bound");
+    let coord = SyncCoordinator::new(db, gdrive, IntegrationDispatcher::new().unwrap());
+
+    let resp = preview_cloud_file(&coord, "drv_bound", "stale_nfo")
+        .await
+        .unwrap();
+    assert_eq!(resp.preview_kind, "text");
+    assert_eq!(resp.content.len(), MAX_TEXT_BYTES);
+    assert!(!resp.editable);
+
+    srv.abort();
+    coord.shutdown_log_writer().await;
+}

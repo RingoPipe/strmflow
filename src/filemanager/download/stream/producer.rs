@@ -1,5 +1,6 @@
 use super::super::tar::{
-    build_tar_virtual_layout, produce_tar_gz_archive, produce_tar_range_entries, TarVirtualLayout,
+    produce_tar_gz_archive, produce_tar_range_entries, try_build_tar_virtual_layout,
+    TarVirtualLayout,
 };
 use super::super::zip::produce_zip_archive;
 use super::super::{ArchiveSourceCtx, ArchiveSourceEntry, FmArchiveFormat, PreparedArchivePlan};
@@ -41,7 +42,7 @@ pub(in crate::filemanager::download) async fn produce_archive_entries(
             let layout = match spec.tar_layout {
                 Some(cached) => cached,
                 None => {
-                    owned_layout = build_tar_virtual_layout(spec.entries, spec.mtime);
+                    owned_layout = try_build_tar_virtual_layout(spec.entries, spec.mtime)?;
                     &owned_layout
                 }
             };
@@ -83,7 +84,7 @@ pub(super) async fn produce_archive_stream(
             let layout = match plan.tar_layout.as_deref() {
                 Some(cached) => cached,
                 None => {
-                    owned_layout = build_tar_virtual_layout(&plan.entries, plan.created_mtime);
+                    owned_layout = try_build_tar_virtual_layout(&plan.entries, plan.created_mtime)?;
                     &owned_layout
                 }
             };
