@@ -1,6 +1,7 @@
+use super::redact::sanitize_disk_log_line;
 use parking_lot::Mutex;
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,6 +15,11 @@ fn is_safe_log_date_segment(date: &str) -> bool {
         && date
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub(super) fn has_parent_dir_component(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, Component::ParentDir))
 }
 
 #[derive(Debug, Clone)]
@@ -42,7 +48,10 @@ impl DiskLogErrorTracker {
     }
 
     pub(crate) fn record_error(&self, operation: &'static str, path: &Path, err: &std::io::Error) {
-        let total_errors = self.write_errors.fetch_add(1, Ordering::Relaxed) + 1;
+        let total_errors = self
+            .write_errors
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
         crate::metrics::record_log_write_error();
         let now = Instant::now();
         let mut last_warn = self.last_warn_at.lock();
@@ -131,7 +140,10 @@ fn next_rotation_path_with_limit(
     let limit = max_rotations.max(1);
     for idx in 1..=limit {
         let candidate = log_dir.join(format!("strmflow-{}.{}.log", date, idx));
-        if std::fs::symlink_metadata(&candidate).is_err() {
+        if matches!(
+            std::fs::symlink_metadata(&candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+        ) {
             return Some(candidate);
         }
     }
@@ -140,6 +152,34 @@ fn next_rotation_path_with_limit(
 
 fn next_rotation_path(log_dir: &Path, date: &str) -> Option<PathBuf> {
     next_rotation_path_with_limit(log_dir, date, MAX_DAILY_LOG_ROTATIONS)
+}
+
+fn verify_opened_regular_log_file(file: &std::fs::File, path: &Path) -> std::io::Result<u64> {
+    let file_meta = file.metadata()?;
+    if !file_meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing disk log write because opened target is not a regular file",
+        ));
+    }
+    let path_meta = std::fs::symlink_metadata(path)?;
+    if path_meta.file_type().is_symlink() || !path_meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing disk log write because target log path changed to non-regular file or symlink",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file_meta.dev() != path_meta.dev() || file_meta.ino() != path_meta.ino() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing disk log write because target log file inode changed during open",
+            ));
+        }
+    }
+    Ok(file_meta.len())
 }
 
 pub(super) fn open_daily_log_file(
@@ -153,6 +193,14 @@ pub(super) fn open_daily_log_file(
             "refusing disk log write because date segment is invalid",
         );
         tracker.record_error("invalid_date", log_dir, &err);
+        return None;
+    }
+    if has_parent_dir_component(log_dir) {
+        let err = std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing disk log write because log_dir contains parent directory traversal",
+        );
+        tracker.record_error("invalid_log_dir", log_dir, &err);
         return None;
     }
     let clean_dir = crate::path_confinement::strip_trailing_separators(log_dir);
@@ -177,18 +225,27 @@ pub(super) fn open_daily_log_file(
         tracker.record_error("open_symlink_file", &path, &err);
         return None;
     }
-    let file = match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
+    let mut open_options = std::fs::OpenOptions::new();
+    open_options.create(true).append(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_options.mode(0o600);
+    }
+    let file = match open_options.open(&path) {
         Ok(file) => file,
         Err(err) => {
             tracker.record_error("open", &path, &err);
             return None;
         }
     };
-    let current_size = file.metadata().map_or(0, |m| m.len());
+    let current_size = match verify_opened_regular_log_file(&file, &path) {
+        Ok(size) => size,
+        Err(err) => {
+            tracker.record_error("verify_open", &path, &err);
+            return None;
+        }
+    };
     Some(OpenLogFile {
         log_dir: log_dir.to_path_buf(),
         date: date.to_string(),
@@ -208,6 +265,7 @@ pub(crate) fn write_log_entry_buffered_with_tracker(
     entry: &LogWriteEntry,
     tracker: &DiskLogErrorTracker,
 ) {
+    let sanitized_line = sanitize_disk_log_line(&entry.line);
     let needs_open = match state {
         Some(open) => open.log_dir != entry.log_dir || open.date != entry.date,
         None => true,
@@ -217,7 +275,7 @@ pub(crate) fn write_log_entry_buffered_with_tracker(
         *state = open_daily_log_file(&entry.log_dir, &entry.date, tracker);
     }
 
-    let incoming_bytes = entry.line.len() as u64 + 1;
+    let incoming_bytes = (sanitized_line.len() as u64).saturating_add(1);
     let should_rotate = match state {
         Some(open) => {
             entry.max_size_bytes > 0
@@ -235,11 +293,13 @@ pub(crate) fn write_log_entry_buffered_with_tracker(
                 Some(rotated_path) => {
                     if let Err(err) = std::fs::rename(&active_path, &rotated_path) {
                         tracker.record_error("rename", &active_path, &err);
+                        return;
                     }
                 }
                 None => {
                     let err = std::io::Error::other("daily log rotation limit reached");
                     tracker.record_error("rotate_limit", &active_path, &err);
+                    return;
                 }
             }
         }
@@ -247,7 +307,7 @@ pub(crate) fn write_log_entry_buffered_with_tracker(
     }
 
     if let Some(open) = state.as_mut() {
-        write_line_to_open_log(open, &entry.line, incoming_bytes, tracker);
+        write_line_to_open_log(open, &sanitized_line, incoming_bytes, tracker);
     }
 }
 
@@ -410,5 +470,43 @@ mod tests {
             next_rotation_path_with_limit(&log_dir, "2026-05-02", 3),
             Some(log_dir.join("strmflow-2026-05-02.3.log"))
         );
+    }
+
+    #[test]
+    fn test_disk_sink_rejects_parent_dir_and_redacts_secrets_and_newlines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let traversal_dir = tmp.path().join("a").join("..").join("b");
+        let counter = Arc::new(AtomicU64::new(0));
+        let tracker = DiskLogErrorTracker::new(Arc::clone(&counter), DISK_LOG_WARN_INTERVAL);
+        assert!(open_daily_log_file(&traversal_dir, "2026-05-03", &tracker).is_none());
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
+
+        let log_dir = tmp.path().join("logs");
+        let mut state: Option<OpenLogFile> = None;
+        write_log_entry_buffered_with_tracker(
+            &mut state,
+            &LogWriteEntry {
+                log_dir: log_dir.clone(),
+                date: "2026-05-03".to_string(),
+                line: "Authorization: Bearer disk_secret_tok\nCookie: sid=cookie_secret\r\n"
+                    .to_string(),
+                max_size_bytes: 0,
+            },
+            &tracker,
+        );
+        flush_and_drop_log_writer(&mut state, &tracker);
+
+        let log_file = log_dir.join("strmflow-2026-05-03.log");
+        let content = std::fs::read_to_string(&log_file).unwrap();
+        assert_eq!(content.lines().count(), 1, "newlines must be flattened");
+        assert!(!content.contains("disk_secret_tok"), "got: {content}");
+        assert!(!content.contains("cookie_secret"), "got: {content}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&log_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "newly created log file should be mode 0600");
+        }
     }
 }

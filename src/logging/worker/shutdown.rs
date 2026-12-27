@@ -11,8 +11,11 @@ impl AsyncLogWriter {
     }
 
     pub async fn shutdown_with_timeout(&self, timeout: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + timeout;
-        let remaining = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        let deadline = tokio::time::Instant::now().checked_add(timeout);
+        let remaining = || match deadline {
+            Some(d) => d.saturating_duration_since(tokio::time::Instant::now()),
+            None => DEFAULT_LOG_WRITER_SHUTDOWN_TIMEOUT,
+        };
         let mut timed_out = false;
 
         if let Some(tx_cmd) = self.inner.tx.as_ref() {
@@ -150,5 +153,34 @@ mod tests {
                 .await
         );
         assert!(exited_writer.is_stopped());
+    }
+
+    #[tokio::test]
+    async fn test_shutdown_duration_max_and_burst_backpressure_with_bounded_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_dir = tmp.path().join("logs");
+        let writer = AsyncLogWriter::spawn(2);
+
+        let oversized_secret = format!("Authorization: Bearer top_secret_{}", "x".repeat(32_768));
+        for _ in 0..32 {
+            let _ = writer.try_write(LogWriteEntry {
+                log_dir: log_dir.clone(),
+                date: "2026-05-04".to_string(),
+                line: oversized_secret.clone(),
+                max_size_bytes: 0,
+            });
+        }
+
+        // Duration::MAX must not panic on Instant arithmetic and must shut down cleanly.
+        assert!(writer.shutdown_with_timeout(Duration::MAX).await);
+        assert!(writer.is_stopped());
+
+        let log_file = log_dir.join("strmflow-2026-05-04.log");
+        if let Ok(content) = std::fs::read_to_string(&log_file) {
+            assert!(!content.contains("top_secret_"));
+            for line in content.lines() {
+                assert!(line.len() <= crate::logging::redact::MAX_DISK_LOG_LINE_BYTES);
+            }
+        }
     }
 }

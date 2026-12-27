@@ -1,13 +1,17 @@
 use super::super::disk::{DiskLogErrorTracker, LogWriteEntry, DISK_LOG_WARN_INTERVAL};
+use super::super::redact::sanitize_disk_log_line;
 use super::command::LogWriterCommand;
 use super::loop_runner::run_log_writer_loop;
 use chrono::Utc;
 use parking_lot::Mutex;
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
+
+const MAX_LOG_WRITER_CHANNEL_CAPACITY: usize = 65_536;
 
 pub(in crate::logging) struct AsyncLogWriterInner {
     pub(in crate::logging) tx: Option<mpsc::Sender<LogWriterCommand>>,
@@ -46,7 +50,8 @@ pub struct AsyncLogWriter {
 
 impl AsyncLogWriter {
     pub fn spawn(capacity: usize) -> Self {
-        let (tx, rx) = mpsc::channel(capacity.max(1));
+        let bounded_capacity = capacity.clamp(1, MAX_LOG_WRITER_CHANNEL_CAPACITY);
+        let (tx, rx) = mpsc::channel(bounded_capacity);
         let write_errors = Arc::new(AtomicU64::new(0));
         let tracker = DiskLogErrorTracker::new(Arc::clone(&write_errors), DISK_LOG_WARN_INTERVAL);
         let handle = std::thread::Builder::new()
@@ -63,12 +68,15 @@ impl AsyncLogWriter {
         }
     }
 
-    pub(crate) fn try_write(&self, entry: LogWriteEntry) -> bool {
+    pub(crate) fn try_write(&self, mut entry: LogWriteEntry) -> bool {
         let Some(tx) = self.inner.tx.as_ref() else {
             self.inner.dropped_events.fetch_add(1, Ordering::Relaxed);
             crate::metrics::record_log_dropped_event();
             return false;
         };
+        if let Cow::Owned(sanitized) = sanitize_disk_log_line(&entry.line) {
+            entry.line = sanitized;
+        }
         match tx.try_send(LogWriterCommand::Write(entry)) {
             Ok(()) => true,
             Err(_) => {

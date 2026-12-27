@@ -1,5 +1,39 @@
 use metrics::{counter, gauge, histogram};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+const MAX_HTTP_ROUTE_LABEL_BYTES: usize = 256;
+static SSE_ACTIVE_CLIENTS: AtomicU64 = AtomicU64::new(0);
+
+fn normalize_status_class(status_class: &str) -> &'static str {
+    match status_class {
+        "1xx" => "1xx",
+        "2xx" => "2xx",
+        "3xx" => "3xx",
+        "4xx" => "4xx",
+        "5xx" => "5xx",
+        _ => "other",
+    }
+}
+
+fn sanitize_route_label(route: String) -> String {
+    let without_query = route.split('?').next().unwrap_or("");
+    if without_query.is_empty() {
+        return "unmatched".to_string();
+    }
+    if without_query.len() <= MAX_HTTP_ROUTE_LABEL_BYTES {
+        return if without_query.len() == route.len() {
+            route
+        } else {
+            without_query.to_string()
+        };
+    }
+    let mut end = MAX_HTTP_ROUTE_LABEL_BYTES;
+    while end > 0 && !without_query.is_char_boundary(end) {
+        end -= 1;
+    }
+    without_query[..end].to_string()
+}
 
 /// Normalizes an HTTP method string to a strictly bounded label set.
 #[must_use]
@@ -35,6 +69,9 @@ pub fn record_http_request(
     status_class: &'static str,
     duration: Duration,
 ) {
+    let method = normalize_http_method(method);
+    let status_class = normalize_status_class(status_class);
+    let route = sanitize_route_label(route);
     counter!(
         "strmflow_http_requests_total",
         "method" => method,
@@ -67,11 +104,21 @@ pub fn record_integration_request(target: &'static str, outcome: &'static str, d
 }
 
 pub fn inc_sse_active_clients() {
-    gauge!("strmflow_sse_active_clients").increment(1.0);
+    let prev = SSE_ACTIVE_CLIENTS
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+            Some(cur.saturating_add(1))
+        })
+        .unwrap_or(0);
+    gauge!("strmflow_sse_active_clients").set(prev.saturating_add(1) as f64);
 }
 
 pub fn dec_sse_active_clients() {
-    gauge!("strmflow_sse_active_clients").decrement(1.0);
+    let prev = SSE_ACTIVE_CLIENTS
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+            Some(cur.saturating_sub(1))
+        })
+        .unwrap_or(0);
+    gauge!("strmflow_sse_active_clients").set(prev.saturating_sub(1) as f64);
 }
 
 pub fn record_sse_dropped_events(skipped: u64) {
@@ -218,5 +265,34 @@ mod tests {
         set_notify_queue_depth(usize::MAX);
         record_sse_dropped_events(0);
         record_sse_dropped_events(1);
+    }
+
+    #[test]
+    fn http_delivery_sanitizes_route_queries_bounds_labels_and_prevents_sse_underflow() {
+        let handle = crate::metrics::install_prometheus_recorder().expect("install recorder");
+
+        record_http_request(
+            "EVIL_METHOD",
+            "/api/secret?token=should_never_appear".to_string(),
+            "9xx",
+            Duration::from_millis(5),
+        );
+        assert_eq!(sanitize_route_label(String::new()), "unmatched");
+        let long_route = format!("/api/{}", "x".repeat(MAX_HTTP_ROUTE_LABEL_BYTES + 64));
+        assert_eq!(
+            sanitize_route_label(long_route).len(),
+            MAX_HTTP_ROUTE_LABEL_BYTES
+        );
+
+        // Extra decrements must saturate at 0 and never produce a negative gauge.
+        dec_sse_active_clients();
+        dec_sse_active_clients();
+        assert_eq!(SSE_ACTIVE_CLIENTS.load(Ordering::Relaxed), 0);
+
+        let rendered = handle.render();
+        assert!(!rendered.contains("should_never_appear"));
+        assert!(!rendered.contains("EVIL_METHOD"));
+        assert!(!rendered.contains("status_class=\"9xx\""));
+        assert!(rendered.contains("strmflow_sse_active_clients 0"));
     }
 }

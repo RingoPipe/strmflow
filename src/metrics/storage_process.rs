@@ -1,16 +1,29 @@
 use metrics::{counter, gauge, histogram};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+static SQLITE_ACTIVE_READERS: AtomicU64 = AtomicU64::new(0);
 
 pub fn record_sqlite_reader_wait(wait: Duration) {
     histogram!("strmflow_sqlite_reader_wait_seconds").record(wait.as_secs_f64());
 }
 
 pub fn inc_sqlite_active_readers() {
-    gauge!("strmflow_sqlite_active_readers").increment(1.0);
+    let prev = SQLITE_ACTIVE_READERS
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+            Some(cur.saturating_add(1))
+        })
+        .unwrap_or(0);
+    gauge!("strmflow_sqlite_active_readers").set(prev.saturating_add(1) as f64);
 }
 
 pub fn dec_sqlite_active_readers() {
-    gauge!("strmflow_sqlite_active_readers").decrement(1.0);
+    let prev = SQLITE_ACTIVE_READERS
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+            Some(cur.saturating_sub(1))
+        })
+        .unwrap_or(0);
+    gauge!("strmflow_sqlite_active_readers").set(prev.saturating_sub(1) as f64);
 }
 
 pub fn record_sqlite_writer_wait(wait: Duration) {
@@ -116,5 +129,15 @@ mod tests {
                 "expected {expected:?} in rendered output"
             );
         }
+    }
+
+    #[test]
+    fn sqlite_active_readers_gauge_saturates_at_zero_on_extra_decrement() {
+        let handle = crate::metrics::install_prometheus_recorder().expect("install recorder");
+        dec_sqlite_active_readers();
+        dec_sqlite_active_readers();
+        assert_eq!(SQLITE_ACTIVE_READERS.load(Ordering::Relaxed), 0);
+        let rendered = handle.render();
+        assert!(rendered.contains("strmflow_sqlite_active_readers 0"));
     }
 }
