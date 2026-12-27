@@ -1910,7 +1910,7 @@ async fn test_http_trace_layer_sanitizes_query_secrets() {
 
     let writer = CaptureWriter::default();
     let subscriber = tracing_subscriber::registry()
-        .with(env_filter_from_log_level("info"))
+        .with(env_filter_from_log_level("debug"))
         .with(
             tracing_subscriber::fmt::layer()
                 .json()
