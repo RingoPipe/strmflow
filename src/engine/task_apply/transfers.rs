@@ -35,7 +35,16 @@ pub(super) async fn run_task_pre_commit_transfers(
 
     let pending_meta_ups = std::mem::take(&mut local_out.pending_meta_ups);
     let deferred_uploaded_nodes =
-        flush_pending_meta_uploads(coord, &ctx, pending_meta_ups, &mut local_out.stats).await?;
+        match flush_pending_meta_uploads(coord, &ctx, pending_meta_ups, &mut local_out.stats).await
+        {
+            Ok(nodes) => nodes,
+            Err(err) => {
+                if let Some(mut batch) = local_out.staged_meta_downloads.take() {
+                    batch.cleanup_async().await;
+                }
+                return Err(err);
+            }
+        };
 
     let mut approval_batches = Vec::new();
     if let Some(cb_batch) = local_out.deferred_pending_approval.take() {
@@ -68,7 +77,7 @@ async fn stage_pending_meta_downloads(
     cached_read_pool: &mut Option<ResolvedReadPool>,
     stats: &mut SyncExecutionStats,
 ) -> Result<Option<StagedMetaDownloadBatch>> {
-    if ctx.task_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+    if coord.is_shutting_down() || ctx.task_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
         bail!("任务已取消");
     }
     if pending_meta_dls.is_empty() {
@@ -123,7 +132,7 @@ async fn flush_pending_meta_uploads(
     pending_meta_ups: Vec<MetaUploadItem>,
     stats: &mut SyncExecutionStats,
 ) -> Result<Vec<CloudNode>> {
-    if ctx.task_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+    if coord.is_shutting_down() || ctx.task_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
         bail!("任务已取消");
     }
     if pending_meta_ups.is_empty() {
@@ -181,15 +190,27 @@ async fn flush_pending_meta_uploads(
         stats.errors.push(err);
     }
     if !self_upload_marks.is_empty() {
-        let _ = coord
+        if let Err(err) = coord
             .db
             .run_blocking_write(move |db| {
                 for (fid, md5) in &self_upload_marks {
-                    let _ = db.record_self_upload(fid, md5);
+                    if let Err(e) = db.record_self_upload(fid, md5) {
+                        tracing::warn!(
+                            file_id = %fid,
+                            error = %e,
+                            "Failed to record self-upload fingerprint"
+                        );
+                    }
                 }
                 Ok(())
             })
-            .await;
+            .await
+        {
+            tracing::warn!(
+                error = %err,
+                "Failed to persist self-upload fingerprints batch"
+            );
+        }
     }
     if up_outcome.was_cancelled {
         bail!("任务已取消");
@@ -347,5 +368,59 @@ mod tests {
         assert!(out.oversized_meta_log.is_some());
 
         coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn run_task_pre_commit_transfers_aborts_on_coordinator_shutdown() {
+        let tmp = TempDir::new().unwrap();
+        let (_db, coord, shutdown_tx) = super::super::test_harness::make_test_coord_with_shutdown(
+            &tmp.path().join("tr_shutdown.db"),
+        );
+        let drive = make_test_drive("drv_sd", "acc_sd", "Movies");
+        let acc = make_test_account("acc_sd", false);
+        let task = make_test_task("t_sd", "ShutdownTask", &drive.drive_id, tmp.path());
+
+        let _ = shutdown_tx.send(true);
+        let mut cached_pool = None;
+        let err = coord
+            .run_task_pre_commit_transfers(
+                TaskDeferredTransferCtx {
+                    task: &task,
+                    acc: &acc,
+                    drive: &drive,
+                    dry_run: false,
+                    lock_roots: None,
+                    job_id: None,
+                    task_ctrl: None,
+                },
+                make_local_out(&task),
+                &mut cached_pool,
+            )
+            .await
+            .err()
+            .expect("coordinator shutdown must cancel pre-commit transfers");
+        assert!(err.to_string().contains("任务已取消"));
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn run_task_pre_commit_transfers_cleans_staged_downloads_on_cleanup_and_cancel() {
+        let tmp = TempDir::new().unwrap();
+        let stage_dir = tmp.path().join(".strmflow_stage_test");
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        std::fs::write(stage_dir.join("poster.jpg"), b"jpg").unwrap();
+
+        let task = make_test_task("t_cln", "CleanupTask", "drv_cln", tmp.path());
+        let mut local_out = make_local_out(&task);
+        local_out.staged_meta_downloads = Some(StagedMetaDownloadBatch::new_for_test(
+            stage_dir.clone(),
+            Vec::new(),
+        ));
+        assert!(stage_dir.exists());
+
+        local_out.cleanup_staged_downloads_async().await;
+        assert!(!stage_dir.exists());
+        assert!(local_out.staged_meta_downloads.is_none());
     }
 }

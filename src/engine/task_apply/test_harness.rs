@@ -23,6 +23,21 @@ pub(super) fn make_test_coord(db_path: &Path) -> (Database, SyncCoordinator) {
     (db, coord)
 }
 
+pub(super) fn make_test_coord_with_shutdown(
+    db_path: &Path,
+) -> (Database, SyncCoordinator, tokio::sync::watch::Sender<bool>) {
+    let db = Database::open(db_path).unwrap();
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 5.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(rx)
+    .with_shutdown_tx(tx.clone());
+    (db, coord, tx)
+}
+
 pub(super) fn make_test_drive(drive_id: &str, account_id: &str, drive_name: &str) -> DriveRecord {
     DriveRecord {
         drive_id: drive_id.into(),

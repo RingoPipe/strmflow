@@ -11,6 +11,14 @@ use crate::models::SyncTask;
 use anyhow::{bail, Result};
 use std::path::PathBuf;
 
+pub(in super::super) async fn cleanup_planned_tasks_staged_downloads(
+    planned_tasks: &mut [PlannedIncrementalTask],
+) {
+    for planned in planned_tasks {
+        planned.local_out.cleanup_staged_downloads_async().await;
+    }
+}
+
 pub(in super::super) async fn plan_incremental_tasks_before_commit(
     coord: &SyncCoordinator,
     ctx: &IncrementalRunCtx<'_>,
@@ -22,6 +30,23 @@ pub(in super::super) async fn plan_incremental_tasks_before_commit(
         pending_approval_batches: Vec::new(),
         uploaded_meta_nodes: Vec::new(),
     };
+    if let Err(err) =
+        plan_incremental_tasks_before_commit_inner(coord, ctx, window, apply_snapshot, &mut agg)
+            .await
+    {
+        cleanup_planned_tasks_staged_downloads(&mut agg.planned_tasks).await;
+        return Err(err);
+    }
+    Ok(agg)
+}
+
+async fn plan_incremental_tasks_before_commit_inner(
+    coord: &SyncCoordinator,
+    ctx: &IncrementalRunCtx<'_>,
+    window: &StagedIncrementalWindow,
+    apply_snapshot: &IncrementalApplySnapshot,
+    agg: &mut PreCommitTaskPlanAggregate,
+) -> Result<()> {
     let mut cached_read_pool: Option<ResolvedReadPool> = None;
     let mut contended_tasks: Vec<(SyncTask, Vec<PathBuf>)> = Vec::new();
 
@@ -29,7 +54,7 @@ pub(in super::super) async fn plan_incremental_tasks_before_commit(
     // Never hold one task's `strm_dir_locks` while acquiring another task's lock.
     let effective_ctrl = ctx.ctrl_ref();
     for task in ctx.tasks.iter().cloned() {
-        if effective_ctrl.is_some_and(JobControl::is_cancelled) {
+        if coord.is_shutting_down() || effective_ctrl.is_some_and(JobControl::is_cancelled) {
             bail!("任务已取消");
         }
         if ctx.dry_run {
@@ -44,7 +69,7 @@ pub(in super::super) async fn plan_incremental_tasks_before_commit(
                     task_roots: Vec::new(),
                 },
                 &mut cached_read_pool,
-                &mut agg,
+                agg,
             )
             .await?;
             continue;
@@ -62,7 +87,7 @@ pub(in super::super) async fn plan_incremental_tasks_before_commit(
                     task_roots,
                 },
                 &mut cached_read_pool,
-                &mut agg,
+                agg,
             )
             .await?;
             continue;
@@ -79,7 +104,7 @@ pub(in super::super) async fn plan_incremental_tasks_before_commit(
                     task_roots,
                 },
                 &mut cached_read_pool,
-                &mut agg,
+                agg,
             )
             .await?;
         } else {
@@ -89,7 +114,7 @@ pub(in super::super) async fn plan_incremental_tasks_before_commit(
 
     // Contended pass: await per-task `strm_dir_locks` for remaining tasks one at a time.
     for (task, task_roots) in contended_tasks {
-        if effective_ctrl.is_some_and(JobControl::is_cancelled) {
+        if coord.is_shutting_down() || effective_ctrl.is_some_and(JobControl::is_cancelled) {
             bail!("任务已取消");
         }
         let fs_guard = coord
@@ -106,12 +131,12 @@ pub(in super::super) async fn plan_incremental_tasks_before_commit(
                 task_roots,
             },
             &mut cached_read_pool,
-            &mut agg,
+            agg,
         )
         .await?;
     }
 
-    Ok(agg)
+    Ok(())
 }
 
 async fn plan_single_incremental_task(

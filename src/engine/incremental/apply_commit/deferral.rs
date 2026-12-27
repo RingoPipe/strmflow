@@ -84,7 +84,9 @@ pub(super) fn evaluate_post_apply_deferral(
     mut force_advance_on_cap: bool,
     reports: &[SyncExecutionStats],
 ) -> DeferralDecision {
-    let post_apply_retryable_errors: usize = reports.iter().map(count_retryable_apply_errors).sum();
+    let post_apply_retryable_errors: usize = reports.iter().fold(0usize, |acc, r| {
+        acc.saturating_add(count_retryable_apply_errors(r))
+    });
     let new_post_apply_retryable_errors =
         post_apply_retryable_errors.saturating_sub(pre_commit_retryable_errors);
     if !dry_run && new_post_apply_retryable_errors > 0 && !force_advance_on_cap {

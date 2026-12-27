@@ -36,9 +36,7 @@ fn stage_incremental_pass1_blocking(
         .iter()
         .filter_map(|ch| ch.node.as_ref().map(|n| n.id.as_str()))
         .collect();
-    let self_uploads = db
-        .get_self_upload_md5s_batch(&self_upload_ids)
-        .unwrap_or_default();
+    let self_uploads = db.get_self_upload_md5s_batch(&self_upload_ids)?;
     let filtered_raw: Vec<DriveChangeEntry> = raw_changes
         .into_iter()
         .filter(|ch| {

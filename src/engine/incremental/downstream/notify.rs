@@ -32,10 +32,16 @@ pub(in crate::engine::incremental) async fn dispatch_pending_downstream(
     items: Vec<PendingTaskDownstream>,
 ) {
     for item in items {
+        if coord.is_shutting_down() {
+            break;
+        }
         for alert in item.extra_broadcasts {
-            let _ = coord
+            if coord.is_shutting_down() {
+                break;
+            }
+            let report = coord
                 .dispatcher
-                .broadcast_notification(
+                .broadcast_notification_report(
                     &item.cfg,
                     &coord.gdrive.get_client(),
                     &alert.event_kind,
@@ -43,6 +49,18 @@ pub(in crate::engine::incremental) async fn dispatch_pending_downstream(
                     &alert.body,
                 )
                 .await;
+            for (is_failure, msg) in report.into_classified_logs() {
+                if is_failure {
+                    tracing::warn!(
+                        event_kind = %alert.event_kind,
+                        detail = %msg,
+                        "Failed to dispatch extra broadcast notification"
+                    );
+                }
+            }
+        }
+        if coord.is_shutting_down() {
+            break;
         }
         if !item.downstream_events.is_empty() {
             let has_enabled_emby =
@@ -119,7 +137,7 @@ pub(in crate::engine::incremental) async fn dispatch_post_commit_incremental_not
     ctrl: Option<&JobControl>,
 ) {
     if window.deferred_rclone_alist {
-        let _ = dispatch_rclone_and_alist_refresh(
+        if let Err(err) = dispatch_rclone_and_alist_refresh(
             coord,
             cfg,
             &window.rclone_hints,
@@ -127,7 +145,14 @@ pub(in crate::engine::incremental) async fn dispatch_post_commit_incremental_not
             false,
             ctrl,
         )
-        .await;
+        .await
+        {
+            tracing::warn!(
+                drive_id = %window.drive.drive_id,
+                error = %err,
+                "Deferred Rclone/Alist refresh failed or was cancelled"
+            );
+        }
     }
     if !pending_downstream.is_empty() {
         dispatch_pending_downstream(coord, pending_downstream).await;
@@ -145,8 +170,12 @@ pub(in crate::engine::incremental) fn emit_incremental_completion_events(
     if trigger_source == "WorkflowIncremental" {
         return;
     }
-    let total_created: usize = all_reports.iter().map(|r| r.strm_created).sum();
-    let total_deleted: usize = all_reports.iter().map(|r| r.strm_deleted).sum();
+    let total_created: usize = all_reports
+        .iter()
+        .fold(0usize, |acc, r| acc.saturating_add(r.strm_created));
+    let total_deleted: usize = all_reports
+        .iter()
+        .fold(0usize, |acc, r| acc.saturating_add(r.strm_deleted));
     let any_cb = approvals_persisted && all_reports.iter().any(|r| r.circuit_breaker_triggered);
     coord.emit_internal_event(
         "drive_push_completed",

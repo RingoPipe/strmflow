@@ -67,15 +67,14 @@ pub(in crate::engine::incremental) async fn execute_incremental_cas_attempt(
     }
 
     // Pre-commit planning, circuit-breaker evaluation, and deferred metadata transfers.
-    let pre_commit =
+    let mut pre_commit =
         task_plan::plan_incremental_tasks_before_commit(coord, ctx, &window, &apply_snapshot)
             .await?;
 
-    let pre_commit_retryable_errors: usize = pre_commit
-        .planned_tasks
-        .iter()
-        .map(|pt| count_retryable_apply_errors(&pt.local_out.stats))
-        .sum();
+    let pre_commit_retryable_errors: usize =
+        pre_commit.planned_tasks.iter().fold(0usize, |acc, pt| {
+            acc.saturating_add(count_retryable_apply_errors(&pt.local_out.stats))
+        });
     if pre_commit_retryable_errors > 0 {
         window.defer_token_advance = true;
     }
@@ -94,8 +93,16 @@ pub(in crate::engine::incremental) async fn execute_incremental_cas_attempt(
 
     // Verify `cur_token == window.base_token` under `drive_locks` (without holding
     // `strm_dir_locks`) before executing any destructive local deletes.
-    if !verify_token_matches_before_apply(coord, ctx, lock, &window.base_token).await? {
-        return Ok(None);
+    match verify_token_matches_before_apply(coord, ctx, lock, &window.base_token).await {
+        Ok(true) => {}
+        Ok(false) => {
+            task_plan::cleanup_planned_tasks_staged_downloads(&mut pre_commit.planned_tasks).await;
+            return Ok(None);
+        }
+        Err(err) => {
+            task_plan::cleanup_planned_tasks_staged_downloads(&mut pre_commit.planned_tasks).await;
+            return Err(err);
+        }
     }
 
     #[cfg(test)]
@@ -111,7 +118,7 @@ pub(in crate::engine::incremental) async fn execute_incremental_cas_attempt(
             .filter(|b| b.kind == crate::models::ApprovalBatchKind::DeleteCircuitBreaker)
             .map(|b| b.task_id.clone())
             .collect();
-        let _ = stash_incremental_removed_changes(
+        if let Err(err) = stash_incremental_removed_changes(
             coord,
             ctx.cfg,
             &window.drive,
@@ -122,7 +129,14 @@ pub(in crate::engine::incremental) async fn execute_incremental_cas_attempt(
             &migrated,
             effective_ctrl_ref,
         )
-        .await;
+        .await
+        {
+            tracing::warn!(
+                drive_id = %ctx.drive_id,
+                error = %err,
+                "Failed to stash removed changes for media migration"
+            );
+        }
     }
     let mut agg = task_plan::apply_committed_incremental_tasks(
         coord,

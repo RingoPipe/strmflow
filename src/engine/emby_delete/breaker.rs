@@ -21,6 +21,9 @@ impl SyncCoordinator {
         if !scope.circuit_breaker_enabled {
             return Ok(None);
         }
+        if self.is_shutting_down() {
+            return Ok(Some(EmbyDeleteOutcome::ShuttingDown));
+        }
         let recent = match self.recent_task_delete_count(&scope.task_id).await {
             Ok(count) => count,
             Err(err) => {
@@ -48,6 +51,7 @@ impl SyncCoordinator {
             CircuitBreakerScanRequirement::Bounded(limit) if limit.saturating_sub(recent) == 0 => 0,
             scan_req => {
                 let strm_roots = Self::dedupe_and_prune_strm_roots(scope.strm_roots.clone());
+                let shutdown_rx = self.shutdown_rx();
                 match self
                     .run_emby_blocking_with_timeout(
                         blocking_fs_semaphore,
@@ -61,6 +65,9 @@ impl SyncCoordinator {
                                 let disk_limit = limit.saturating_sub(recent);
                                 let mut total = 0usize;
                                 for root in &strm_roots {
+                                    if *shutdown_rx.borrow() {
+                                        break;
+                                    }
                                     let remaining = disk_limit.saturating_sub(total);
                                     if remaining == 0 {
                                         break;
@@ -75,10 +82,16 @@ impl SyncCoordinator {
                                 }
                                 total
                             }
-                            CircuitBreakerScanRequirement::Unbounded => strm_roots
-                                .iter()
-                                .map(|r| count_surviving_main_strms(r))
-                                .sum::<usize>(),
+                            CircuitBreakerScanRequirement::Unbounded => {
+                                let mut total = 0usize;
+                                for root in &strm_roots {
+                                    if *shutdown_rx.borrow() {
+                                        break;
+                                    }
+                                    total = total.saturating_add(count_surviving_main_strms(root));
+                                }
+                                total
+                            }
                         },
                     )
                     .await?
@@ -88,6 +101,9 @@ impl SyncCoordinator {
                 }
             }
         };
+        if self.is_shutting_down() {
+            return Ok(Some(EmbyDeleteOutcome::ShuttingDown));
+        }
         let total_existing_strms = disk_existing_strms.saturating_add(recent);
         let Some(mut trigger) = Self::evaluate_circuit_breaker_with_window(
             scope.circuit_breaker_enabled,
@@ -123,5 +139,47 @@ impl SyncCoordinator {
             path: canonical_strm.to_path_buf(),
             batch_id,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+
+    #[tokio::test]
+    async fn check_emby_circuit_breaker_short_circuits_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("emby_breaker_sd.db")).unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_shutdown_rx(rx)
+        .with_shutdown_tx(tx)
+        .with_disk_logging_disabled();
+
+        coord.request_graceful_shutdown();
+        let scope = EmbyBreakerScope {
+            task_id: "t-sd".to_string(),
+            task_name: "ShutdownTask".to_string(),
+            circuit_breaker_enabled: true,
+            max_delete_count: 10,
+            max_delete_ratio: 0.25,
+            strm_roots: vec![dir.path().to_path_buf()],
+        };
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let strm = dir.path().join("movie.strm");
+        let outcome = coord
+            .check_emby_circuit_breaker(&scope, &strm, &sem)
+            .await
+            .unwrap();
+        assert_eq!(outcome, Some(EmbyDeleteOutcome::ShuttingDown));
+
+        coord.shutdown_log_writer().await;
     }
 }

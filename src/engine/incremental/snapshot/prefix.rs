@@ -14,7 +14,7 @@ pub(super) fn has_monitor_prefix_strictly_inside(
         if anc.is_empty() {
             !p.is_empty()
         } else {
-            p.len() > anc.len() && p.starts_with(anc) && p.as_bytes()[anc.len()] == b'/'
+            p.len() > anc.len() && p.starts_with(anc) && p.as_bytes().get(anc.len()) == Some(&b'/')
         }
     })
 }

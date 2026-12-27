@@ -7,14 +7,16 @@ use std::path::{Path, PathBuf};
 /// confirms `NotFound`. Permission/ACL/directory errors still return `true` so they cannot
 /// shrink `planned_strm_deletes` and bypass the delete circuit breaker.
 pub(in super::super) async fn path_exists_or_inaccessible(path: &Path) -> bool {
+    let io_path = crate::path_utils::to_windows_io_path(path);
     !matches!(
-        tokio::fs::symlink_metadata(path).await,
+        tokio::fs::symlink_metadata(io_path.as_ref()).await,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound
     )
 }
 
 fn probe_deletable_file(path: &Path) -> std::io::Result<bool> {
-    let meta = match std::fs::symlink_metadata(path) {
+    let io_path = crate::path_utils::to_windows_io_path(path);
+    let meta = match std::fs::symlink_metadata(io_path.as_ref()) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
@@ -27,7 +29,9 @@ fn probe_deletable_file(path: &Path) -> std::io::Result<bool> {
     }
     #[cfg(windows)]
     {
-        std::fs::OpenOptions::new().write(true).open(path)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(io_path.as_ref())?;
     }
     Ok(true)
 }
@@ -53,7 +57,7 @@ pub(in super::super) async fn probe_pending_file_deletes(
         for item in strms {
             if folder_paths
                 .iter()
-                .any(|cf| item.local_path.starts_with(cf))
+                .any(|cf| crate::path_utils::path_eq_or_starts_with(&item.local_path, cf))
             {
                 kept_strms.push(item);
                 continue;

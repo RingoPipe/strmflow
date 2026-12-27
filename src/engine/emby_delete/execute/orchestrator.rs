@@ -141,6 +141,9 @@ impl SyncCoordinator {
             BoundedWait::Ready(guard) => Arc::new(guard),
             BoundedWait::Outcome(early) => return Ok(early),
         };
+        if self.is_shutting_down() {
+            return Ok(EmbyDeleteOutcome::ShuttingDown);
+        }
 
         let breaker_scope = EmbyBreakerScope::from_match(&matched, cfg);
         if let Some(early_outcome) = self
@@ -152,6 +155,9 @@ impl SyncCoordinator {
             .await?
         {
             return Ok(early_outcome);
+        }
+        if self.is_shutting_down() {
+            return Ok(EmbyDeleteOutcome::ShuttingDown);
         }
 
         let (enable_gc, protect_subs, clean_empty) = match matched.task {

@@ -46,6 +46,9 @@ pub(in super::super) async fn plan_task_local_changes_snapshot(
     let mut plan = TaskApplyPlan::default();
 
     for mapping in &task.effective_mappings() {
+        if coord.is_shutting_down() {
+            anyhow::bail!("任务已取消");
+        }
         classify_mapping_changes(
             &env,
             mapping,

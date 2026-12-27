@@ -66,7 +66,9 @@ impl TaskApplyRules {
             meta_exts: parse_ext_set(&task.meta_exts),
             upload_exts: parse_ext_set(&task.upload_meta_whitelist),
             exclude_kws: parse_keywords(&task.exclude_keywords),
-            min_bytes: (task.min_video_size_mb as i64) * 1024 * 1024,
+            min_bytes: i64::try_from(task.min_video_size_mb)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1024 * 1024),
         }
     }
 }
@@ -141,6 +143,14 @@ pub(in crate::engine) struct TaskLocalApplyOutput {
     pub(super) t0: Instant,
 }
 
+impl TaskLocalApplyOutput {
+    pub(in crate::engine) async fn cleanup_staged_downloads_async(&mut self) {
+        if let Some(mut batch) = self.staged_meta_downloads.take() {
+            batch.cleanup_async().await;
+        }
+    }
+}
+
 pub(in crate::engine) struct TaskDeferredTransferCtx<'a> {
     pub(in crate::engine) task: &'a SyncTask,
     pub(in crate::engine) acc: &'a GoogleAccount,
@@ -202,6 +212,13 @@ mod tests {
         assert!(rules.upload_exts.contains(".nfo"));
         assert_eq!(rules.exclude_kws, vec!["sample", "trailer", "extra"]);
         assert_eq!(rules.min_bytes, 12 * 1024 * 1024);
+
+        let huge_task = SyncTask {
+            min_video_size_mb: u64::MAX,
+            ..Default::default()
+        };
+        let huge_rules = TaskApplyRules::from_task(&huge_task);
+        assert_eq!(huge_rules.min_bytes, i64::MAX);
     }
 
     #[test]

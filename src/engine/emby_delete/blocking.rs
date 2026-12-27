@@ -44,7 +44,10 @@ impl SyncCoordinator {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let now = tokio::time::Instant::now();
+        let deadline = now
+            .checked_add(timeout)
+            .unwrap_or_else(|| now + Duration::from_secs(3600));
         let permit = match self
             .acquire_emby_fs_permit_until(blocking_fs_semaphore, deadline, permit_stage)
             .await
@@ -129,5 +132,61 @@ impl SyncCoordinator {
                 })),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+
+    #[tokio::test]
+    async fn run_emby_blocking_with_timeout_handles_max_duration_and_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("emby_blocking.db")).unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_shutdown_rx(rx)
+        .with_shutdown_tx(tx)
+        .with_disk_logging_disabled();
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let ready = coord
+            .run_emby_blocking_with_timeout(
+                &sem,
+                Duration::MAX,
+                "permit_stage",
+                "exec_stage",
+                "join_err",
+                || 42usize,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(ready, BoundedWait::Ready(42)));
+
+        coord.request_graceful_shutdown();
+        let shutting_down = coord
+            .run_emby_blocking_with_timeout(
+                &sem,
+                Duration::from_secs(5),
+                "permit_stage",
+                "exec_stage",
+                "join_err",
+                || 99usize,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            shutting_down,
+            BoundedWait::Outcome(EmbyDeleteOutcome::ShuttingDown)
+        ));
+
+        coord.shutdown_log_writer().await;
     }
 }
