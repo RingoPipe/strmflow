@@ -6,6 +6,8 @@ use chrono::Utc;
 use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 
+pub const MAX_LOG_RING_CAPACITY: usize = 2_000;
+
 impl SyncCoordinator {
     pub fn dropped_log_events(&self) -> u64 {
         self.log_writer.dropped_count()
@@ -15,7 +17,13 @@ impl SyncCoordinator {
         self.log_writer.write_error_count()
     }
 
-    pub fn emit_log(&self, level: &str, scope: &str, message: impl Into<String>) {
+    fn emit_log_internal(
+        &self,
+        level: &str,
+        scope: &str,
+        message: impl Into<String>,
+        forward_to_tracing: bool,
+    ) {
         let raw_msg = message.into();
         let msg = bound_log_message(redact_sensitive_text(&raw_msg));
         let level_upper: Cow<'_, str> = match level {
@@ -47,56 +55,58 @@ impl SyncCoordinator {
             (allow, plan)
         };
         let id = self.log_seq.fetch_add(1, Ordering::Relaxed);
-        match level_upper.as_ref() {
-            "ERROR" => {
-                tracing::error!(
-                    target: "strmflow::engine::logging",
-                    event_level = %level,
-                    scope = %scope,
-                    event_id = id,
-                    "{}",
-                    msg
-                );
-            }
-            "WARN" | "WARNING" => {
-                tracing::warn!(
-                    target: "strmflow::engine::logging",
-                    event_level = %level,
-                    scope = %scope,
-                    event_id = id,
-                    "{}",
-                    msg
-                );
-            }
-            "DEBUG" => {
-                tracing::debug!(
-                    target: "strmflow::engine::logging",
-                    event_level = %level,
-                    scope = %scope,
-                    event_id = id,
-                    "{}",
-                    msg
-                );
-            }
-            "TRACE" => {
-                tracing::trace!(
-                    target: "strmflow::engine::logging",
-                    event_level = %level,
-                    scope = %scope,
-                    event_id = id,
-                    "{}",
-                    msg
-                );
-            }
-            _ => {
-                tracing::info!(
-                    target: "strmflow::engine::logging",
-                    event_level = %level,
-                    scope = %scope,
-                    event_id = id,
-                    "{}",
-                    msg
-                );
+        if forward_to_tracing {
+            match level_upper.as_ref() {
+                "ERROR" => {
+                    tracing::error!(
+                        target: "strmflow::engine::logging",
+                        event_level = %level,
+                        scope = %scope,
+                        event_id = id,
+                        "{}",
+                        msg
+                    );
+                }
+                "WARN" | "WARNING" => {
+                    tracing::warn!(
+                        target: "strmflow::engine::logging",
+                        event_level = %level,
+                        scope = %scope,
+                        event_id = id,
+                        "{}",
+                        msg
+                    );
+                }
+                "DEBUG" => {
+                    tracing::debug!(
+                        target: "strmflow::engine::logging",
+                        event_level = %level,
+                        scope = %scope,
+                        event_id = id,
+                        "{}",
+                        msg
+                    );
+                }
+                "TRACE" => {
+                    tracing::trace!(
+                        target: "strmflow::engine::logging",
+                        event_level = %level,
+                        scope = %scope,
+                        event_id = id,
+                        "{}",
+                        msg
+                    );
+                }
+                _ => {
+                    tracing::info!(
+                        target: "strmflow::engine::logging",
+                        event_level = %level,
+                        scope = %scope,
+                        event_id = id,
+                        "{}",
+                        msg
+                    );
+                }
             }
         }
         if !allow_stream {
@@ -144,7 +154,7 @@ impl SyncCoordinator {
         let send_ev = (self.log_tx.receiver_count() > 0).then(|| ev.clone());
         {
             let mut ring = self.log_ring.lock();
-            if ring.len() >= 500 {
+            if ring.len() >= MAX_LOG_RING_CAPACITY {
                 ring.pop_front();
             }
             ring.push_back(ev);
@@ -156,6 +166,16 @@ impl SyncCoordinator {
         if let Some(entry) = disk_entry {
             self.log_writer.try_write(entry);
         }
+    }
+
+    pub fn emit_log(&self, level: &str, scope: &str, message: impl Into<String>) {
+        self.emit_log_internal(level, scope, message, true);
+    }
+
+    /// Receives bridged `tracing` events from `RealtimeTracingBridgeLayer` and pushes them
+    /// into the in-memory ring, SSE stream, and disk log without echoing back to `tracing`.
+    pub fn emit_bridged_tracing_log(&self, level: &str, scope: &str, message: impl Into<String>) {
+        self.emit_log_internal(level, scope, message, false);
     }
 
     pub fn get_buffered_logs(&self) -> Vec<RealtimeLogEvent> {

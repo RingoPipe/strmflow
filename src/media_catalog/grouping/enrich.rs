@@ -6,8 +6,8 @@ use super::season::{
     today_ymd,
 };
 use super::selection::{
-    is_likely_anime, local_season_max_episodes, select_best_tmdb_grouping,
-    tmdb_default_seasons_fit, SelectedGrouping,
+    is_likely_anime, local_season_max_episodes, prioritize_episode_groups,
+    select_best_tmdb_grouping, should_probe_tmdb_episode_groups, SelectedGrouping,
 };
 use crate::engine::SyncCoordinator;
 use crate::integrations::media_meta::{
@@ -116,13 +116,14 @@ async fn resolve_remote_tmdb_meta(
 
 async fn resolve_remote_tmdb_grouping(
     client: &EnrichClient<'_>,
-    tmdb_id: i64,
+    entry: &ScannedMediaEntry,
     tv: &TmdbTvSummary,
     local_season_max: &BTreeMap<u32, u32>,
     override_rec: Option<&MediaSeriesOverrideRecord>,
     series_ended: bool,
     fetch_episode_details: bool,
 ) -> RemoteGroupingResolution {
+    let tmdb_id = tv.id;
     let override_mode = override_rec
         .map(|o| o.grouping_mode.as_str())
         .unwrap_or("auto");
@@ -132,7 +133,7 @@ async fn resolve_remote_tmdb_grouping(
 
     let needs_groups = fetch_episode_details
         || override_mode == "tmdb_episode_group"
-        || !tmdb_default_seasons_fit(local_season_max, tv);
+        || should_probe_tmdb_episode_groups(entry, tv, local_season_max);
 
     if needs_groups {
         available_groups = fetch_tv_episode_groups_cached(
@@ -170,7 +171,7 @@ async fn resolve_remote_tmdb_grouping(
         }
     } else if override_mode == "auto" && !available_groups.is_empty() {
         let mut details = Vec::new();
-        for brief in available_groups.iter().take(4) {
+        for brief in prioritize_episode_groups(&available_groups, local_season_max) {
             if let Ok(Some(det)) = fetch_episode_group_detail_cached(
                 &client.coord.db,
                 client.http,
@@ -200,6 +201,7 @@ async fn resolve_remote_tmdb_grouping(
 async fn resolve_remote_bangumi_fallback(
     client: &EnrichClient<'_>,
     entry: &ScannedMediaEntry,
+    local_season_max: &BTreeMap<u32, u32>,
     override_rec: Option<&MediaSeriesOverrideRecord>,
     tmdb_meta: &RemoteTmdbMeta,
     bangumi_enabled: bool,
@@ -249,19 +251,12 @@ async fn resolve_remote_bangumi_fallback(
                         },
                     };
                 }
-                let max_sn = entry
-                    .seasons
-                    .keys()
-                    .copied()
-                    .filter(|&sn| sn > 0)
-                    .max()
-                    .unwrap_or(1);
-                if !entry.is_movie && max_sn > 1 {
+                if !entry.is_movie {
                     bangumi_seasons = resolve_bangumi_season_subjects_cached(
                         &client.coord.db,
                         client.http,
                         bd,
-                        max_sn,
+                        local_season_max,
                         client.force_refresh,
                     )
                     .await;
@@ -296,7 +291,7 @@ async fn build_enriched_seasons(
                         .and_then(|tv| tv.seasons.iter().find(|s| s.season_number == sn))
                         .map(|s| s.episode_count)
                         .unwrap_or(0);
-                    let eps = if fetch_episode_details {
+                    let eps = if (fetch_episode_details || sn > 0) && brief_cnt > 0 {
                         if let Some(tid) = tmdb_meta.tmdb_id {
                             fetch_tv_season_cached(
                                 &client.coord.db,
@@ -370,29 +365,29 @@ pub(crate) async fn enrich_scanned_entry(
         .map(|t| is_tmdb_series_ended(&t.status))
         .unwrap_or_else(|| is_tmdb_series_ended(&entry.nfo_status));
 
-    let mut grouping =
-        if let (Some(tid), Some(tv)) = (tmdb_meta.tmdb_id, tmdb_meta.tv_summary.as_ref()) {
-            resolve_remote_tmdb_grouping(
-                &client,
-                tid,
-                tv,
-                &local_season_max,
-                override_rec,
-                series_ended,
-                fetch_episode_details,
-            )
-            .await
-        } else {
-            RemoteGroupingResolution {
-                available_groups: Vec::new(),
-                selected_group_detail: None,
-                selected_grouping: SelectedGrouping::LocalOnly,
-            }
-        };
+    let mut grouping = if let Some(tv) = tmdb_meta.tv_summary.as_ref() {
+        resolve_remote_tmdb_grouping(
+            &client,
+            entry,
+            tv,
+            &local_season_max,
+            override_rec,
+            series_ended,
+            fetch_episode_details,
+        )
+        .await
+    } else {
+        RemoteGroupingResolution {
+            available_groups: Vec::new(),
+            selected_group_detail: None,
+            selected_grouping: SelectedGrouping::LocalOnly,
+        }
+    };
 
     let (bangumi_id, bangumi_seasons) = resolve_remote_bangumi_fallback(
         &client,
         entry,
+        &local_season_max,
         override_rec,
         &tmdb_meta,
         bangumi_enabled,
@@ -434,6 +429,30 @@ pub(crate) async fn enrich_scanned_entry(
         seasons: &seasons,
         movie_version_count: movie_versions.len(),
     });
+
+    let seasons_summary = seasons
+        .iter()
+        .filter(|s| s.season_number > 0)
+        .map(|s| {
+            format!(
+                "S{}:{}/{}{}",
+                s.season_number,
+                s.aired_episodes,
+                s.expected_episodes,
+                if s.season_ended { "✓" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    tracing::debug!(
+        title = %card.title,
+        grouping = %card.grouping_label,
+        tmdb_id = ?card.tmdb_id,
+        bangumi_id = ?card.bangumi_id,
+        series_ended = card.series_ended,
+        seasons = %seasons_summary,
+        "完成单条目官方数据判定"
+    );
 
     MediaCatalogEntryDetail {
         card,

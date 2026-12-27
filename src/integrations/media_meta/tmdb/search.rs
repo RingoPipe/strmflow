@@ -1,5 +1,6 @@
 use super::client::{
-    read_cached_json, tmdb_get_json_with_base, write_cached_json, SEARCH_TTL_SECS, TMDB_API_BASE,
+    read_cached_json, tmdb_get_json_with_base, write_cached_json, write_fail_sentinel,
+    SEARCH_TTL_SECS, TMDB_API_BASE,
 };
 use crate::db::Database;
 use anyhow::Result;
@@ -77,6 +78,8 @@ pub(super) async fn search_tv_cached_with_base(
     }
     if had_success_response {
         write_cached_json(db, &cache_key, "tmdb", &found_id, SEARCH_TTL_SECS).await;
+    } else {
+        write_fail_sentinel(db, &cache_key).await;
     }
     Ok(found_id)
 }
@@ -147,6 +150,8 @@ pub(super) async fn search_movie_cached_with_base(
     }
     if had_success_response {
         write_cached_json(db, &cache_key, "tmdb", &found_id, SEARCH_TTL_SECS).await;
+    } else {
+        write_fail_sentinel(db, &cache_key).await;
     }
     Ok(found_id)
 }

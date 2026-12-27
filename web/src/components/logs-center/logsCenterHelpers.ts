@@ -5,9 +5,11 @@ export {
 } from './logs-center-helpers/executionModeMeta';
 export {
   buildLogExportFilename,
+  collectActiveLogScopes,
   filterLiveLogs,
   formatPlainLogLine,
   logLevelBadgeClass,
+  type LogScopeOption,
 } from './logs-center-helpers/liveLogHelpers';
 export {
   cleanActionPreview,

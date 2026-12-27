@@ -1,6 +1,8 @@
+use super::bridge::{is_noisy_third_party_debug_target, RealtimeTracingBridgeLayer};
 use super::redact::{strip_control_chars, truncate_utf8_with_suffix};
 use clap::ValueEnum;
 use std::sync::Arc;
+use tracing_subscriber::filter::FilterFn;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
@@ -146,18 +148,24 @@ pub fn init_tracing(format: LogFormat, initial_filter: EnvFilter) -> LogFilterRe
     let (filter_layer, reload_handle) = tracing_subscriber::reload::Layer::new(initial_filter);
     let reloader: LogFilterReloader =
         Arc::new(move |new_filter| reload_handle.reload(new_filter).map_err(|e| e.to_string()));
+    let noise_guard =
+        FilterFn::new(|meta| !is_noisy_third_party_debug_target(meta.target(), meta.level()));
 
     match format {
         LogFormat::Text => {
             tracing_subscriber::registry()
                 .with(filter_layer)
+                .with(noise_guard)
                 .with(tracing_subscriber::fmt::layer())
+                .with(RealtimeTracingBridgeLayer)
                 .init();
         }
         LogFormat::Json => {
             tracing_subscriber::registry()
                 .with(filter_layer)
+                .with(noise_guard)
                 .with(tracing_subscriber::fmt::layer().json())
+                .with(RealtimeTracingBridgeLayer)
                 .init();
         }
     }

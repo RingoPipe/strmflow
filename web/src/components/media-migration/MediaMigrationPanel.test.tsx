@@ -730,4 +730,44 @@ describe('MediaMigrationPanel & SeriesDetailDrawer', () => {
     render(<MediaMigrationPanel />);
     expect(await screen.findByText('暂无可用同步任务')).toBeInTheDocument();
   });
+
+  it('automatically polls when enriching is true and clears spinner once completed', async () => {
+    const listSpy = vi
+      .spyOn(mediaCatalogApi, 'listEntries')
+      .mockReset()
+      .mockResolvedValueOnce({
+        task_id: 't-air',
+        task_name: '追新动漫',
+        drive_id: 'drv1',
+        has_tmdb_key: true,
+        tmdb_source: 'global',
+        bangumi_enabled: true,
+        enriching: true,
+        pending_enrich_count: 20,
+        items: [{ ...MOCK_CARD, any_season_ended: false, series_ended: false }],
+      })
+      .mockResolvedValueOnce({
+        task_id: 't-air',
+        task_name: '追新动漫',
+        drive_id: 'drv1',
+        has_tmdb_key: true,
+        tmdb_source: 'global',
+        bangumi_enabled: true,
+        enriching: false,
+        pending_enrich_count: 0,
+        items: [MOCK_CARD],
+      });
+
+    render(<MediaMigrationPanel />);
+    expect(await screen.findByText(/后台补全官方数据中（20 项）/)).toBeInTheDocument();
+
+    await waitFor(
+      () => {
+        expect(listSpy).toHaveBeenCalledTimes(2);
+        expect(screen.queryByText(/后台补全官方数据中/)).not.toBeInTheDocument();
+      },
+      { timeout: 6000 }
+    );
+    expect(screen.getAllByText('全剧完结').length).toBeGreaterThanOrEqual(2);
+  });
 });

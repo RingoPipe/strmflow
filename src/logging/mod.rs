@@ -1,5 +1,6 @@
 #![warn(clippy::too_many_lines)]
 
+mod bridge;
 mod disk;
 mod filter;
 mod http_trace;
@@ -7,6 +8,10 @@ mod redact;
 mod retention;
 mod worker;
 
+pub use bridge::{
+    clear_realtime_log_bridge, is_noisy_third_party_debug_target, map_target_to_scope,
+    register_realtime_log_bridge, RealtimeBridgeSink, RealtimeTracingBridgeLayer,
+};
 pub(crate) use disk::LogWriteEntry;
 #[cfg(test)]
 use disk::{flush_and_drop_log_writer, open_daily_log_file, DISK_LOG_WARN_INTERVAL};

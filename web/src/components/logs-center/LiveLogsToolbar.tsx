@@ -18,6 +18,8 @@ export function LiveLogsToolbar({ state, actions }: LiveLogsToolbarProps) {
   const {
     count,
     level,
+    scope = 'ALL',
+    availableScopes = [],
     keyword,
     newestFirst,
     autoScrollLock,
@@ -31,6 +33,7 @@ export function LiveLogsToolbar({ state, actions }: LiveLogsToolbarProps) {
     onChangeRuntimeLogLevel,
     onReconnect,
     onLevelChange,
+    onScopeChange,
     onKeywordChange,
     onToggleSortOrder,
     onToggleAutoScrollLock,
@@ -64,10 +67,13 @@ export function LiveLogsToolbar({ state, actions }: LiveLogsToolbarProps) {
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2">
         <LiveLogsFilterBar
           level={level}
+          scope={scope}
+          availableScopes={availableScopes}
           keyword={keyword}
           logLevelStatus={logLevelStatus}
           logLevelBusy={logLevelBusy}
           onLevelChange={onLevelChange}
+          onScopeChange={onScopeChange}
           onKeywordChange={onKeywordChange}
           onChangeRuntimeLogLevel={onChangeRuntimeLogLevel}
         />

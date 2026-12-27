@@ -7,6 +7,7 @@ import {
   EXECUTION_MODE_FILTER_OPTIONS,
   buildLogExportFilename,
   cleanActionPreview,
+  collectActiveLogScopes,
   computeExecutionSummary,
   filterExecutionHistory,
   filterLiveLogs,
@@ -128,6 +129,11 @@ describe('logsCenterHelpers', () => {
     expect(filterLiveLogs(logs, 'ERROR', 'strm', false).map((l) => l.id)).toEqual([2]);
     expect(filterLiveLogs(logs, 'WARN', '', false).map((l) => l.id)).toEqual([3]);
     expect(filterLiveLogs(logs, 'DEBUG', '', false).map((l) => l.id)).toEqual([4]);
+    expect(filterLiveLogs(logs, 'ALL', '', false, 'strm_sync').map((l) => l.id)).toEqual([2]);
+    expect(collectActiveLogScopes(logs)).toEqual([
+      { scope: 'gd_webhook', count: 3 },
+      { scope: 'strm_sync', count: 1 },
+    ]);
   });
 
   it('filters execution history and computes execution summary totals', () => {

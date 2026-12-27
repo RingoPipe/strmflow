@@ -220,14 +220,18 @@ async fn test_emit_log_ring_cap_level_filtering_and_dir_warning_reset() {
     assert!(rx.try_recv().is_err());
     assert!(!coord.log_dir_warning_emitted.load(Ordering::Relaxed));
 
-    // Emitting > 500 allowed logs caps ring buffer at 500 (FIFO eviction) and sets warning flag.
-    for i in 0..505 {
+    // Emitting > MAX_LOG_RING_CAPACITY allowed logs caps ring buffer (FIFO eviction) and sets warning flag.
+    let total = super::emit::MAX_LOG_RING_CAPACITY + 5;
+    for i in 0..total {
         coord.emit_log("WARN", "TestScope", format!("msg-{}", i));
     }
     let buffered = coord.get_buffered_logs();
-    assert_eq!(buffered.len(), 500);
+    assert_eq!(buffered.len(), super::emit::MAX_LOG_RING_CAPACITY);
     assert_eq!(buffered.first().unwrap().message, "msg-5");
-    assert_eq!(buffered.last().unwrap().message, "msg-504");
+    assert_eq!(
+        buffered.last().unwrap().message,
+        format!("msg-{}", total - 1)
+    );
     assert!(coord.log_dir_warning_emitted.load(Ordering::Relaxed));
 
     coord.clear_buffered_logs();
@@ -343,4 +347,37 @@ async fn test_emit_log_redacts_secrets_bounds_length_and_sanitizes_disk_newlines
     assert!(!disk_lines[0].contains("s3cr3t"));
     assert!(!disk_lines[0].contains("eyJsecretToken12345"));
     assert!(disk_lines[0].contains("FORGED LINE"));
+}
+
+#[tokio::test]
+async fn test_emit_bridged_tracing_log_respects_level_and_redacts() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let mut cfg = crate::models::AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.logging.log_level = "info".to_string();
+    let coord = build_logging_test_coordinator(tmp.path(), &cfg);
+
+    coord.emit_bridged_tracing_log("DEBUG", "TMDB", "filtered debug payload");
+    assert!(coord.get_buffered_logs().is_empty());
+
+    coord.emit_bridged_tracing_log(
+        "INFO",
+        "MediaCatalog",
+        "migrate ok Authorization: Bearer secretTok999",
+    );
+    let buffered = coord.get_buffered_logs();
+    assert_eq!(buffered.len(), 1);
+    assert_eq!(buffered[0].level, "INFO");
+    assert_eq!(buffered[0].scope, "MediaCatalog");
+    assert!(!buffered[0].message.contains("secretTok999"));
+    assert!(buffered[0].message.contains("Bearer [REDACTED]"));
+
+    coord.update_log_level_only("debug".to_string());
+    coord.emit_bridged_tracing_log("DEBUG", "TMDB", "tmdb season detail fetched");
+    let buffered = coord.get_buffered_logs();
+    assert_eq!(buffered.len(), 2);
+    assert_eq!(buffered[1].level, "DEBUG");
+    assert_eq!(buffered[1].scope, "TMDB");
+
+    coord.shutdown_log_writer().await;
 }
