@@ -12,12 +12,17 @@ use std::time::Duration;
 pub(super) const WECHAT_SEND_TIMEOUT: Duration = Duration::from_secs(20);
 pub(super) const WECHAT_CANCELLED_MSG: &str = "企微推送已取消";
 
-pub(super) fn resolve_proxy_base(wc: &WeChatChannelConfig) -> &str {
-    if wc.proxy_url.trim().is_empty() {
-        "https://qyapi.weixin.qq.com"
-    } else {
-        normalize_base_url(&wc.proxy_url)
+pub(super) fn resolve_proxy_base(wc: &WeChatChannelConfig) -> Result<&str> {
+    let custom = wc.proxy_url.trim();
+    if custom.is_empty() {
+        return Ok("https://qyapi.weixin.qq.com");
     }
+    let parsed =
+        reqwest::Url::parse(custom).map_err(|_| anyhow::anyhow!("企业微信代理地址格式无效"))?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        bail!("企业微信代理基础地址不允许包含查询参数或锚点");
+    }
+    Ok(normalize_base_url(custom))
 }
 
 pub(super) async fn send_wechat_request(
@@ -86,10 +91,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_proxy_base_defaults_and_normalizes() {
+    fn resolve_proxy_base_defaults_normalizes_and_rejects_query_or_fragment() {
         let default_wc = WeChatChannelConfig::default();
         assert_eq!(
-            resolve_proxy_base(&default_wc),
+            resolve_proxy_base(&default_wc).unwrap(),
             "https://qyapi.weixin.qq.com"
         );
 
@@ -98,9 +103,27 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            resolve_proxy_base(&custom_wc),
+            resolve_proxy_base(&custom_wc).unwrap(),
             "https://proxy.example.com/wechat"
         );
+
+        let query_wc = WeChatChannelConfig {
+            proxy_url: "https://proxy.example.com/wechat?key=leak".into(),
+            ..Default::default()
+        };
+        assert!(resolve_proxy_base(&query_wc).is_err());
+
+        let frag_wc = WeChatChannelConfig {
+            proxy_url: "https://proxy.example.com/wechat#frag".into(),
+            ..Default::default()
+        };
+        assert!(resolve_proxy_base(&frag_wc).is_err());
+
+        let invalid_wc = WeChatChannelConfig {
+            proxy_url: "not a url".into(),
+            ..Default::default()
+        };
+        assert!(resolve_proxy_base(&invalid_wc).is_err());
     }
 
     #[test]

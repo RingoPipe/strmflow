@@ -38,7 +38,7 @@ fn downgrade_table_html(table_inner: &str, re_tr: &Regex, re_th: &Regex, re_td: 
 }
 
 fn filter_legacy_html_tags(text: &str, re_all_tag: &Regex) -> String {
-    let mut spoiler_span_depth = 0usize;
+    let mut span_is_spoiler_stack: Vec<bool> = Vec::new();
     re_all_tag
         .replace_all(text, |caps: &regex::Captures| {
             let raw_tag = caps.get(0).map(|m| m.as_str()).unwrap_or("");
@@ -49,14 +49,14 @@ fn filter_legacy_html_tags(text: &str, re_all_tag: &Regex) -> String {
                 .unwrap_or_default();
             if name == "span" {
                 if !is_close {
-                    if raw_tag.contains("tg-spoiler") {
-                        spoiler_span_depth += 1;
+                    let is_spoiler = raw_tag.contains("tg-spoiler");
+                    span_is_spoiler_stack.push(is_spoiler);
+                    if is_spoiler {
                         return raw_tag.to_string();
                     }
                     return String::new();
                 }
-                if spoiler_span_depth > 0 {
-                    spoiler_span_depth -= 1;
+                if span_is_spoiler_stack.pop() == Some(true) {
                     return raw_tag.to_string();
                 }
                 return String::new();

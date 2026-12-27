@@ -19,8 +19,12 @@ fn split_long_markdown_v2_line(line: &str, first_limit: usize, next_limit: usize
         // Avoid splitting right after an unescaped trailing backslash (`\x` escape pair).
         let prefix = &rest[..split_at];
         let trailing_backslashes = prefix.chars().rev().take_while(|&c| c == '\\').count();
-        if trailing_backslashes % 2 == 1 && split_at > 1 {
-            split_at -= 1;
+        if trailing_backslashes % 2 == 1 {
+            if split_at > 1 {
+                split_at -= 1;
+            } else if let Some(escaped_ch) = rest[split_at..].chars().next() {
+                split_at += escaped_ch.len_utf8();
+            }
         }
         if split_at == 0 {
             split_at = rest

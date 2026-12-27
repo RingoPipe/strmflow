@@ -1,6 +1,8 @@
 use crate::integrations::telegram_fmt::TelegramFormatMode;
 use crate::models::{CustomMessageNotifyConfig, TelegramChannelConfig, WeChatChannelConfig};
-use regex::Regex;
+use regex::RegexBuilder;
+
+const FILTER_WORD_REGEX_SIZE_LIMIT_BYTES: usize = 256 * 1024;
 
 pub(crate) fn hit_filter_words(text: &str, filter_words: &str) -> bool {
     for token in filter_words
@@ -8,7 +10,10 @@ pub(crate) fn hit_filter_words(text: &str, filter_words: &str) -> bool {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if let Ok(re) = Regex::new(token) {
+        if let Ok(re) = RegexBuilder::new(token)
+            .size_limit(FILTER_WORD_REGEX_SIZE_LIMIT_BYTES)
+            .build()
+        {
             if re.is_match(text) {
                 return true;
             }

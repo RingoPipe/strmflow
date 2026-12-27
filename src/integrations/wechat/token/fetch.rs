@@ -1,4 +1,4 @@
-use super::parse::{parse_token_response, TokenParseResult};
+use super::parse::{parse_token_response, redact_wechat_secret, TokenParseResult};
 use crate::integrations::http::{
     classify_reqwest_error, compute_backoff_delay, drain_and_discard, is_retryable_reqwest_error,
     is_retryable_status, read_bounded_text, resolve_retry_delay, send_measured_deferred,
@@ -51,10 +51,8 @@ pub(super) async fn fetch_wechat_access_token(
                     }
                     continue;
                 }
-                return Err(anyhow!(
-                    "获取企微 access_token 请求失败: {}",
-                    e.without_url()
-                ));
+                let safe_err = redact_wechat_secret(&e.without_url().to_string(), appsecret);
+                return Err(anyhow!("获取企微 access_token 请求失败: {}", safe_err));
             }
         };
         let tok_status = tok_resp.status();
@@ -84,10 +82,8 @@ pub(super) async fn fetch_wechat_access_token(
                 if let Some(m) = pending_metric.take() {
                     m.record(classify_reqwest_error(&e));
                 }
-                return Err(anyhow!(
-                    "读取企微 access_token 响应失败: {}",
-                    e.without_url()
-                ));
+                let safe_err = redact_wechat_secret(&e.without_url().to_string(), appsecret);
+                return Err(anyhow!("读取企微 access_token 响应失败: {}", safe_err));
             }
         };
         match parse_token_response(tok_status, &tok_body, appsecret, attempt < max_attempts) {

@@ -21,7 +21,7 @@ pub(super) async fn read_app_response_errcode(
             if let Some(m) = pending_metric.take() {
                 m.record(classify_reqwest_error(&e));
             }
-            let safe_err = e.without_url();
+            let safe_err = redact_wechat_secret(&e.without_url().to_string(), access_token);
             tracing::warn!(
                 mode = "app",
                 attempt = transient_attempt,

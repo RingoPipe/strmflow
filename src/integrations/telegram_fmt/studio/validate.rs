@@ -132,14 +132,34 @@ pub fn validate_telegram_template_draft(
     } else {
         TELEGRAM_STANDARD_HTML_MAX_CHARS
     };
-    let (std_html_errs, mut warnings) =
-        validate_telegram_standard_html(effective_std, true, false, std_max);
-    standard_errors.extend(std_html_errs);
+    let mut warnings = Vec::new();
+    let std_oversized = effective_std.chars().count()
+        > crate::integrations::telegram_rich_validator::TELEGRAM_TEMPLATE_MAX_CHARS;
+    if !std_oversized {
+        let (std_html_errs, std_warns) =
+            validate_telegram_standard_html(effective_std, true, false, std_max);
+        standard_errors.extend(std_html_errs);
+        warnings.extend(std_warns);
+    }
 
     let mut rich_errors = validate_template_syntax(effective_rich, "rich");
-    let (rich_html_errs, rich_warns) = validate_telegram_rich_html(effective_rich, true, false);
-    rich_errors.extend(rich_html_errs);
-    warnings.extend(rich_warns);
+    let rich_oversized = effective_rich.chars().count()
+        > crate::integrations::telegram_rich_validator::TELEGRAM_TEMPLATE_MAX_CHARS;
+    if !rich_oversized {
+        let (rich_html_errs, rich_warns) = validate_telegram_rich_html(effective_rich, true, false);
+        rich_errors.extend(rich_html_errs);
+        warnings.extend(rich_warns);
+    }
+
+    if std_oversized || rich_oversized {
+        return TelegramTemplateValidationResult {
+            valid: false,
+            standard_errors,
+            rich_errors,
+            warnings,
+            previews: Vec::new(),
+        };
+    }
 
     let samples = build_telegram_studio_samples(eff_event);
     let mut tg_draft = TelegramChannelConfig {

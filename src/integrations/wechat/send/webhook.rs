@@ -69,7 +69,7 @@ async fn deliver_webhook_chunk(
                     sleep_backoff_or_cancel(policy, attempt, cancel).await?;
                     continue;
                 }
-                let safe_err = e.without_url();
+                let safe_err = redact_wechat_secret(&e.without_url().to_string(), webhook_key);
                 tracing::warn!(
                     mode = "webhook_bot",
                     error = %safe_err,
@@ -92,7 +92,7 @@ async fn deliver_webhook_chunk(
                 if let Some(m) = pending_metric.take() {
                     m.record(classify_reqwest_error(&e));
                 }
-                let safe_err = e.without_url();
+                let safe_err = redact_wechat_secret(&e.without_url().to_string(), webhook_key);
                 tracing::warn!(
                     mode = "webhook_bot",
                     status = status.as_u16(),

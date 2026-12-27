@@ -346,3 +346,12 @@ fn test_validator_quoted_gt_th_block_disallowed_tags_and_multiline_template_offs
     assert_eq!(errs_tpl[0].line, 4);
     assert_eq!(errs_tpl[0].column, 4);
 }
+
+#[test]
+fn test_validate_template_syntax_rejects_oversized_template() {
+    let huge = "x".repeat(TELEGRAM_TEMPLATE_MAX_CHARS + 1);
+    let errs = validate_template_syntax(&huge, "rich");
+    assert_eq!(errs.len(), 1);
+    assert_eq!(errs[0].target, "rich");
+    assert!(errs[0].message.contains("上限"));
+}

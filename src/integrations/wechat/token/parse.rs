@@ -23,16 +23,38 @@ pub(in crate::integrations::wechat) fn is_wechat_token_expired_errcode(errcode: 
     matches!(errcode, 40001 | 40014 | 42001)
 }
 
+fn redact_wechat_query_and_userinfo(raw: &str) -> String {
+    static RE_USERINFO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RE_QUERY_SECRET: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+
+    let re_userinfo = RE_USERINFO.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(https?|socks5h?)://[^/\s@]+@").expect("valid url userinfo regex")
+    });
+    let re_query = RE_QUERY_SECRET.get_or_init(|| {
+        regex::Regex::new(r"(?i)([?&](?:corpsecret|access_token|key)=)[^&\s#]+")
+            .expect("valid wechat query secret regex")
+    });
+
+    let masked_userinfo = re_userinfo.replace_all(raw, "$1://***@");
+    re_query
+        .replace_all(&masked_userinfo, "${1}[REDACTED]")
+        .into_owned()
+}
+
 pub(in crate::integrations::wechat) fn redact_wechat_secret(raw: &str, secret: &str) -> String {
-    if secret.is_empty() {
-        return raw.to_string();
+    let mut redacted = raw.to_string();
+    if !secret.is_empty() {
+        redacted = redacted.replace(secret, "[REDACTED]");
+        let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+        if !encoded.is_empty() && encoded != secret {
+            redacted = redacted.replace(&encoded, "[REDACTED]");
+            let lower_encoded = encoded.to_ascii_lowercase();
+            if lower_encoded != encoded && lower_encoded != secret {
+                redacted = redacted.replace(&lower_encoded, "[REDACTED]");
+            }
+        }
     }
-    let mut redacted = raw.replace(secret, "[REDACTED]");
-    let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
-    if !encoded.is_empty() && encoded != secret {
-        redacted = redacted.replace(&encoded, "[REDACTED]");
-    }
-    redacted
+    redact_wechat_query_and_userinfo(&redacted)
 }
 
 pub(super) fn parse_token_response(
@@ -209,5 +231,15 @@ mod tests {
             "upstream echoed [REDACTED] and [REDACTED] in error"
         );
         assert_eq!(redact_wechat_secret("unchanged", ""), "unchanged");
+
+        let with_query_and_proxy = "proxy http://u:p@10.0.0.2:8080 failed for /cgi-bin/gettoken?corpid=ww1&corpsecret=sec%2fret%2bkey%3d123&access_token=live_tok_999&key=hook_key_888";
+        let masked = redact_wechat_secret(with_query_and_proxy, secret);
+        assert!(!masked.contains("u:p@"));
+        assert!(!masked.contains("sec%2fret%2bkey%3d123"));
+        assert!(!masked.contains("live_tok_999"));
+        assert!(!masked.contains("hook_key_888"));
+        assert!(masked.contains("http://***@10.0.0.2:8080"));
+        assert!(masked.contains("access_token=[REDACTED]"));
+        assert!(masked.contains("key=[REDACTED]"));
     }
 }

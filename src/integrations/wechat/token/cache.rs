@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const WECHAT_TOKEN_REFRESH_MARGIN_SECS: u64 = 300;
+const WECHAT_TOKEN_MAX_EXPIRES_IN_SECS: u64 = 86_400;
 pub(in crate::integrations) const WECHAT_TOKEN_CACHE_MAX_ENTRIES: usize = 64;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -75,13 +76,18 @@ pub(super) fn store_cached_wechat_token(
     access_token: &str,
     expires_in_secs: u64,
 ) {
-    let effective_ttl = expires_in_secs.saturating_sub(WECHAT_TOKEN_REFRESH_MARGIN_SECS);
+    let bounded_expires = expires_in_secs.min(WECHAT_TOKEN_MAX_EXPIRES_IN_SECS);
+    let effective_ttl = bounded_expires.saturating_sub(WECHAT_TOKEN_REFRESH_MARGIN_SECS);
     if effective_ttl == 0 {
+        dispatcher.wechat_token_cache.write().remove(&key);
         return;
     }
 
     let now = Instant::now();
-    let expires_at = now + Duration::from_secs(effective_ttl);
+    let Some(expires_at) = now.checked_add(Duration::from_secs(effective_ttl)) else {
+        dispatcher.wechat_token_cache.write().remove(&key);
+        return;
+    };
     let mut guard = dispatcher.wechat_token_cache.write();
     guard.retain(|_, entry| now < entry.expires_at);
     while !guard.contains_key(&key) && guard.len() >= WECHAT_TOKEN_CACHE_MAX_ENTRIES {
@@ -191,6 +197,27 @@ mod tests {
             &key.appsecret,
             "good-tok",
         );
+        assert!(read_cached_wechat_token(&dispatcher, &key, None).is_none());
+    }
+
+    #[test]
+    fn cache_clamps_extreme_ttl_without_overflow_and_evicts_stale_on_short_ttl() {
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let key = WeChatTokenKey {
+            proxy: "https://qyapi.weixin.qq.com".into(),
+            corpid: "corp-overflow".into(),
+            appsecret: "sec-overflow".into(),
+        };
+
+        // Extreme expires_in must clamp cleanly instead of panicking on Instant arithmetic.
+        store_cached_wechat_token(&dispatcher, key.clone(), "clamped-tok", u64::MAX);
+        assert_eq!(
+            read_cached_wechat_token(&dispatcher, &key, None).as_deref(),
+            Some("clamped-tok")
+        );
+
+        // A refreshed token with TTL at or below the 300s margin must evict any prior entry.
+        store_cached_wechat_token(&dispatcher, key.clone(), "short-refresh", 120);
         assert!(read_cached_wechat_token(&dispatcher, &key, None).is_none());
     }
 }

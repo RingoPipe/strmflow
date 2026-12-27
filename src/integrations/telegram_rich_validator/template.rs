@@ -1,4 +1,4 @@
-use super::{offset_to_line_col, TemplateDiagnostic};
+use super::{offset_to_line_col, TemplateDiagnostic, TELEGRAM_TEMPLATE_MAX_CHARS};
 
 /// Replaces `{{#if ...}}`, `{{else}}`, `{{/if}}`, and `{{var}}` tokens with same-length spaces
 /// (preserving newlines) so HTML validation reports exact 1-based line and column offsets.
@@ -36,6 +36,19 @@ pub(super) fn strip_template_tokens_preserving_positions(src: &str) -> String {
 /// Audits StrmFlow template control tokens (`{{#if var}}`, `{{else}}`, `{{/if}}`, `{{var}}`).
 pub fn validate_template_syntax(src: &str, target: &str) -> Vec<TemplateDiagnostic> {
     let mut errors: Vec<TemplateDiagnostic> = Vec::new();
+    let char_count = src.chars().count();
+    if char_count > TELEGRAM_TEMPLATE_MAX_CHARS {
+        errors.push(TemplateDiagnostic::error(
+            1,
+            1,
+            format!(
+                "模板长度超出 {} 字符上限（当前 {} 字符）",
+                TELEGRAM_TEMPLATE_MAX_CHARS, char_count
+            ),
+            target,
+        ));
+        return errors;
+    }
     let mut if_stack: Vec<(usize, usize, bool)> = Vec::new();
     let bytes = src.as_bytes();
     let mut i = 0usize;

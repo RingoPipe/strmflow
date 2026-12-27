@@ -26,7 +26,7 @@ pub(in crate::integrations) async fn send_wechat_payload_with_policy(
     policy: RetryPolicy,
 ) -> Result<String> {
     let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
-    let proxy = transport::resolve_proxy_base(wc);
+    let proxy = transport::resolve_proxy_base(wc)?;
     if wc.mode == "webhook_bot" {
         return webhook::send_webhook_bot_payload(
             dispatcher,
