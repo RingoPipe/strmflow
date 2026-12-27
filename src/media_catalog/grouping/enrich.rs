@@ -430,6 +430,30 @@ pub(crate) async fn enrich_scanned_entry(
         movie_version_count: movie_versions.len(),
     });
 
+    let seasons_summary = seasons
+        .iter()
+        .filter(|s| s.season_number > 0)
+        .map(|s| {
+            format!(
+                "S{}:{}/{}{}",
+                s.season_number,
+                s.aired_episodes,
+                s.expected_episodes,
+                if s.season_ended { "✓" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    tracing::debug!(
+        title = %card.title,
+        grouping = %card.grouping_label,
+        tmdb_id = ?card.tmdb_id,
+        bangumi_id = ?card.bangumi_id,
+        series_ended = card.series_ended,
+        seasons = %seasons_summary,
+        "完成单条目官方数据判定"
+    );
+
     MediaCatalogEntryDetail {
         card,
         overview,

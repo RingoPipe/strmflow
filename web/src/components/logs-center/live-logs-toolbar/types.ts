@@ -1,9 +1,12 @@
 import type { LogLevelStatus } from '../../../api/logs';
 import type { SseConnectionStatus } from '../../../stores/sseLogStore';
+import type { LogScopeOption } from '../logsCenterHelpers';
 
 export interface LiveLogsToolbarState {
   count: number;
   level: string;
+  scope?: string;
+  availableScopes?: readonly LogScopeOption[];
   keyword: string;
   newestFirst: boolean;
   autoScrollLock: boolean;
@@ -18,6 +21,7 @@ export interface LiveLogsToolbarActions {
   onChangeRuntimeLogLevel?: (level: string) => void;
   onReconnect?: () => void;
   onLevelChange: (level: string) => void;
+  onScopeChange?: (scope: string) => void;
   onKeywordChange: (keyword: string) => void;
   onToggleSortOrder: () => void;
   onToggleAutoScrollLock: () => void;

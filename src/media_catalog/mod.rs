@@ -39,6 +39,7 @@ use parking_lot::Mutex;
 use scanner::{scan_task_media_entries, ScannedMediaEntry};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
+use std::time::Instant;
 
 const BG_ENRICH_CONCURRENCY: usize = 6;
 
@@ -72,10 +73,20 @@ fn spawn_background_catalog_enrichment(
             return true;
         }
     }
-    let release = TaskEnrichGuard { task_id };
+    let release = TaskEnrichGuard {
+        task_id: task_id.clone(),
+    };
+    let entry_count = entries.len();
     let coord_for_spawn = coord.clone();
+    tracing::info!(
+        task_id = %task_id,
+        pending_count = entry_count,
+        force_refresh = force_refresh,
+        "启动媒体目录后台官方数据补全"
+    );
     coord_for_spawn.spawn_background_task(async move {
         let _release = release;
+        let started = Instant::now();
         let coord_ref = &coord;
         let cfg_ref = &cfg;
         let overrides_ref = &overrides;
@@ -89,6 +100,12 @@ fn spawn_background_catalog_enrichment(
                     .await;
             })
             .await;
+        tracing::info!(
+            task_id = %task_id,
+            processed = entry_count,
+            latency_ms = started.elapsed().as_millis() as u64,
+            "媒体目录后台官方数据补全完成"
+        );
     })
 }
 
@@ -97,6 +114,7 @@ pub async fn list_task_media_catalog(
     task_id: &str,
     force_refresh: bool,
 ) -> Result<MediaCatalogListResp> {
+    let started = Instant::now();
     let cfg = coord.db.load_config()?;
     let task = coord
         .db
@@ -162,6 +180,19 @@ pub async fn list_task_media_catalog(
         "none".to_string()
     };
 
+    tracing::debug!(
+        task_id = %task.id,
+        task_name = %task.name,
+        items = items.len(),
+        pending_enrich = pending_enrich_count,
+        enriching = enriching,
+        force_refresh = force_refresh,
+        has_tmdb_key = effective_key,
+        bangumi_enabled = bangumi_enabled,
+        latency_ms = started.elapsed().as_millis() as u64,
+        "完成媒体目录扫描"
+    );
+
     Ok(MediaCatalogListResp {
         task_id: task.id,
         task_name: task.name,
@@ -181,6 +212,7 @@ pub async fn get_media_catalog_entry_detail(
     folder_id: &str,
     force_refresh: bool,
 ) -> Result<MediaCatalogEntryDetail> {
+    let started = Instant::now();
     let cfg = coord.db.load_config()?;
     let task = coord
         .db
@@ -204,7 +236,17 @@ pub async fn get_media_catalog_entry_detail(
         .await
         .ok()
         .flatten();
-    Ok(enrich_scanned_entry(coord, &cfg, &entry, ov.as_ref(), true, force_refresh).await)
+    let detail = enrich_scanned_entry(coord, &cfg, &entry, ov.as_ref(), true, force_refresh).await;
+    tracing::debug!(
+        task_id = %task.id,
+        title = %detail.card.title,
+        grouping = %detail.card.grouping_label,
+        seasons = detail.seasons.len(),
+        force_refresh = force_refresh,
+        latency_ms = started.elapsed().as_millis() as u64,
+        "加载媒体条目详情完成"
+    );
+    Ok(detail)
 }
 
 pub async fn save_media_series_override(
@@ -235,5 +277,12 @@ pub async fn save_media_series_override(
             updated_at: Utc::now().timestamp(),
         })
         .await?;
+    tracing::info!(
+        task_id = %req.task_id,
+        folder_id = %req.folder_id.trim(),
+        grouping_mode = mode,
+        episode_group_id = %req.episode_group_id.trim(),
+        "保存媒体编集基准覆盖"
+    );
     get_media_catalog_entry_detail(coord, &req.task_id, &req.folder_id, false).await
 }

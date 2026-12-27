@@ -46,6 +46,12 @@ pub(in crate::integrations) async fn notify_emby_changes_preoptimized(
         .filter_map(|srv| build_server_change_job(srv, optimized, raw_events, protected_roots))
         .collect();
     let raw_event_count = raw_events.len();
+    tracing::debug!(
+        raw_events = raw_event_count,
+        optimized_events = optimized.len(),
+        matched_servers = server_jobs.len(),
+        "准备向 Emby 服务器分发媒体库变更通知"
+    );
     let mut per_server_logs: Vec<(usize, Vec<String>)> =
         stream::iter(server_jobs.into_iter().enumerate())
             .map(|(srv_idx, job)| async move {

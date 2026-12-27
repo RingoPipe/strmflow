@@ -11,6 +11,8 @@ interface LiveLogsStreamProps {
   scrollContainerRef: RefObject<HTMLDivElement>;
   rowVirtualizer: Virtualizer<HTMLDivElement, Element>;
   onScroll: () => void;
+  activeScope?: string;
+  onSelectScope?: (scope: string) => void;
 }
 
 export function LiveLogsStream({
@@ -20,6 +22,8 @@ export function LiveLogsStream({
   scrollContainerRef,
   rowVirtualizer,
   onScroll,
+  activeScope = 'ALL',
+  onSelectScope,
 }: LiveLogsStreamProps) {
   const virtualItems = rowVirtualizer.getVirtualItems();
 
@@ -85,9 +89,29 @@ export function LiveLogsStream({
                     >
                       [{l.level}]
                     </span>
-                    <span className="truncate sm:shrink-0 text-[11px] sm:text-xs text-emerald-700 dark:text-emerald-300">
-                      [{l.scope}]
-                    </span>
+                    {onSelectScope ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectScope(l.scope)}
+                        aria-pressed={activeScope === l.scope}
+                        title={
+                          activeScope === l.scope
+                            ? `点击取消按模块 ${l.scope} 筛选`
+                            : `点击按模块 ${l.scope} 筛选`
+                        }
+                        className={`truncate sm:shrink-0 rounded px-1 -mx-1 text-left text-[11px] sm:text-xs transition-colors ${
+                          activeScope === l.scope
+                            ? 'bg-emerald-500/15 text-emerald-800 dark:bg-emerald-400/20 dark:text-emerald-200 font-semibold'
+                            : 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 dark:hover:bg-emerald-400/15'
+                        }`}
+                      >
+                        [{l.scope}]
+                      </button>
+                    ) : (
+                      <span className="truncate sm:shrink-0 text-[11px] sm:text-xs text-emerald-700 dark:text-emerald-300">
+                        [{l.scope}]
+                      </span>
+                    )}
                   </div>
                   <span className="break-words [overflow-wrap:anywhere] text-[12.5px] sm:text-xs leading-[1.6] text-slate-800 dark:text-[#d6dce6] sm:min-w-0 sm:flex-1">
                     {l.message}

@@ -6,7 +6,7 @@ use crate::integrations::http::{
 use crate::models::MediaMetaCacheRecord;
 use chrono::Utc;
 use serde::{de::DeserializeOwned, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) const TMDB_API_BASE: &str = "https://api.themoviedb.org";
 pub(super) const SEARCH_TTL_SECS: i64 = 24 * 3600;
@@ -108,11 +108,37 @@ pub(super) async fn tmdb_get_json_with_base(
     if !extra_query.is_empty() {
         req = req.query(extra_query);
     }
-    let (resp, mut metric) = send_measured_deferred(IntegrationTarget::Tmdb, req)
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
+    let started = Instant::now();
+    let (resp, mut metric) = match send_measured_deferred(IntegrationTarget::Tmdb, req).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            tracing::warn!(
+                path = path,
+                latency_ms = started.elapsed().as_millis() as u64,
+                error = %err,
+                "TMDB 请求发送失败"
+            );
+            return None;
+        }
+    };
+    let status = resp.status();
+    if !status.is_success() {
         drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        if status != reqwest::StatusCode::NOT_FOUND {
+            tracing::warn!(
+                path = path,
+                status = status.as_u16(),
+                latency_ms = started.elapsed().as_millis() as u64,
+                "TMDB 请求返回异常状态码"
+            );
+        } else {
+            tracing::debug!(
+                path = path,
+                status = status.as_u16(),
+                latency_ms = started.elapsed().as_millis() as u64,
+                "TMDB 资源未找到"
+            );
+        }
         return None;
     }
     match read_bounded_json::<serde_json::Value>(resp, MAX_JSON_RESPONSE_BYTES).await {
@@ -120,12 +146,24 @@ pub(super) async fn tmdb_get_json_with_base(
             if let Some(m) = metric.take() {
                 m.record(IntegrationOutcome::Success);
             }
+            tracing::debug!(
+                path = path,
+                status = status.as_u16(),
+                latency_ms = started.elapsed().as_millis() as u64,
+                "TMDB 请求成功"
+            );
             Some(val)
         }
         Err(err) => {
             if let Some(m) = metric.take() {
                 m.record(outcome_for_body_error(&err));
             }
+            tracing::warn!(
+                path = path,
+                latency_ms = started.elapsed().as_millis() as u64,
+                error = %err,
+                "TMDB 响应 JSON 解析失败"
+            );
             None
         }
     }

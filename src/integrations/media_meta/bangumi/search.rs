@@ -337,6 +337,11 @@ pub(super) async fn search_anime_with_hints_cached_with_base(
     }
 
     if !had_success_response {
+        tracing::warn!(
+            title = %clean_title,
+            original_title = %clean_orig,
+            "Bangumi 搜索远端不可用，已写入 5 分钟冷却缓存"
+        );
         write_cached_json(db, cache_key, &Option::<i64>::None, BGM_ERROR_COOLDOWN_SECS).await;
         return Ok(None);
     }
@@ -346,6 +351,14 @@ pub(super) async fn search_anime_with_hints_cached_with_base(
         .filter(|(_, sc)| *sc >= MIN_ACCEPT_SCORE)
         .max_by(|(id_a, sc_a), (id_b, sc_b)| sc_a.cmp(sc_b).then_with(|| id_b.cmp(id_a)))
         .map(|(id, _)| id);
+
+    tracing::debug!(
+        title = %clean_title,
+        original_title = %clean_orig,
+        year = ?year,
+        picked_id = ?picked,
+        "Bangumi 搜索完成"
+    );
 
     let ttl = if picked.is_some() {
         BGM_SEARCH_TTL_SECS

@@ -122,7 +122,12 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
         .await
     {
         Ok(r) => r,
-        Err(_) => {
+        Err(err) => {
+            tracing::warn!(
+                subject_id = subject_id,
+                error = %err,
+                "请求 Bangumi 条目详情失败，写入冷却缓存"
+            );
             write_cached_json(
                 db,
                 cache_key,
@@ -136,6 +141,13 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
     let status = subj_resp.status();
     if !status.is_success() {
         drain_and_discard(subj_resp, MAX_DRAIN_BYTES).await;
+        if status != reqwest::StatusCode::NOT_FOUND {
+            tracing::warn!(
+                subject_id = subject_id,
+                status = status.as_u16(),
+                "Bangumi 条目详情返回非成功状态码"
+            );
+        }
         let ttl = if status == reqwest::StatusCode::NOT_FOUND {
             BGM_SEARCH_MISS_TTL_SECS
         } else {
@@ -221,6 +233,13 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
         total_episodes: total_episodes.max(episodes_len_u32),
         episodes,
     };
+    tracing::debug!(
+        subject_id = subject_id,
+        platform = %detail.platform,
+        total_episodes = detail.total_episodes,
+        episodes = detail.episodes.len(),
+        "拉取 Bangumi 条目详情成功"
+    );
     write_cached_json(db, cache_key, &Some(detail.clone()), BGM_SUBJECT_TTL_SECS).await;
     Ok(Some(detail))
 }
@@ -287,7 +306,12 @@ pub(super) async fn fetch_subject_sequel_id_cached_with_base(
         .await
     {
         Ok(r) => r,
-        Err(_) => {
+        Err(err) => {
+            tracing::warn!(
+                subject_id = subject_id,
+                error = %err,
+                "请求 Bangumi 关联续集失败，写入冷却缓存"
+            );
             write_cached_json(db, cache_key, &Option::<i64>::None, BGM_ERROR_COOLDOWN_SECS).await;
             return Ok(None);
         }
@@ -295,6 +319,13 @@ pub(super) async fn fetch_subject_sequel_id_cached_with_base(
     let status = resp.status();
     if !status.is_success() {
         drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        if status != reqwest::StatusCode::NOT_FOUND {
+            tracing::warn!(
+                subject_id = subject_id,
+                status = status.as_u16(),
+                "Bangumi 关联续集返回非成功状态码"
+            );
+        }
         let ttl = if status == reqwest::StatusCode::NOT_FOUND {
             BGM_RELATIONS_TTL_SECS
         } else {
@@ -379,5 +410,11 @@ pub(super) async fn resolve_bangumi_season_subjects_cached_with_base(
         chain.push(detail);
     }
 
-    map_bangumi_chain_to_seasons(chain, local_season_max)
+    let mapped = map_bangumi_chain_to_seasons(chain, local_season_max);
+    tracing::debug!(
+        root_subject_id = mapped.get(&1).map(|s| s.id).unwrap_or(0),
+        seasons = ?mapped.keys().copied().collect::<Vec<_>>(),
+        "Bangumi 多季续集链解析完成"
+    );
+    mapped
 }
