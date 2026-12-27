@@ -35,8 +35,7 @@ export function LiveLogsFilterBar({
   onChangeRuntimeLogLevel,
 }: LiveLogsFilterBarProps) {
   const debugMeta = getRuntimeDebugButtonMeta(logLevelStatus);
-  const hasSelectedScope =
-    scope === 'ALL' || availableScopes.some((item) => item.scope === scope);
+  const hasSelectedScope = scope === 'ALL' || availableScopes.some((item) => item.scope === scope);
 
   return (
     <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 w-full sm:w-auto">
