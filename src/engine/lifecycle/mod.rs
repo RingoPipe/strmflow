@@ -377,4 +377,16 @@ mod tests {
         assert_eq!(winners, 1);
         assert!(!coord.has_active_job("task_sync", "t-race"));
     }
+
+    #[tokio::test]
+    async fn test_drain_background_tasks_handles_max_duration_without_overflow() {
+        let (_dir, coord) = make_coord();
+        let release = Arc::new(Notify::new());
+        let release_bg = Arc::clone(&release);
+        assert!(coord.spawn_background_task(async move {
+            release_bg.notified().await;
+        }));
+        release.notify_one();
+        assert!(coord.drain_background_tasks(Duration::MAX).await);
+    }
 }

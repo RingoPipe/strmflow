@@ -103,9 +103,61 @@ impl SyncCoordinator {
             crate::gdrive::recommended_cloud_write_stream_cap(writable_accounts)
         };
         if configured == 0 {
-            crate::gdrive::auto_cloud_write_streams(writable_accounts, 0).min(cap)
+            crate::gdrive::auto_cloud_write_streams(writable_accounts, 0)
+                .min(cap)
+                .max(1)
         } else {
-            configured.clamp(1, cap)
+            configured.clamp(1, cap.max(1))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_meta_download_streams_respects_local_api_and_zero_bounds() {
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_streams(0, 0, 0, 0, true, 0),
+            1
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_streams(0, 1, 1, 0, true, 10),
+            4
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_streams(99, 1, 1, 0, true, 100),
+            16
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_streams(0, 0, 0, 0, false, 0),
+            1
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_streams(500, 1, 1, 10, false, 100),
+            10
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_concurrency(0, 1, true, 2),
+            2
+        );
+    }
+
+    #[test]
+    fn resolve_meta_upload_and_cloud_write_streams_are_always_positive_and_bounded() {
+        assert_eq!(SyncCoordinator::resolve_meta_upload_streams(0, 0, 0, 0), 1);
+        assert_eq!(
+            SyncCoordinator::resolve_meta_upload_streams(100, 1, 3, 50),
+            3
+        );
+        assert_eq!(SyncCoordinator::resolve_meta_upload_concurrency(0, 1, 2), 2);
+
+        assert!(SyncCoordinator::resolve_cloud_write_streams(0, 0, false) >= 1);
+        assert!(SyncCoordinator::resolve_cloud_write_streams(0, 0, true) >= 1);
+        let rec_cap = SyncCoordinator::resolve_cloud_write_streams(999, 1, false);
+        let hard_cap = SyncCoordinator::resolve_cloud_write_streams(999, 1, true);
+        assert!(rec_cap >= 1);
+        assert!(hard_cap >= rec_cap);
     }
 }

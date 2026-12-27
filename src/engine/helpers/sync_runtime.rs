@@ -102,12 +102,15 @@ impl SyncCoordinator {
                         self.report_mount_probe_result(cfg, rule, Ok(())).await;
                     }
                     Err(e) => {
+                        let safe_err =
+                            crate::engine::logging::redact_sensitive_text(&e.to_string());
                         let msg = format!(
                             "任务 '{}' 关联的掉盘检测 '{}' 未通过，已中止执行：{}",
-                            task.name, rule.name, e
+                            task.name, rule.name, safe_err
                         );
                         self.emit_log("ERROR", "MountGuard", &msg);
-                        self.report_mount_probe_result(cfg, rule, Err(e)).await;
+                        self.report_mount_probe_result(cfg, rule, Err(anyhow::anyhow!(safe_err)))
+                            .await;
                         bail!(msg);
                     }
                 }

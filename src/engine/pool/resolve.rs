@@ -30,6 +30,8 @@ pub(super) fn collect_ordered_pool_accounts(
     accts
 }
 
+const MAX_POOL_COOLDOWN_BASE_SECS: u64 = 86_400;
+
 impl SyncCoordinator {
     /// Resolves the active read account pool for a drive (falls back to `[primary_acc]`).
     pub async fn resolve_drive_read_pool(
@@ -40,15 +42,13 @@ impl SyncCoordinator {
         let pool_id_trimmed = drive.pool_id.trim();
         if !pool_id_trimmed.is_empty() {
             let pool_id = pool_id_trimmed.to_string();
-            if let Ok(Some(resolved)) = self
+            match self
                 .db
                 .run_blocking(move |db| {
                     let Some(pool) = db.get_pool(&pool_id)? else {
                         return Ok(None);
                     };
-                    let accts_map = db
-                        .get_accounts_by_ids(&pool.account_ids)
-                        .unwrap_or_default();
+                    let accts_map = db.get_accounts_by_ids(&pool.account_ids)?;
                     let accts =
                         collect_ordered_pool_accounts(&pool.account_ids, accts_map, |a| a.enabled);
                     if accts.is_empty() {
@@ -59,13 +59,23 @@ impl SyncCoordinator {
                             pool.id,
                             pool.strategy,
                             pool.max_concurrency.clamp(1, 16),
-                            pool.cooldown_base_secs.max(5),
+                            pool.cooldown_base_secs
+                                .clamp(5, MAX_POOL_COOLDOWN_BASE_SECS),
                         )))
                     }
                 })
                 .await
             {
-                return resolved;
+                Ok(Some(resolved)) => return resolved,
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        drive_id = %drive.drive_id,
+                        pool_id = %pool_id_trimmed,
+                        error = %err,
+                        "Failed to resolve drive read pool from DB; falling back to primary account"
+                    );
+                }
             }
         }
         (
@@ -299,7 +309,7 @@ mod tests {
         assert_eq!(cached.cooldown_base_secs, 5);
         assert_eq!(cached.accounts.len(), 2);
 
-        // Upper bound clamps max_concurrency to 16.
+        // Upper bound clamps max_concurrency to 16 and cooldown_base_secs to 86400.
         coord
             .db
             .upsert_pool(&AccountPool {
@@ -309,7 +319,7 @@ mod tests {
                 account_ids: vec!["acc-a".to_string()],
                 strategy: PoolScheduleStrategy::LeastInflight,
                 max_concurrency: 64,
-                cooldown_base_secs: 30,
+                cooldown_base_secs: u64::MAX,
                 created_at: Utc::now(),
             })
             .await
@@ -318,6 +328,6 @@ mod tests {
         let (_, _, strat, conc, cd) = coord.resolve_drive_read_pool(&drive_high, &primary).await;
         assert_eq!(strat, PoolScheduleStrategy::LeastInflight);
         assert_eq!(conc, 16);
-        assert_eq!(cd, 30);
+        assert_eq!(cd, MAX_POOL_COOLDOWN_BASE_SECS);
     }
 }

@@ -36,7 +36,7 @@ pub(crate) struct StagedTreeOverlay {
     pub(super) upserted_by_parent_name: HashMap<(String, String, String), HashSet<String>>,
     pub(in crate::engine) resolved_paths: HashMap<String, Option<String>>,
     pub(in crate::engine) unresolved_path_ids: HashSet<String>,
-    pub(super) resolved_children: HashMap<String, Vec<String>>,
+    pub(super) resolved_children: HashMap<String, HashSet<String>>,
     pub(crate) deleted_dir_ids: Vec<String>,
     pub(crate) deleted_file_ids: Vec<String>,
     pub(crate) deleted_id_set: HashSet<String>,
@@ -90,7 +90,10 @@ impl StagedTreeOverlay {
     }
 
     pub(crate) fn upsert(&mut self, node: CloudNode) {
-        self.deleted_id_set.remove(&node.id);
+        if self.deleted_id_set.remove(&node.id) {
+            self.deleted_file_ids.retain(|x| x != &node.id);
+            self.deleted_dir_ids.retain(|x| x != &node.id);
+        }
         let id = node.id.clone();
         let is_dir = node.is_dir;
         let prev = self.upserted.remove(&id);
@@ -117,7 +120,10 @@ impl StagedTreeOverlay {
     /// already-resolved `Some(...)` path can depend on it; only `None` (unresolved orphan)
     /// cache entries need to be invalidated.
     pub(crate) fn upsert_backfilled_ancestor(&mut self, node: CloudNode) {
-        self.deleted_id_set.remove(&node.id);
+        if self.deleted_id_set.remove(&node.id) {
+            self.deleted_file_ids.retain(|x| x != &node.id);
+            self.deleted_dir_ids.retain(|x| x != &node.id);
+        }
         let id = node.id.clone();
         let replaced_resolved = self.has_resolved_path(&id);
         if let Some(old) = self.upserted.remove(&id) {
@@ -157,21 +163,13 @@ impl StagedTreeOverlay {
     }
 
     pub(crate) fn mark_deleted_file(&mut self, file_id: String) {
-        let was_dir = if let Some(old) = self.upserted.remove(&file_id) {
-            let is_dir = old.is_dir;
+        if let Some(old) = self.upserted.remove(&file_id) {
             self.unindex_upserted_node(&old);
-            is_dir
-        } else {
-            false
-        };
-        if was_dir {
-            self.evict_resolved_subtree(&file_id);
-        } else {
-            self.resolved_paths.remove(&file_id);
-            self.unresolved_path_ids.remove(&file_id);
         }
-        self.deleted_id_set.insert(file_id.clone());
-        self.deleted_file_ids.push(file_id);
+        self.evict_resolved_subtree(&file_id);
+        if self.deleted_id_set.insert(file_id.clone()) {
+            self.deleted_file_ids.push(file_id);
+        }
     }
 
     pub(crate) fn mark_deleted_dir(&mut self, folder_id: String) {
@@ -179,8 +177,14 @@ impl StagedTreeOverlay {
             self.unindex_upserted_node(&old);
         }
         self.evict_resolved_subtree(&folder_id);
-        self.deleted_id_set.insert(folder_id.clone());
-        self.deleted_dir_ids.push(folder_id);
+        if self.deleted_id_set.insert(folder_id.clone()) {
+            self.deleted_dir_ids.push(folder_id);
+        } else if self.deleted_file_ids.iter().any(|x| x == &folder_id) {
+            self.deleted_file_ids.retain(|x| x != &folder_id);
+            if !self.deleted_dir_ids.iter().any(|x| x == &folder_id) {
+                self.deleted_dir_ids.push(folder_id);
+            }
+        }
     }
 
     pub(crate) fn has_resolved_path(&self, id: &str) -> bool {
@@ -320,5 +324,33 @@ mod tests {
         ov.mark_deleted_file("d_mistyped".to_string());
         assert!(!ov.has_resolved_path("d_mistyped"));
         assert!(!ov.has_resolved_path("f_child"));
+    }
+
+    #[test]
+    fn delete_deduplication_upgrade_and_upsert_resurrection_keep_lists_consistent() {
+        let mut ov = StagedTreeOverlay::default();
+
+        ov.mark_deleted_file("f1".to_string());
+        ov.mark_deleted_file("f1".to_string());
+        assert_eq!(ov.deleted_file_ids, vec!["f1".to_string()]);
+        assert!(ov.deleted_dir_ids.is_empty());
+
+        // Upgrading a file deletion to a directory deletion moves the ID without duplicates.
+        ov.mark_deleted_dir("f1".to_string());
+        ov.mark_deleted_dir("f1".to_string());
+        assert!(ov.deleted_file_ids.is_empty());
+        assert_eq!(ov.deleted_dir_ids, vec!["f1".to_string()]);
+
+        // Upserting a previously deleted node clears it from all deletion tracking structures.
+        ov.upsert(make_node("f1", "drv1", "revived.mkv", false, false));
+        assert!(!ov.deleted_id_set.contains("f1"));
+        assert!(ov.deleted_file_ids.is_empty());
+        assert!(ov.deleted_dir_ids.is_empty());
+
+        // Backfilling a previously deleted ancestor also clears deletion lists.
+        ov.mark_deleted_dir("d_back".to_string());
+        ov.upsert_backfilled_ancestor(make_node("d_back", "drv1", "Back", true, false));
+        assert!(!ov.deleted_id_set.contains("d_back"));
+        assert!(ov.deleted_dir_ids.is_empty());
     }
 }

@@ -39,7 +39,7 @@ impl SyncCoordinator {
 
         let mut required_limit = wipeout_limit;
         let ratio_floor = 50usize.min(max_delete_count.max(1));
-        if net_deletes >= ratio_floor && !max_delete_ratio.is_nan() {
+        if net_deletes >= ratio_floor && max_delete_ratio.is_finite() {
             if max_delete_ratio <= 0.0 {
                 return CircuitBreakerScanRequirement::Unbounded;
             }

@@ -284,3 +284,63 @@ async fn test_emit_log_buffers_without_broadcast_subscribers() {
 
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_emit_log_redacts_secrets_bounds_length_and_sanitizes_disk_newlines() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let log_dir = tmp.path().join("safe_logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+
+    let mut cfg = crate::models::AppConfig::default();
+    cfg.logging.log_save_enabled = true;
+    cfg.logging.log_level = "info".to_string();
+    cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
+
+    let coord = build_logging_test_coordinator(tmp.path(), &cfg);
+    coord.update_logging_config_with_validated(cfg.logging.clone(), Ok(log_dir.clone()));
+
+    coord.emit_log(
+        "ERROR",
+        "AuthScope",
+        "proxy https://alice:s3cr3t@proxy.local:8080 failed Authorization: Bearer eyJsecretToken12345&access_token=tok_abc&refresh_token=ref_xyz\nFORGED LINE",
+    );
+
+    let oversized = format!("prefix-{}", "中".repeat(4000));
+    coord.emit_log("WARN", "BoundScope", oversized);
+
+    let buffered = coord.get_buffered_logs();
+    assert_eq!(buffered.len(), 2);
+
+    let first = &buffered[0].message;
+    assert!(!first.contains("alice"));
+    assert!(!first.contains("s3cr3t"));
+    assert!(!first.contains("eyJsecretToken12345"));
+    assert!(!first.contains("tok_abc"));
+    assert!(!first.contains("ref_xyz"));
+    assert!(first.contains("https://***@proxy.local:8080"));
+    assert!(first.contains("Bearer [REDACTED]"));
+    assert!(first.contains("access_token=[REDACTED]"));
+    assert!(first.contains("refresh_token=[REDACTED]"));
+
+    let second = &buffered[1].message;
+    assert!(second.len() <= super::redact::MAX_LOG_MESSAGE_BYTES);
+    assert!(second.ends_with("... [truncated]"));
+
+    coord.shutdown_log_writer().await;
+
+    let mut disk_lines = Vec::new();
+    for entry in std::fs::read_dir(&log_dir).unwrap().flatten() {
+        if entry.path().extension().and_then(|e| e.to_str()) == Some("log") {
+            let content = std::fs::read_to_string(entry.path()).unwrap();
+            disk_lines.extend(content.lines().map(String::from));
+        }
+    }
+    assert_eq!(
+        disk_lines.len(),
+        2,
+        "newline in log message must not inject an extra disk log line"
+    );
+    assert!(!disk_lines[0].contains("s3cr3t"));
+    assert!(!disk_lines[0].contains("eyJsecretToken12345"));
+    assert!(disk_lines[0].contains("FORGED LINE"));
+}
