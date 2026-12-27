@@ -169,4 +169,38 @@ describe('liveLogsActions', () => {
     expect(onBufferCleared).not.toHaveBeenCalled();
     expect(getToasts()).toHaveLength(toastsBefore);
   });
+
+  it('skips toast notifications when unmounted before or during copyVisibleLogs', async () => {
+    const toastsBefore = getToasts().length;
+    await copyVisibleLogs([], { isMounted: () => false });
+    expect(getToasts()).toHaveLength(toastsBefore);
+
+    let resolveWrite!: () => void;
+    const origClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveWrite = resolve;
+            })
+        ),
+      },
+    });
+
+    try {
+      let mounted = true;
+      const copyPromise = copyVisibleLogs(SAMPLE_LOGS, { isMounted: () => mounted });
+      mounted = false;
+      resolveWrite();
+      await copyPromise;
+      expect(getToasts()).toHaveLength(toastsBefore);
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: origClipboard,
+      });
+    }
+  });
 });

@@ -309,5 +309,19 @@ describe('summarizeNodeConfig', () => {
     expect(
       summarizeNodeConfig(makeNode('proto4', 'task_sync', { task_id: 'toString' }), drives, tasks)
     ).toBe('toString · 树同步');
+
+    expect(
+      summarizeNodeConfig(
+        makeNode('nan1', 'condition', { rule: 'prev_strm_created_gte', threshold: Number.NaN }),
+        drives,
+        tasks
+      )
+    ).toBe('新建 STRM >= 1');
+    expect(
+      summarizeNodeConfig(makeNode('nan2', 'delay', { seconds: Number.NaN }), drives, tasks)
+    ).toBe('等待 5 秒');
+    expect(summarizeNodeConfig(makeNode('neg1', 'delay', { seconds: -10 }), drives, tasks)).toBe(
+      '等待 5 秒'
+    );
   });
 });

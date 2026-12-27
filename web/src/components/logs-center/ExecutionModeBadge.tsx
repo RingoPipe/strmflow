@@ -1,8 +1,8 @@
 import { MetaTag } from '../ui/PrecisionPrimitives';
-import { EXECUTION_MODE_BADGE_MAP } from './logsCenterHelpers';
+import { getExecutionModeLabel } from './logsCenterHelpers';
 
 export function ExecutionModeBadge({ mode, dryRun }: { mode: string; dryRun?: boolean }) {
-  const label = EXECUTION_MODE_BADGE_MAP[mode]?.label ?? mode;
+  const label = getExecutionModeLabel(mode);
   return (
     <span className="inline-flex items-center gap-1.5">
       <MetaTag>{label}</MetaTag>

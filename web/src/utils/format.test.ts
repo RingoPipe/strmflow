@@ -160,5 +160,20 @@ describe('time and duration formatters', () => {
         Number.NaN
       )
     ).toBe(12);
+
+    expect(formatShortTime('')).toBe('');
+    expect(formatShortTime('   ')).toBe('');
+    expect(formatShortTime(null as unknown as string)).toBe('');
+    expect(formatCompactTime('')).toEqual({ main: '', rel: '' });
+    expect(formatCompactTime('   ')).toEqual({ main: '', rel: '' });
+    expect(formatCompactTime(null as unknown as string)).toEqual({ main: '', rel: '' });
+    expect(
+      computeJobElapsedSec(
+        { state: 'running', started_at: null as unknown as string },
+        15_000,
+        10_000
+      )
+    ).toBe(0);
+    expect(computeJobElapsedSec({ state: 'running', started_at: '   ' }, 15_000, 10_000)).toBe(0);
   });
 });

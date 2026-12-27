@@ -18,7 +18,9 @@ export function getCommittedHistoryIdx(): number {
 }
 
 export function setCommittedHistoryIdx(idx: number): void {
-  committedHistoryIdx = idx;
+  if (Number.isFinite(idx)) {
+    committedHistoryIdx = idx;
+  }
 }
 
 export function isSuppressNextPopArmed(): boolean {
@@ -55,7 +57,12 @@ export function clearLastHandledPop(): void {
 }
 
 export function readHistoryIdx(state: unknown): number | null {
-  if (typeof state === 'object' && state !== null && 'historyIdx' in state) {
+  if (
+    typeof state === 'object' &&
+    state !== null &&
+    !Array.isArray(state) &&
+    Object.prototype.hasOwnProperty.call(state, 'historyIdx')
+  ) {
     const idx = (state as { historyIdx?: unknown }).historyIdx;
     if (typeof idx === 'number' && Number.isFinite(idx)) {
       return idx;
@@ -70,7 +77,12 @@ export function getCurrentHistoryIdx(): number | null {
 }
 
 export function readHistoryTab(state: unknown): ModuleTabKey | null {
-  if (typeof state === 'object' && state !== null && 'tab' in state) {
+  if (
+    typeof state === 'object' &&
+    state !== null &&
+    !Array.isArray(state) &&
+    Object.prototype.hasOwnProperty.call(state, 'tab')
+  ) {
     const tab = (state as { tab?: unknown }).tab;
     if (typeof tab === 'string' && isModuleTabKey(tab)) {
       return tab;

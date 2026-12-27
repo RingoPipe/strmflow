@@ -86,6 +86,20 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function readOwnProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function readBoundedNumber(
+  record: Record<string, unknown>,
+  key: string,
+  fallback: number,
+  minValue: number
+): number {
+  const val = readOwnProp(record, key);
+  return typeof val === 'number' && Number.isFinite(val) && val >= minValue ? val : fallback;
+}
+
 export function parseOpenListConfig(raw?: string | null): OpenListSourceConfig {
   const defaults = createDefaultOpenListConfig();
   if (!raw || !raw.trim()) return defaults;
@@ -94,38 +108,25 @@ export function parseOpenListConfig(raw?: string | null): OpenListSourceConfig {
     if (!isPlainRecord(parsed)) {
       return defaults;
     }
+    const host = readOwnProp(parsed, 'host');
+    const token = readOwnProp(parsed, 'token');
+    const rootPath = readOwnProp(parsed, 'root_path');
+    const password = readOwnProp(parsed, 'password');
+    const forceRefresh = readOwnProp(parsed, 'force_refresh');
+    const pruneUnchanged = readOwnProp(parsed, 'prune_unchanged_dirs');
     return {
-      host: typeof parsed.host === 'string' ? parsed.host : defaults.host,
-      token: typeof parsed.token === 'string' ? parsed.token : defaults.token,
-      root_path:
-        typeof parsed.root_path === 'string' && parsed.root_path.trim() ? parsed.root_path : '/',
-      password: typeof parsed.password === 'string' ? parsed.password : defaults.password,
-      qps_limit:
-        typeof parsed.qps_limit === 'number' && Number.isFinite(parsed.qps_limit)
-          ? parsed.qps_limit
-          : defaults.qps_limit,
-      jitter_min_ms:
-        typeof parsed.jitter_min_ms === 'number' && Number.isFinite(parsed.jitter_min_ms)
-          ? parsed.jitter_min_ms
-          : defaults.jitter_min_ms,
-      jitter_max_ms:
-        typeof parsed.jitter_max_ms === 'number' && Number.isFinite(parsed.jitter_max_ms)
-          ? parsed.jitter_max_ms
-          : defaults.jitter_max_ms,
-      per_page:
-        typeof parsed.per_page === 'number' && Number.isFinite(parsed.per_page)
-          ? parsed.per_page
-          : defaults.per_page,
-      max_depth:
-        typeof parsed.max_depth === 'number' && Number.isFinite(parsed.max_depth)
-          ? parsed.max_depth
-          : defaults.max_depth,
-      force_refresh:
-        typeof parsed.force_refresh === 'boolean' ? parsed.force_refresh : defaults.force_refresh,
+      host: typeof host === 'string' ? host : defaults.host,
+      token: typeof token === 'string' ? token : defaults.token,
+      root_path: typeof rootPath === 'string' && rootPath.trim() ? rootPath : '/',
+      password: typeof password === 'string' ? password : defaults.password,
+      qps_limit: readBoundedNumber(parsed, 'qps_limit', defaults.qps_limit, 0),
+      jitter_min_ms: readBoundedNumber(parsed, 'jitter_min_ms', defaults.jitter_min_ms, 0),
+      jitter_max_ms: readBoundedNumber(parsed, 'jitter_max_ms', defaults.jitter_max_ms, 0),
+      per_page: readBoundedNumber(parsed, 'per_page', defaults.per_page, 1),
+      max_depth: readBoundedNumber(parsed, 'max_depth', defaults.max_depth, 0),
+      force_refresh: typeof forceRefresh === 'boolean' ? forceRefresh : defaults.force_refresh,
       prune_unchanged_dirs:
-        typeof parsed.prune_unchanged_dirs === 'boolean'
-          ? parsed.prune_unchanged_dirs
-          : defaults.prune_unchanged_dirs,
+        typeof pruneUnchanged === 'boolean' ? pruneUnchanged : defaults.prune_unchanged_dirs,
     };
   } catch {
     return defaults;

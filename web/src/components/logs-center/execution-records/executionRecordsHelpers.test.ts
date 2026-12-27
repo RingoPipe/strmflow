@@ -57,4 +57,27 @@ describe('executionRecordsHelpers', () => {
       { count: 4, hasError: true },
     ]);
   });
+
+  it('guards buildActivityBuckets against non-finite/non-positive slots and non-finite counters', () => {
+    const history: [string, SyncExecutionStats][] = [
+      [
+        '2026-01-02T12:00:00Z',
+        makeStats({
+          strm_created: Number.NaN,
+          strm_updated: Number.POSITIVE_INFINITY,
+          strm_deleted: -3,
+          errors: ['err'],
+        }),
+      ],
+    ];
+
+    expect(buildActivityBuckets(history, 0)).toEqual([]);
+    expect(buildActivityBuckets(history, -4)).toEqual([]);
+    expect(buildActivityBuckets(history, Number.NaN)).toEqual([]);
+    expect(buildActivityBuckets(history, Number.POSITIVE_INFINITY)).toEqual([]);
+    expect(buildActivityBuckets(history, 2.9)).toEqual([
+      { count: 0, hasError: false },
+      { count: 1, hasError: true },
+    ]);
+  });
 });

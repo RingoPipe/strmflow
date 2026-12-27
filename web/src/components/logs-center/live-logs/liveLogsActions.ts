@@ -6,13 +6,24 @@ import { getErrorMessage } from '../../../utils/error';
 import type { ConfirmFn } from '../../ui/confirmContext';
 import { buildLogExportFilename, formatPlainLogLine } from '../logsCenterHelpers';
 
-export async function copyVisibleLogs(filteredLogs: DisplayLogEvent[]): Promise<void> {
+export interface CopyVisibleLogsOptions {
+  isMounted?: () => boolean;
+}
+
+export async function copyVisibleLogs(
+  filteredLogs: DisplayLogEvent[],
+  options?: CopyVisibleLogsOptions
+): Promise<void> {
+  const isMounted = options?.isMounted ?? (() => true);
   if (filteredLogs.length === 0) {
-    notify('info', '当前无可复制的日志');
+    if (isMounted()) {
+      notify('info', '当前无可复制的日志');
+    }
     return;
   }
   const text = filteredLogs.map(formatPlainLogLine).join('\n');
   const ok = await copyToClipboard(text);
+  if (!isMounted()) return;
   if (ok) {
     notify('success', `已复制 ${filteredLogs.length} 条日志`);
   } else {

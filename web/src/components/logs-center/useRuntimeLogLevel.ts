@@ -28,7 +28,7 @@ export function useRuntimeLogLevel() {
   }, []);
 
   const changeRuntimeLogLevel = useCallback(async (nextLevel: string) => {
-    if (logLevelBusyRef.current) return;
+    if (!mountedRef.current || logLevelBusyRef.current) return;
     logLevelBusyRef.current = true;
     setLogLevelBusy(true);
     logLevelFetchAbortRef.current?.abort();

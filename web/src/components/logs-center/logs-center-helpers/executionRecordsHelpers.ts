@@ -41,6 +41,10 @@ export function filterExecutionHistory(
   });
 }
 
+function safeNonNegativeCount(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 export function computeExecutionSummary(
   history: [string, SyncExecutionStats][],
   effectiveHistory: [string, SyncExecutionStats][]
@@ -50,14 +54,14 @@ export function computeExecutionSummary(
   let deleted = 0;
   let gc = 0;
   for (const [, st] of effectiveHistory) {
-    created += st.strm_created;
-    updated += st.strm_updated;
-    deleted += st.strm_deleted;
-    gc += st.meta_deleted_or_gc;
+    created += safeNonNegativeCount(st.strm_created);
+    updated += safeNonNegativeCount(st.strm_updated);
+    deleted += safeNonNegativeCount(st.strm_deleted);
+    gc += safeNonNegativeCount(st.meta_deleted_or_gc);
   }
   return {
     effectiveCount: effectiveHistory.length,
-    hiddenEmptyCount: history.length - effectiveHistory.length,
+    hiddenEmptyCount: Math.max(0, history.length - effectiveHistory.length),
     created,
     updated,
     deleted,
@@ -74,14 +78,21 @@ export function filterMediaActivities(
     ...(mediaData?.recent_added ?? []),
     ...(mediaData?.recent_deleted ?? []),
   ];
-  merged.sort((a, b) => b.id - a.id);
+  merged.sort((a, b) => {
+    const aId = Number.isFinite(a.id) ? a.id : 0;
+    const bId = Number.isFinite(b.id) ? b.id : 0;
+    return bId - aId;
+  });
+  const q = (mediaSearch ?? '').trim().toLowerCase();
   return merged.filter((r) => {
     const isAdd = r.action === 'added' || r.action === 'updated';
     if (mediaKindFilter === 'added' && !isAdd) return false;
     if (mediaKindFilter === 'deleted' && isAdd) return false;
-    const q = mediaSearch.trim().toLowerCase();
     if (q) {
-      const hay = `${r.media_title} ${r.file_name} ${r.task_name} ${r.episode_label}`.toLowerCase();
+      const hay = [r.media_title, r.file_name, r.task_name, r.episode_label]
+        .filter((part): part is string => typeof part === 'string' && part.length > 0)
+        .join(' ')
+        .toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;

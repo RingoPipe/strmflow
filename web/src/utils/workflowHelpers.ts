@@ -91,11 +91,13 @@ export function summarizeNodeConfig(
     case 'trigger_event':
       return `事件: ${c.event_type || 'drive_push_completed'}`;
     case 'condition': {
+      const threshold =
+        typeof c.threshold === 'number' && Number.isFinite(c.threshold) ? c.threshold : 1;
       const ruleMap: Record<string, string> = {
         prev_has_changes: '上游存在变更',
-        prev_strm_created_gte: `新建 STRM >= ${c.threshold ?? 1}`,
+        prev_strm_created_gte: `新建 STRM >= ${threshold}`,
         prev_errors_empty: '上游全部成功',
-        prev_dedupe_found: `检测到重名/空项 >= ${c.threshold ?? 1}`,
+        prev_dedupe_found: `检测到重名/空项 >= ${threshold}`,
         payload_contains: `入参含 "${c.keyword || ''}"`,
         always_true: '恒为 True',
         always_false: '恒为 False',
@@ -105,8 +107,13 @@ export function summarizeNodeConfig(
         ? ruleMap[rule]
         : rule || '条件判断';
     }
-    case 'delay':
-      return `等待 ${c.seconds ?? 5} 秒`;
+    case 'delay': {
+      const seconds =
+        typeof c.seconds === 'number' && Number.isFinite(c.seconds) && c.seconds >= 0
+          ? c.seconds
+          : 5;
+      return `等待 ${seconds} 秒`;
+    }
     case 'merge':
       return '等待上游并行分支汇合';
     case 'drive_pull_tree':

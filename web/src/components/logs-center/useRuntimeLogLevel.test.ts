@@ -129,5 +129,11 @@ describe('useRuntimeLogLevel', () => {
     });
     await firstPromise!;
     expect(getToasts()).toHaveLength(toastCountBefore);
+
+    // Calling changeRuntimeLogLevel after unmount should be a no-op
+    await act(async () => {
+      await result.current.changeRuntimeLogLevel('info');
+    });
+    expect(setSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -48,6 +48,7 @@ export function LiveLogsFilterBar({
         <button
           type="button"
           aria-pressed={debugMeta.isDebugActive}
+          aria-busy={logLevelBusy || undefined}
           disabled={logLevelBusy || debugMeta.isLevelOverridden}
           title={debugMeta.title}
           onClick={() => onChangeRuntimeLogLevel(debugMeta.nextLevel)}

@@ -133,10 +133,11 @@ describe('LiveLogsToolbar', () => {
 
     rerenderWith({ sseStatus: 'reconnecting', onReconnect });
     expect(screen.getByRole('status')).toHaveTextContent('SSE 重连中');
-    expect(screen.getByRole('button', { name: /重新连接/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /重新连接/ })).toHaveAttribute('aria-busy', 'true');
 
     rerenderWith({ sseStatus: 'disconnected', onReconnect });
     expect(screen.getByRole('status')).toHaveTextContent('SSE 已断开');
+    expect(screen.getByRole('button', { name: /重新连接/ })).not.toHaveAttribute('aria-busy');
 
     await user.click(screen.getByRole('button', { name: /重新连接/ }));
     expect(onReconnect).toHaveBeenCalledTimes(1);
@@ -159,6 +160,17 @@ describe('LiveLogsToolbar', () => {
     expect(debugBtn).toHaveAttribute('aria-pressed', 'false');
     await user.click(debugBtn);
     expect(onChangeRuntimeLogLevel).toHaveBeenCalledWith('debug');
+
+    rerenderWith({
+      count: 5,
+      level: 'DEBUG',
+      logLevelStatus: { configured_level: 'debug', effective_level: 'debug', overridden: false },
+      logLevelBusy: true,
+      onChangeRuntimeLogLevel,
+    });
+    const busyBtn = screen.getByRole('button', { name: /Debug 已开/ });
+    expect(busyBtn).toHaveAttribute('aria-busy', 'true');
+    expect(busyBtn).toBeDisabled();
 
     rerenderWith({
       count: 5,

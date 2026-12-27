@@ -119,5 +119,16 @@ describe('types/drives OpenList helpers', () => {
     );
     expect(partialInvalid).toEqual(createDefaultOpenListConfig());
     expect(parseOpenListConfig(JSON.stringify({ root_path: '   ' })).root_path).toBe('/');
+
+    const negativeBounds = parseOpenListConfig(
+      JSON.stringify({
+        qps_limit: -1,
+        jitter_min_ms: -50,
+        jitter_max_ms: -10,
+        per_page: 0,
+        max_depth: -2,
+      })
+    );
+    expect(negativeBounds).toEqual(createDefaultOpenListConfig());
   });
 });

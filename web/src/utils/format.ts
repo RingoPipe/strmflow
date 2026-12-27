@@ -59,6 +59,7 @@ export function formatUnixTime(ts: number): string {
 }
 
 export function formatShortTime(ts: string, nowMs: number = Date.now()): string {
+  if (typeof ts !== 'string' || !ts.trim()) return '';
   try {
     const d = new Date(ts);
     if (Number.isNaN(d.getTime())) return ts;
@@ -79,6 +80,7 @@ export function formatCompactTime(
   ts: string,
   nowMs: number = Date.now()
 ): { main: string; rel: string } {
+  if (typeof ts !== 'string' || !ts.trim()) return { main: '', rel: '' };
   try {
     const d = new Date(ts);
     if (Number.isNaN(d.getTime())) return { main: ts, rel: '' };
@@ -126,6 +128,9 @@ export function computeJobElapsedSec(
       : Math.max(0, Math.floor((nowMs - fetchedAtMs) / 1000));
   if (typeof job.elapsed_seconds === 'number' && Number.isFinite(job.elapsed_seconds)) {
     return Math.max(0, job.elapsed_seconds) + delta;
+  }
+  if (typeof job.started_at !== 'string' || !job.started_at.trim()) {
+    return 0;
   }
   const startedMs = new Date(job.started_at).getTime();
   if (!Number.isFinite(nowMs) || !Number.isFinite(startedMs)) {

@@ -1,11 +1,11 @@
 import type { DisplayLogEvent } from '../../../stores/sseLogStore';
 
 export function formatPlainLogLine(log: DisplayLogEvent): string {
-  return `${log.formattedTime} [${log.level}] [${log.scope}] ${log.message}`;
+  return `${log.formattedTime ?? ''} [${log.level ?? ''}] [${log.scope ?? ''}] ${log.message ?? ''}`;
 }
 
 export function logLevelBadgeClass(level: string): string {
-  switch (level.toUpperCase()) {
+  switch ((level ?? '').toUpperCase()) {
     case 'ERROR':
       return 'bg-rose-500/10 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300';
     case 'WARN':
@@ -23,10 +23,11 @@ export function logLevelBadgeClass(level: string): string {
 }
 
 export function buildLogExportFilename(now: Date = new Date()): string {
+  const safeNow = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
-  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
-    now.getHours()
-  )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const stamp = `${safeNow.getFullYear()}${pad(safeNow.getMonth() + 1)}${pad(safeNow.getDate())}-${pad(
+    safeNow.getHours()
+  )}${pad(safeNow.getMinutes())}${pad(safeNow.getSeconds())}`;
   return `strmflow-logs-${stamp}.log`;
 }
 
@@ -36,17 +37,22 @@ export function filterLiveLogs(
   keyword: string,
   newestFirst: boolean
 ): DisplayLogEvent[] {
-  const q = keyword.trim().toLowerCase();
+  const targetLevel = (level || 'ALL').toUpperCase();
+  const q = (keyword ?? '').trim().toLowerCase();
   const arr = logs.filter((l) => {
-    const normalized = l.level.toUpperCase();
-    if (level !== 'ALL') {
-      if (level === 'WARN') {
+    const normalized = (l.level ?? '').toUpperCase();
+    if (targetLevel !== 'ALL') {
+      if (targetLevel === 'WARN') {
         if (normalized !== 'WARN' && normalized !== 'WARNING') return false;
-      } else if (normalized !== level) {
+      } else if (normalized !== targetLevel) {
         return false;
       }
     }
-    if (q && !l.message.toLowerCase().includes(q) && !l.scope.toLowerCase().includes(q)) {
+    if (
+      q &&
+      !(l.message ?? '').toLowerCase().includes(q) &&
+      !(l.scope ?? '').toLowerCase().includes(q)
+    ) {
       return false;
     }
     return true;
