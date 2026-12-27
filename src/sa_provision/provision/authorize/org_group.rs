@@ -2,9 +2,11 @@ use super::super::ProvisionJobCtx;
 use super::group_grant::GroupDriveGrantSpec;
 use super::PhaseBAuthorizeCtx;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionStepLog};
-use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
+use crate::sa_provision::helpers::{
+    gentle_throttle_sleep, sanitize_error_for_log, validate_org_group_email,
+};
 use crate::sa_provision::SaProvisionService;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
 
 struct OrgGroupSyncTarget<'a> {
     org_acc: &'a GoogleAccount,
@@ -24,10 +26,8 @@ impl SaProvisionService {
             target_drives,
             ctx,
         } = *phase;
-        let ge = req.group_email.trim();
-        if ge.is_empty() {
-            bail!("域名组织群组模式必须填写目标群组邮箱（例如 sa-pool@your-domain.com）");
-        }
+        let ge_owned = validate_org_group_email(&req.group_email)?;
+        let ge = ge_owned.as_str();
         let org_acc = self
             .resolve_oauth_admin_account(
                 &req.org_group_account_id,

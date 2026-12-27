@@ -57,7 +57,7 @@ impl SaProvisionService {
                 "阶段 1（共享盘收回）请选择共享盘管理员账号",
             )
             .await?;
-        if req.drive_ids.is_empty() {
+        if !req.drive_ids.iter().any(|id| !id.trim().is_empty()) {
             bail!("阶段 1（共享盘收回）请至少勾选 1 个目标共享盘");
         }
         let (sa_emails_lower, group_email_lower) = build_drive_revoke_targets(targets)?;

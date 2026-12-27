@@ -310,3 +310,118 @@ async fn test_refresh_sa_drive_role_cache_persists_probed_roles() {
     srv.abort();
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_refresh_sa_drive_role_cache_handles_empty_and_deduplicates_pairs() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+
+    let app = Router::new().route(
+        "/drive/v3/drives/:drive_id",
+        get(move || {
+            let hits = Arc::clone(&hits_clone);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::OK,
+                    Json(serde_json::json!({
+                        "id": "drv_dedup",
+                        "name": "Dedup Drive",
+                        "capabilities": {
+                            "canListChildren": true,
+                            "canAddChildren": false,
+                            "canDeleteChildren": false,
+                            "canRename": false,
+                            "canTrashChildren": false
+                        }
+                    })),
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("sa_role_cache_dedup.db")).unwrap();
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.seed_test_access_token("sa-dup-1", "tok-dup");
+
+    let account = GoogleAccount {
+        id: "sa-dup-1".into(),
+        name: "SA Dup 1".into(),
+        email: "sa-dup-1@demo.iam.gserviceaccount.com".into(),
+        auth_type: GoogleAuthType::ServiceAccount,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: String::new(),
+        sa_project_id: "proj-dup".into(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: Some(500.0),
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_dedup".into(),
+        account_id: "sa-dup-1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "Dedup Drive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        provider_type: crate::models::CloudProviderType::GoogleDrive,
+        provider_config_json: "{}".to_string(),
+    };
+
+    let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap())
+        .with_disk_logging_disabled();
+    let svc = SaProvisionService::from_coordinator(&coord);
+
+    svc.refresh_sa_drive_role_cache(&[], std::slice::from_ref(&account), None)
+        .await
+        .unwrap();
+    svc.refresh_sa_drive_role_cache(std::slice::from_ref(&drive), &[], None)
+        .await
+        .unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    svc.refresh_sa_drive_role_cache(
+        &[drive.clone(), drive.clone()],
+        &[account.clone(), account.clone()],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "duplicate (drive_id, account_id) pairs must only be probed once"
+    );
+
+    let roles = db.list_account_drive_roles().await.unwrap();
+    assert_eq!(roles.len(), 1);
+    assert!(roles[0].can_read);
+    assert!(!roles[0].can_upload);
+
+    srv.abort();
+    coord.shutdown_log_writer().await;
+}

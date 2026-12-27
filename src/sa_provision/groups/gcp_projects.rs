@@ -43,21 +43,39 @@ impl SaProvisionService {
             if !should_inspect_project(&p.project_id, target_pid, auto_inspect_all) {
                 continue;
             }
-            if let Ok(sas) = self
+            match self
                 .gdrive
                 .admin()
                 .list_project_service_accounts(&acc, &p.project_id)
                 .await
             {
-                p.existing_sa_count = Some(sas.len());
+                Ok(sas) => {
+                    p.existing_sa_count = Some(sas.len());
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        project_id = %p.project_id,
+                        error = %sanitize_error_for_log(&format!("{:#}", err)),
+                        "Skipping existing SA count enrichment for GCP project"
+                    );
+                }
             }
-            if let Ok(enabled) = self
+            match self
                 .gdrive
                 .admin()
                 .is_gcp_service_enabled(&acc, &p.project_id, "drive.googleapis.com")
                 .await
             {
-                p.drive_api_enabled = Some(enabled);
+                Ok(enabled) => {
+                    p.drive_api_enabled = Some(enabled);
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        project_id = %p.project_id,
+                        error = %sanitize_error_for_log(&format!("{:#}", err)),
+                        "Skipping Drive API enabled enrichment for GCP project"
+                    );
+                }
             }
         }
         Ok(projects)

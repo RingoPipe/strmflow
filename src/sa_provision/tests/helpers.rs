@@ -188,3 +188,89 @@ fn test_sanitize_error_for_log_redacts_escaped_json_secrets() {
     assert!(sanitized.contains(r#"\"access_token\":\"[REDACTED]\""#));
     assert!(sanitized.contains(r#"\"privateKeyData\":\"[REDACTED]\""#));
 }
+
+#[test]
+fn test_sanitize_error_for_log_redacts_jwt_google_tokens_basic_and_truncated_json() {
+    let jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzYUBkZW1vLmlhbS5nc2VydmljZWFjY291bnQuY29tIn0.signaturePayload1234567890";
+    let raw = format!(
+        "upstream err Basic dXNlcjpzZWNyZXRwYXNz token_raw=ya29.a0AfH6SMC_bare_access_token \
+         refresh_raw=1//0gBareRefreshToken12345 assertion={jwt} \
+         {{\"api_key\":\"AIzaSySecretKey123\",\"privateKeyData\":\"dHJ1bmNhdGVkX3NlY3JldA"
+    );
+
+    let sanitized = sanitize_error_for_log(&raw);
+    for leaked in [
+        "dXNlcjpzZWNyZXRwYXNz",
+        "ya29.a0AfH6SMC_bare_access_token",
+        "1//0gBareRefreshToken12345",
+        jwt,
+        "AIzaSySecretKey123",
+        "dHJ1bmNhdGVkX3NlY3JldA",
+    ] {
+        assert!(
+            !sanitized.contains(leaked),
+            "expected '{}' to be redacted in: {}",
+            leaked,
+            sanitized
+        );
+    }
+    assert!(sanitized.contains("Basic [REDACTED]"));
+    assert!(sanitized.contains("[REDACTED_TOKEN]"));
+}
+
+#[test]
+fn test_input_validators_project_ids_prefixes_emails_and_not_found() {
+    use crate::sa_provision::helpers::{
+        is_not_found_error, validate_gcp_project_id_input, validate_new_gcp_project_id,
+        validate_org_group_email, validate_sa_name_prefix,
+    };
+
+    assert_eq!(
+        validate_gcp_project_id_input("  proj-demo_1 ").unwrap(),
+        "proj-demo_1"
+    );
+    assert!(validate_gcp_project_id_input("").is_err());
+    assert!(validate_gcp_project_id_input("../escape").is_err());
+    assert!(validate_gcp_project_id_input("proj with space").is_err());
+    assert!(validate_gcp_project_id_input(&"a".repeat(64)).is_err());
+
+    assert_eq!(
+        validate_new_gcp_project_id("  My-Proj-01 ").unwrap(),
+        "my-proj-01"
+    );
+    assert!(validate_new_gcp_project_id("short").is_err());
+    assert!(validate_new_gcp_project_id("1starts-digit").is_err());
+    assert!(validate_new_gcp_project_id("ends-with-dash-").is_err());
+    assert!(validate_new_gcp_project_id("has_underscore").is_err());
+    assert!(validate_new_gcp_project_id(&"a".repeat(31)).is_err());
+
+    assert_eq!(validate_sa_name_prefix("   ").unwrap(), "sf-sa");
+    assert_eq!(validate_sa_name_prefix(" custom-sa ").unwrap(), "custom-sa");
+    assert!(validate_sa_name_prefix(&"p".repeat(65)).is_err());
+    assert!(validate_sa_name_prefix("bad\nprefix").is_err());
+
+    assert_eq!(
+        validate_org_group_email(" sa-pool@example.com ").unwrap(),
+        "sa-pool@example.com"
+    );
+    assert!(validate_org_group_email("").is_err());
+    assert!(validate_org_group_email("pool@googlegroups.com").is_err());
+    assert!(validate_org_group_email("owner@gmail.com").is_err());
+    assert!(validate_org_group_email("bad/path@example.com").is_err());
+    assert!(validate_org_group_email("bad@example..com").is_err());
+
+    assert!(!is_valid_group_email_for_revoke("bad\r\n@example.com"));
+    assert!(!is_valid_group_email_for_revoke("bad/seg@example.com"));
+    assert!(!is_valid_group_email_for_revoke("bad@.example.com"));
+    assert!(!is_valid_group_email_for_revoke("bad@example.com."));
+    assert!(!is_valid_group_email_for_revoke(&format!(
+        "{}@example.com",
+        "a".repeat(250)
+    )));
+
+    assert!(is_not_found_error("Google Cloud API HTTP 404: NOT_FOUND"));
+    assert!(is_not_found_error(
+        "{\"code\":404,\"status\":\"NOT_FOUND\"}"
+    ));
+    assert!(!is_not_found_error("HTTP 403 PERMISSION_DENIED"));
+}

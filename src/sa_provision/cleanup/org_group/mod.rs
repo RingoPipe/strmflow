@@ -3,6 +3,7 @@ mod members;
 
 use super::{CleanupJobCtx, CleanupRunOutput, CleanupTargets};
 use crate::models::{SaCleanupReq, SaProvisionStepLog};
+use crate::sa_provision::helpers::is_valid_group_email_for_revoke;
 use crate::sa_provision::SaProvisionService;
 use anyhow::{bail, Result};
 
@@ -17,6 +18,12 @@ impl SaProvisionService {
         let ge_trimmed = targets.ge_trimmed;
         if ge_trimmed.is_empty() {
             bail!("阶段 2（域名群组清理）请填写或选择目标域名群组邮箱");
+        }
+        if !is_valid_group_email_for_revoke(ge_trimmed) {
+            bail!(
+                "阶段 2（域名群组清理）群组邮箱 '{}' 不是有效的群组地址（已禁止将个人 Gmail 作为群组清理）",
+                ge_trimmed
+            );
         }
         if targets.is_free_group {
             out.report.steps.push(SaProvisionStepLog {

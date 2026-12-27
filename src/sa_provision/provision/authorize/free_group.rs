@@ -1,8 +1,9 @@
 use super::group_grant::GroupDriveGrantSpec;
 use super::PhaseBAuthorizeCtx;
 use crate::models::{SaProvisionRunReport, SaProvisionStepLog};
+use crate::sa_provision::helpers::is_valid_group_email_for_revoke;
 use crate::sa_provision::SaProvisionService;
-use anyhow::Result;
+use anyhow::{bail, Result};
 
 impl SaProvisionService {
     pub(super) async fn provision_phase_b_free_group(
@@ -45,6 +46,12 @@ impl SaProvisionService {
         }
         if !req.grant_group_to_drives || ge.is_empty() || target_drives.is_empty() {
             return Ok(false);
+        }
+        if !is_valid_group_email_for_revoke(ge) {
+            bail!(
+                "免费群组邮箱 '{}' 不是有效的群组地址（不可将个人 Gmail 作为群组授权）",
+                ge
+            );
         }
 
         let admin_acc = self

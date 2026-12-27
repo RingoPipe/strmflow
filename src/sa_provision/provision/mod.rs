@@ -24,7 +24,7 @@ impl SaProvisionService {
             if let Err(err) = self.record_free_group_history(req.group_email.trim()).await {
                 tracing::warn!(
                     group_email = %req.group_email.trim(),
-                    error = %err,
+                    error = %crate::sa_provision::helpers::sanitize_error_for_log(&format!("{:#}", err)),
                     "Failed to persist free Google Group history during provisioning"
                 );
             }

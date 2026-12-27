@@ -32,7 +32,7 @@ impl SaProvisionService {
             if let Err(err) = self.record_free_group_history(&ge_trimmed).await {
                 tracing::warn!(
                     group_email = %ge_trimmed,
-                    error = %err,
+                    error = %crate::sa_provision::helpers::sanitize_error_for_log(&format!("{:#}", err)),
                     "Failed to persist free Google Group history during cleanup"
                 );
             }

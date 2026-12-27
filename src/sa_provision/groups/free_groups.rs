@@ -39,6 +39,25 @@ fn build_sorted_free_group_entries(
     out
 }
 
+const MAX_FREE_GROUP_HISTORY: usize = 30;
+
+fn normalize_free_group_history(raw_items: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(raw_items.len().min(MAX_FREE_GROUP_HISTORY));
+    for item in raw_items {
+        let norm = item.trim().to_ascii_lowercase();
+        if !crate::gdrive::is_free_google_group_email(&norm) {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == &norm) {
+            out.push(norm);
+            if out.len() >= MAX_FREE_GROUP_HISTORY {
+                break;
+            }
+        }
+    }
+    out
+}
+
 impl SaProvisionService {
     /// Saves a free `@googlegroups.com` email into local KV history (most-recent-first, max 30).
     pub async fn record_free_group_history(&self, email: &str) -> Result<()> {
@@ -46,12 +65,31 @@ impl SaProvisionService {
         if !crate::gdrive::is_free_google_group_email(&norm) {
             return Ok(());
         }
-        let mut items = self.list_free_group_history().await?;
-        items.retain(|x| !x.eq_ignore_ascii_case(&norm));
-        items.insert(0, norm);
-        items.truncate(30);
-        let raw = serde_json::to_string(&items)?;
-        self.db.set_kv("free_group_history", &raw).await
+        self.record_free_group_history_batch(vec![norm]).await
+    }
+
+    async fn record_free_group_history_batch(&self, emails: Vec<String>) -> Result<()> {
+        let normalized: Vec<String> = normalize_free_group_history(emails);
+        if normalized.is_empty() {
+            return Ok(());
+        }
+        self.db
+            .run_blocking_write(move |db| {
+                let existing_raw = db.get_kv("free_group_history")?;
+                let mut items = existing_raw
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+                    .map(normalize_free_group_history)
+                    .unwrap_or_default();
+                for norm in normalized.into_iter().rev() {
+                    items.retain(|x| !x.eq_ignore_ascii_case(&norm));
+                    items.insert(0, norm);
+                }
+                items.truncate(MAX_FREE_GROUP_HISTORY);
+                let raw = serde_json::to_string(&items)?;
+                db.set_kv("free_group_history", &raw)
+            })
+            .await
     }
 
     pub async fn list_free_group_history(&self) -> Result<Vec<String>> {
@@ -59,11 +97,7 @@ impl SaProvisionService {
             return Ok(Vec::new());
         };
         let list: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
-        Ok(list
-            .into_iter()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| crate::gdrive::is_free_google_group_email(s))
-            .collect())
+        Ok(normalize_free_group_history(list))
     }
 
     async fn collect_free_groups_from_drive(
@@ -71,6 +105,7 @@ impl SaProvisionService {
         admin_acc: &GoogleAccount,
         drv: &DriveRecord,
         by_email: &mut BTreeMap<String, (Vec<String>, bool)>,
+        discovered_emails: &mut Vec<String>,
     ) {
         let perms = match self
             .gdrive
@@ -82,7 +117,7 @@ impl SaProvisionService {
             Err(err) => {
                 tracing::debug!(
                     drive_id = %drv.drive_id,
-                    error = %crate::sa_provision::helpers::sanitize_error_for_log(&err.to_string()),
+                    error = %crate::sa_provision::helpers::sanitize_error_for_log(&format!("{:#}", err)),
                     "Skipping drive while reverse-discovering free Google Groups"
                 );
                 return;
@@ -101,12 +136,8 @@ impl SaProvisionService {
             if !entry.0.contains(&drv.drive_name) {
                 entry.0.push(drv.drive_name.clone());
             }
-            if let Err(err) = self.record_free_group_history(&em).await {
-                tracing::warn!(
-                    group_email = %em,
-                    error = %err,
-                    "Failed to record discovered free Google Group in local history"
-                );
+            if !discovered_emails.iter().any(|existing| existing == &em) {
+                discovered_emails.push(em);
             }
         }
     }
@@ -138,9 +169,24 @@ impl SaProvisionService {
                 })
                 .await?
             {
+                let mut discovered_emails = Vec::new();
                 for drv in drives.into_iter().filter(|d| d.is_team_drive) {
-                    self.collect_free_groups_from_drive(&admin_acc, &drv, &mut by_email)
-                        .await;
+                    self.collect_free_groups_from_drive(
+                        &admin_acc,
+                        &drv,
+                        &mut by_email,
+                        &mut discovered_emails,
+                    )
+                    .await;
+                }
+                if let Err(err) = self
+                    .record_free_group_history_batch(discovered_emails)
+                    .await
+                {
+                    tracing::warn!(
+                        error = %crate::sa_provision::helpers::sanitize_error_for_log(&format!("{:#}", err)),
+                        "Failed to record discovered free Google Groups in local history"
+                    );
                 }
             }
         }

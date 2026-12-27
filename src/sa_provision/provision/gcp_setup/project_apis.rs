@@ -1,6 +1,8 @@
 use super::ProvisionJobCtx;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionRunReq, SaProvisionStepLog};
-use crate::sa_provision::helpers::sanitize_error_for_log;
+use crate::sa_provision::helpers::{
+    sanitize_error_for_log, validate_gcp_project_id_input, validate_new_gcp_project_id,
+};
 use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 use uuid::Uuid;
@@ -15,20 +17,20 @@ impl SaProvisionService {
         report: &mut SaProvisionRunReport,
     ) -> Result<String> {
         if !req.create_new_project {
-            let pid = req.project_id.trim().to_string();
-            if pid.is_empty() {
-                bail!("请选择已有 GCP 项目或勾选「新建 GCP 项目」");
-            }
-            return Ok(pid);
+            return validate_gcp_project_id_input(&req.project_id);
         }
 
         let raw_name = if req.new_project_name.trim().is_empty() {
             "StrmFlow SA Pool".to_string()
         } else {
-            req.new_project_name.trim().to_string()
+            let trimmed = req.new_project_name.trim();
+            if trimmed.len() > 100 || trimmed.bytes().any(|b| b.is_ascii_control()) {
+                bail!("新建 GCP 项目名称无效（长度不能超过 100 个字符且不能包含控制字符）");
+            }
+            trimmed.to_string()
         };
         let pid = if !req.project_id.trim().is_empty() {
-            req.project_id.trim().to_lowercase()
+            validate_new_gcp_project_id(&req.project_id)?
         } else {
             let prefix = crate::gdrive::sanitize_sa_prefix(&raw_name);
             let suffix = &Uuid::new_v4().simple().to_string()[..6];
@@ -100,6 +102,10 @@ impl SaProvisionService {
             };
             if enabled {
                 continue;
+            }
+            if ctx.ctrl.wait_if_paused_or_cancelled().await {
+                report.cancelled = true;
+                break;
             }
             match self
                 .gdrive

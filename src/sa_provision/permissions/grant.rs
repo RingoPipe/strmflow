@@ -1,8 +1,8 @@
 use crate::job_control::JobControl;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionStepLog};
-use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
 use crate::sa_provision::SaProvisionService;
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 
 pub(crate) struct DriveEntityGrant<'a> {
     pub(crate) drive_id: &'a str,
@@ -27,21 +27,35 @@ impl SaProvisionService {
             email,
             target_role,
         } = grant;
+        if let Some(ctrl) = control {
+            if ctrl.wait_if_paused_or_cancelled().await {
+                report.cancelled = true;
+                return Ok(());
+            }
+        }
         let perms = self
             .gdrive
             .admin()
             .list_drive_permissions(admin_acc, drive_id)
-            .await?;
+            .await
+            .map_err(|e| anyhow!("{}", sanitize_error_for_log(&format!("{:#}", e))))?;
         let email_low = email.trim().to_lowercase();
         let existing = perms
             .iter()
             .find(|p| p.email_address.trim().to_lowercase() == email_low);
 
         let Some(existing) = existing else {
+            if let Some(ctrl) = control {
+                if ctrl.wait_if_paused_or_cancelled().await {
+                    report.cancelled = true;
+                    return Ok(());
+                }
+            }
             self.gdrive
                 .admin()
                 .create_drive_permission(admin_acc, drive_id, perm_type, email, target_role)
-                .await?;
+                .await
+                .map_err(|e| anyhow!("{}", sanitize_error_for_log(&format!("{:#}", e))))?;
             report.drive_perms_created += 1;
             report.steps.push(SaProvisionStepLog {
                 stage: "drive_grant".into(),
@@ -70,10 +84,17 @@ impl SaProvisionService {
             return Ok(());
         }
 
+        if let Some(ctrl) = control {
+            if ctrl.wait_if_paused_or_cancelled().await {
+                report.cancelled = true;
+                return Ok(());
+            }
+        }
         self.gdrive
             .admin()
             .update_drive_permission(admin_acc, drive_id, &existing.id, target_role)
-            .await?;
+            .await
+            .map_err(|e| anyhow!("{}", sanitize_error_for_log(&format!("{:#}", e))))?;
         report.drive_perms_updated += 1;
         report.steps.push(SaProvisionStepLog {
             stage: "drive_grant".into(),

@@ -31,7 +31,7 @@ impl SaProvisionService {
                 "请选择共享盘管理员账号",
             )
             .await?;
-        if req.drive_ids.is_empty() {
+        if !req.drive_ids.iter().any(|id| !id.trim().is_empty()) {
             bail!("请至少选择 1 个目标共享盘");
         }
 

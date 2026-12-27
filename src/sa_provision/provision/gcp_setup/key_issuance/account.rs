@@ -27,7 +27,7 @@ impl SaProvisionService {
             },
             sa_token_uri: parsed.token_uri.trim().to_string(),
             oauth_scopes: String::new(),
-            qps_limit: req.qps_limit.filter(|q| *q > 0.0),
+            qps_limit: req.qps_limit.filter(|q| q.is_finite() && *q > 0.0),
             enabled: true,
             read_only_lock: req.read_only_lock,
             created_at: Utc::now(),

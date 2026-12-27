@@ -1,14 +1,24 @@
 use crate::models::OrgGroupBrief;
 use crate::sa_provision::helpers::sanitize_error_for_log;
 use crate::sa_provision::SaProvisionService;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 
 fn extract_custom_org_domain(email: &str) -> String {
     email
         .trim()
         .split_once('@')
-        .map(|(_, d)| d.trim().to_lowercase())
-        .filter(|d| !d.is_empty() && d != "gmail.com" && d != "googlemail.com")
+        .map(|(_, d)| d.trim().to_ascii_lowercase())
+        .filter(|d| {
+            !d.is_empty()
+                && d.contains('.')
+                && !d.starts_with('.')
+                && !d.ends_with('.')
+                && !d.contains("..")
+                && !d.chars().any(char::is_whitespace)
+                && !d.bytes().any(|b| b.is_ascii_control())
+                && d != "gmail.com"
+                && d != "googlemail.com"
+        })
         .unwrap_or_default()
 }
 
@@ -23,6 +33,9 @@ impl SaProvisionService {
             .get_account(account_id.trim())
             .await?
             .ok_or_else(|| anyhow!("请选择域名群组管理员账号"))?;
+        if acc.is_service_account() {
+            bail!("域名群组管理员账号必须是人类 OAuth 账号");
+        }
         let domain = extract_custom_org_domain(&acc.email);
         self.gdrive
             .admin()
