@@ -11,9 +11,13 @@ pub(super) fn build_poster_item(
     lib_loc_pairs: &[(String, String, String)],
     it: &serde_json::Value,
 ) -> Option<(EmbyPosterItem, Vec<TitlePosterEntry>)> {
-    let iid = it.get("Id").and_then(|x| x.as_str()).unwrap_or_default();
+    let iid = it
+        .get("Id")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
     let name = it.get("Name").and_then(|x| x.as_str()).unwrap_or_default();
-    if iid.is_empty() || name.is_empty() {
+    if !is_valid_poster_tag(iid) || name.is_empty() {
         return None;
     }
     let primary_tag = it
@@ -30,10 +34,16 @@ pub(super) fn build_poster_item(
             format!("/api/emby/poster/{}/{}", srv.id, iid)
         }
     });
-    let emby_web_url = Some(format!(
-        "{}/web/index.html#!/item?id={}&serverId={}",
-        web_base, iid, emby_uid
-    ));
+    let safe_web_base = web_base.trim();
+    let valid_web_base = (safe_web_base.starts_with("https://")
+        || safe_web_base.starts_with("http://"))
+        && !safe_web_base.chars().any(|c| c.is_control());
+    let emby_web_url = valid_web_base.then(|| {
+        format!(
+            "{}/web/index.html#!/item?id={}&serverId={}",
+            safe_web_base, iid, emby_uid
+        )
+    });
 
     let path_str = it.get("Path").and_then(|x| x.as_str()).unwrap_or_default();
     let mut title_entries = Vec::new();

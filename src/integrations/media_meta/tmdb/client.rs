@@ -1,7 +1,7 @@
 use crate::db::Database;
 use crate::integrations::http::{
     drain_and_discard, outcome_for_body_error, read_bounded_json, send_measured_deferred,
-    IntegrationOutcome, IntegrationTarget, MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
+    IntegrationOutcome, IntegrationTarget, MAX_DRAIN_BYTES,
 };
 use crate::models::MediaMetaCacheRecord;
 use chrono::Utc;
@@ -9,7 +9,9 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::time::Duration;
 
 pub(super) const TMDB_API_BASE: &str = "https://api.themoviedb.org";
+pub(super) const TMDB_MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const SEARCH_TTL_SECS: i64 = 24 * 3600;
+pub(super) const SEARCH_MISS_TTL_SECS: i64 = 2 * 3600;
 const AIRING_TTL_SECS: i64 = 6 * 3600;
 const ENDED_TTL_SECS: i64 = 7 * 24 * 3600;
 
@@ -84,7 +86,7 @@ pub(super) async fn tmdb_get_json_with_base(
     extra_query: &[(&str, String)],
 ) -> Option<serde_json::Value> {
     let key = api_key.trim();
-    if key.is_empty() {
+    if key.is_empty() || key.chars().any(|c| c.is_control()) {
         return None;
     }
     let is_bearer = key.starts_with("eyJ") || key.len() > 64;
@@ -105,7 +107,7 @@ pub(super) async fn tmdb_get_json_with_base(
         drain_and_discard(resp, MAX_DRAIN_BYTES).await;
         return None;
     }
-    match read_bounded_json::<serde_json::Value>(resp, MAX_JSON_RESPONSE_BYTES).await {
+    match read_bounded_json::<serde_json::Value>(resp, TMDB_MAX_RESPONSE_BYTES).await {
         Ok(val) => {
             if let Some(m) = metric.take() {
                 m.record(IntegrationOutcome::Success);

@@ -1,17 +1,17 @@
 use super::client::{
-    read_cached_json, write_cached_json, BGM_API_BASE, BGM_SEARCH_MISS_TTL_SECS,
-    BGM_SEARCH_TTL_SECS, BGM_USER_AGENT,
+    read_cached_json, write_cached_json, BGM_API_BASE, BGM_MAX_RESPONSE_BYTES,
+    BGM_SEARCH_MISS_TTL_SECS, BGM_SEARCH_TTL_SECS, BGM_USER_AGENT,
 };
 use crate::db::Database;
-use crate::integrations::http::{
-    drain_and_discard, read_bounded_json, MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
-};
+use crate::integrations::http::{drain_and_discard, read_bounded_json, MAX_DRAIN_BYTES};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 const MIN_ACCEPT_SCORE: i32 = 55;
 const STRONG_MATCH_SCORE: i32 = 95;
+const MAX_COMPARE_KEY_CHARS: usize = 256;
+const MAX_SCORED_CANDIDATES: usize = 50;
 
 fn normalize_width_and_vulgar_fractions(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -36,18 +36,23 @@ pub(super) fn normalize_search_keyword(raw: &str) -> String {
     let folded = normalize_width_and_vulgar_fractions(raw);
     let mut trimmed = folded.trim().to_string();
     // Strip trailing "(2024)" or "[2024]" year tags that reduce Bangumi search recall.
-    if let Some(idx) = trimmed.rfind('(') {
-        let tail = trimmed[idx..].trim();
-        if tail.len() == 6
-            && tail.is_ascii()
-            && tail.starts_with('(')
-            && tail.ends_with(')')
-            && tail
-                .get(1..5)
-                .is_some_and(|year_str| year_str.bytes().all(|b| b.is_ascii_digit()))
-        {
-            trimmed.truncate(idx);
-            trimmed = trimmed.trim().to_string();
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some(idx) = trimmed.rfind(open) {
+            if idx > 0 {
+                let tail = trimmed[idx..].trim();
+                if tail.len() == 6
+                    && tail.is_ascii()
+                    && tail.starts_with(open)
+                    && tail.ends_with(close)
+                    && tail
+                        .get(1..5)
+                        .is_some_and(|year_str| year_str.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    trimmed.truncate(idx);
+                    trimmed = trimmed.trim().to_string();
+                    break;
+                }
+            }
         }
     }
     trimmed
@@ -81,6 +86,7 @@ fn normalize_compare_key(raw: &str) -> String {
                     | '】'
             )
         })
+        .take(MAX_COMPARE_KEY_CHARS)
         .collect()
 }
 
@@ -199,9 +205,7 @@ async fn query_bangumi_subjects(
         drain_and_discard(resp, MAX_DRAIN_BYTES).await;
         return None;
     }
-    let parsed: serde_json::Value = read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES)
-        .await
-        .ok()?;
+    let parsed: serde_json::Value = read_bounded_json(resp, BGM_MAX_RESPONSE_BYTES).await.ok()?;
     Some(
         parsed
             .get("data")
@@ -307,6 +311,9 @@ pub(super) async fn search_anime_with_hints_cached_with_base(
         .map(|k| normalize_compare_key(k))
         .filter(|k| !k.is_empty())
         .collect();
+    if query_norms.is_empty() {
+        return Ok(None);
+    }
 
     let mut scores_by_id: HashMap<i64, i32> = HashMap::new();
     let mut had_success_response = false;
@@ -316,7 +323,7 @@ pub(super) async fn search_anime_with_hints_cached_with_base(
         };
         had_success_response = true;
         let mut best_round = 0i32;
-        for c in &candidates {
+        for c in candidates.iter().take(MAX_SCORED_CANDIDATES) {
             let Some(id) = c.get("id").and_then(|v| v.as_i64()).filter(|&i| i > 0) else {
                 continue;
             };

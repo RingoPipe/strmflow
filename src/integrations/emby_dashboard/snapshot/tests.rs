@@ -125,4 +125,55 @@ fn build_poster_item_maps_library_poster_tag_and_title_keys() {
         &missing_id
     )
     .is_none());
+
+    // Malformed item IDs with traversal or query chars must be skipped.
+    for bad_id in ["../etc", "42?api_key=leak", "42#frag", "id with space"] {
+        let bad_payload = json!({ "Id": bad_id, "Name": "Bad" });
+        assert!(
+            build_poster_item(
+                &srv,
+                "https://emby.example.com",
+                "emby-uid-1",
+                &lib_locs,
+                &bad_payload
+            )
+            .is_none(),
+            "malformed item_id {bad_id} must be rejected"
+        );
+    }
+
+    // Non-http(s) web_base must not produce an emby_web_url.
+    let (item_no_web, _) = build_poster_item(
+        &srv,
+        "javascript:alert(1)",
+        "emby-uid-1",
+        &lib_locs,
+        &payload,
+    )
+    .expect("item still builds without web url");
+    assert!(item_no_web.emby_web_url.is_none());
+}
+
+#[tokio::test]
+async fn dashboard_snapshot_respects_cancellation_and_returns_empty_without_http() {
+    use super::aggregate::fetch_emby_dashboard_snapshot_cached;
+    use crate::integrations::IntegrationDispatcher;
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let (_tx, rx) = tokio::sync::watch::channel(true);
+    dispatcher.set_shutdown_rx(rx);
+
+    let servers = vec![sample_server(
+        "srv-cancel",
+        "CancelEmby",
+        true,
+        "http://127.0.0.1:1",
+        "",
+        "secret-key",
+    )];
+    let (summaries, items, title_map) =
+        fetch_emby_dashboard_snapshot_cached(&dispatcher, &servers, 16, false).await;
+    assert!(summaries.is_empty());
+    assert!(items.is_empty());
+    assert!(title_map.is_empty());
 }

@@ -330,3 +330,138 @@ async fn poster_proxy_image_variant_and_remote_cover_error_paths() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn poster_proxy_enforces_post_redirect_ssrf_redaction_timeout_and_cancellation() {
+    use super::formatting::{normalize_media_title_key, validate_poster_content_type};
+    use super::poster_proxy::{
+        fetch_cached_image_url, fetch_cached_image_url_unlocked, proxy_emby_image_variant,
+        proxy_emby_poster,
+    };
+    use crate::integrations::http::IntegrationTarget;
+    use crate::integrations::IntegrationDispatcher;
+    use crate::models::{EmbyServerConfig, MediaServerType};
+    use axum::{
+        http::{header, StatusCode},
+        response::{IntoResponse, Redirect},
+        routing::get,
+        Router,
+    };
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let gate = Arc::new(Notify::new());
+    let gate_srv = Arc::clone(&gate);
+
+    let app = Router::new()
+        .route(
+            "/redirect-to-loopback",
+            get(|| async { Redirect::temporary("/final-img") }),
+        )
+        .route(
+            "/final-img",
+            get(|| async {
+                ([(header::CONTENT_TYPE, "image/jpeg")], b"OK".to_vec()).into_response()
+            }),
+        )
+        .route(
+            "/slow-img",
+            get(move || {
+                let gate = Arc::clone(&gate_srv);
+                async move {
+                    gate.notified().await;
+                    ([(header::CONTENT_TYPE, "image/jpeg")], b"LATE".to_vec()).into_response()
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Control characters in untrusted Content-Type must be sanitized out of error messages.
+    let ctrl_err = validate_poster_content_type(Some("text/html\r\n\x1b[31mInjected"))
+        .unwrap_err()
+        .to_string();
+    assert!(!ctrl_err.contains('\r'));
+    assert!(!ctrl_err.contains('\n'));
+    assert!(!ctrl_err.contains('\x1b'));
+
+    // Single-character ASCII title with trailing year is normalized without emptying bare "(2023)".
+    assert_eq!(normalize_media_title_key("A(2023)"), "a");
+    assert_eq!(normalize_media_title_key("(2023)"), "(2023)");
+
+    // Post-redirect SSRF: a plain client without custom redirect policy is still blocked
+    // when the final redirected URL violates the live outbound policy.
+    let dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
+    let plain_client = reqwest::Client::new();
+    let blocked_err = fetch_cached_image_url_unlocked(
+        &dispatcher,
+        &plain_client,
+        IntegrationTarget::Tmdb,
+        "ssrf-redirect",
+        &format!("http://{}/redirect-to-loopback", addr),
+    )
+    .await
+    .unwrap_err();
+    assert!(!blocked_err.to_string().is_empty());
+
+    // Emby API key must never leak in error messages from poster proxy calls.
+    let secret_key = "emby/secret+token=42";
+    let srv = EmbyServerConfig {
+        id: "srv-sec".into(),
+        name: "SecEmby".into(),
+        server_type: MediaServerType::Emby,
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: secret_key.into(),
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    };
+    let policy_err = proxy_emby_poster(&dispatcher, &srv, "item-1")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!policy_err.contains(secret_key));
+
+    // Unsupported variant with control chars is sanitized and bounded.
+    let bad_var = format!("Bad\x1b\n{}", "v".repeat(200));
+    let var_err = proxy_emby_image_variant(&dispatcher, &srv, "item-1", &bad_var, 0, 999)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!var_err.contains('\x1b'));
+    assert!(!var_err.contains('\n'));
+    assert!(var_err.len() < 160);
+
+    // Shutdown cancellation short-circuits remote image and Emby poster fetches immediately.
+    let dispatcher_cancel = IntegrationDispatcher::new().unwrap();
+    let (_tx, rx) = tokio::sync::watch::channel(true);
+    dispatcher_cancel.set_shutdown_rx(rx);
+    let cancel_remote = fetch_cached_image_url(
+        &dispatcher_cancel,
+        &dispatcher_cancel.lan_client,
+        IntegrationTarget::Emby,
+        "cancel-remote",
+        &format!("http://{}/slow-img", addr),
+    )
+    .await
+    .unwrap_err();
+    assert!(cancel_remote.to_string().contains("已取消"));
+
+    let cancel_emby = proxy_emby_poster(&dispatcher_cancel, &srv, "item-cancel")
+        .await
+        .unwrap_err();
+    assert!(cancel_emby.to_string().contains("已取消"));
+
+    let _ = StatusCode::OK;
+    gate.notify_waiters();
+    handle.abort();
+}

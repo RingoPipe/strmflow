@@ -124,6 +124,7 @@ pub(super) async fn fetch_episode_group_detail_cached_with_base(
 ) -> Result<Option<TmdbEpisodeGroupDetail>> {
     let gid = group_id.trim();
     if gid.is_empty()
+        || gid.len() > 128
         || !gid
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')

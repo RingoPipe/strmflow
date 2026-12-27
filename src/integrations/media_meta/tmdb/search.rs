@@ -1,5 +1,6 @@
 use super::client::{
-    read_cached_json, tmdb_get_json_with_base, write_cached_json, SEARCH_TTL_SECS, TMDB_API_BASE,
+    read_cached_json, tmdb_get_json_with_base, write_cached_json, SEARCH_MISS_TTL_SECS,
+    SEARCH_TTL_SECS, TMDB_API_BASE,
 };
 use crate::db::Database;
 use anyhow::Result;
@@ -39,7 +40,7 @@ pub(super) async fn search_tv_cached_with_base(
     }
     let cache_key = format!(
         "tmdb:search:tv:{}:{}",
-        clean.to_ascii_lowercase(),
+        clean.to_lowercase(),
         year.map(|y| y.to_string()).unwrap_or_default()
     );
     if let Some(cached) = read_cached_json::<Option<i64>>(db, &cache_key, force_refresh).await {
@@ -76,7 +77,12 @@ pub(super) async fn search_tv_cached_with_base(
         }
     }
     if had_success_response {
-        write_cached_json(db, &cache_key, "tmdb", &found_id, SEARCH_TTL_SECS).await;
+        let ttl = if found_id.is_some() {
+            SEARCH_TTL_SECS
+        } else {
+            SEARCH_MISS_TTL_SECS
+        };
+        write_cached_json(db, &cache_key, "tmdb", &found_id, ttl).await;
     }
     Ok(found_id)
 }
@@ -108,7 +114,7 @@ pub(super) async fn search_movie_cached_with_base(
     }
     let cache_key = format!(
         "tmdb:search:movie:{}:{}",
-        clean.to_ascii_lowercase(),
+        clean.to_lowercase(),
         year.map(|y| y.to_string()).unwrap_or_default()
     );
     if let Some(cached) = read_cached_json::<Option<i64>>(db, &cache_key, force_refresh).await {
@@ -146,7 +152,12 @@ pub(super) async fn search_movie_cached_with_base(
         }
     }
     if had_success_response {
-        write_cached_json(db, &cache_key, "tmdb", &found_id, SEARCH_TTL_SECS).await;
+        let ttl = if found_id.is_some() {
+            SEARCH_TTL_SECS
+        } else {
+            SEARCH_MISS_TTL_SECS
+        };
+        write_cached_json(db, &cache_key, "tmdb", &found_id, ttl).await;
     }
     Ok(found_id)
 }

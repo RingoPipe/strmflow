@@ -16,6 +16,15 @@ use chrono::Utc;
 use serde_json::Value;
 use std::time::Duration;
 
+const MAX_RECOGNIZE_TITLE_CHARS: usize = 512;
+
+fn truncate_utf8_chars(raw: &str, max_chars: usize) -> &str {
+    match raw.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &raw[..byte_idx],
+        None => raw,
+    }
+}
+
 pub(crate) async fn recognize_media_fallback(
     dispatcher: &IntegrationDispatcher,
     cfg: &MoviePilotConfig,
@@ -24,8 +33,12 @@ pub(crate) async fn recognize_media_fallback(
     if !cfg.enabled || !cfg.enable_recognize_fallback {
         return None;
     }
-    let query_title = title_or_filename.trim();
+    let query_title = truncate_utf8_chars(title_or_filename.trim(), MAX_RECOGNIZE_TITLE_CHARS);
     if query_title.is_empty() {
+        return None;
+    }
+    let api_key = cfg.api_key.trim();
+    if api_key.chars().any(|c| c.is_control()) {
         return None;
     }
     let base = normalized_base_url(&cfg.host).ok()?;
@@ -85,7 +98,6 @@ pub(crate) async fn recognize_media_fallback(
     };
 
     let timeout = recognize_timeout(cfg.timeout_seconds);
-    let api_key = cfg.api_key.trim();
 
     let (resp, mut pending_metric) = match send_measured_with_retry(
         dispatcher,
@@ -135,8 +147,9 @@ pub(crate) async fn recognize_media_fallback(
             return None;
         }
         Err(RetrySendError::Transport(e)) => {
+            let safe_err = redact_api_key(&e.without_url().to_string(), api_key);
             tracing::warn!(
-                error = %e.without_url(),
+                error = %safe_err,
                 "MoviePilot recognize fallback request failed, degrading gracefully"
             );
             write_cached_moviepilot_recognize(
@@ -157,6 +170,16 @@ pub(crate) async fn recognize_media_fallback(
         Err(RetrySendError::Cancelled) => return None,
     };
 
+    if let Err(err) = dispatcher.validate_outbound_url(resp.url().as_str()) {
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::PolicyBlocked);
+        }
+        tracing::warn!(
+            error = %err,
+            "MoviePilot recognize fallback final URL blocked by outbound policy after redirect"
+        );
+        return None;
+    }
     let status = resp.status();
     let json_res = tokio::select! {
         biased;
@@ -192,7 +215,8 @@ pub(crate) async fn recognize_media_fallback(
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("unknown");
-        let safe_reason = redact_api_key(reason, api_key);
+        let safe_reason =
+            crate::outbound::truncate_body_for_log(&redact_api_key(reason, api_key), 256);
         tracing::warn!(
             status = status.as_u16(),
             reason = %safe_reason,

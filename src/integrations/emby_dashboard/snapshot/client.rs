@@ -7,6 +7,8 @@ use crate::integrations::IntegrationDispatcher;
 use crate::models::{EmbyLibrarySummary, EmbyServerConfig};
 use std::time::Duration;
 
+const MAX_SNAPSHOT_ITEMS_PER_SERVER: usize = 500;
+
 async fn fetch_system_info(client: &EmbyClient<'_>) -> Option<serde_json::Value> {
     client
         .get_json_opt("/emby/System/Info", &[], Duration::from_secs(6))
@@ -109,7 +111,7 @@ pub(super) async fn fetch_single_server_snapshot(
         .and_then(|v| v.get("Items"))
         .and_then(|x| x.as_array())
     {
-        for it in arr {
+        for it in arr.iter().take(MAX_SNAPSHOT_ITEMS_PER_SERVER) {
             if let Some((poster, titles)) =
                 build_poster_item(&srv, web_base, &emby_uid, &lib_loc_pairs, it)
             {
