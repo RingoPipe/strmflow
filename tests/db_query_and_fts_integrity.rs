@@ -1556,3 +1556,66 @@ async fn test_find_folder_ids_by_paths_matches_single_path_lookup() {
     );
     assert_eq!(missing_drive_batch.get("/GhostDrive/Sub"), Some(&None));
 }
+
+#[tokio::test]
+async fn test_fts5_special_characters_operators_and_empty_query_boundaries() {
+    let (_tmp, _db_path, db) = open_temp_db();
+    let drive = make_drive("drv_fts_edge", "acc_fts_edge", "FtsEdgeDrive");
+    let nodes = vec![
+        make_dir("d_root_movies", "drv_fts_edge", "drv_fts_edge", "Movies"),
+        make_file(
+            "f_quote",
+            "drv_fts_edge",
+            "d_root_movies",
+            "Ocean's Eleven (2001) [1080p].mkv",
+            "video/x-matroska",
+            2_000_000,
+            "md5_quote",
+        ),
+        make_file(
+            "f_cjk",
+            "drv_fts_edge",
+            "d_root_movies",
+            "千与千寻.Spirited.Away.2001.mkv",
+            "video/x-matroska",
+            3_000_000,
+            "md5_cjk",
+        ),
+    ];
+    db.replace_drive_tree(&drive, &nodes)
+        .await
+        .expect("seed drive tree for FTS5 edge cases");
+
+    // Malformed FTS5 syntax, quotes, boolean operators, punctuation, and blank queries must never error.
+    for query in [
+        "",
+        "   ",
+        "\"",
+        "\"\"\"",
+        "OR AND NOT NEAR/2",
+        "(((",
+        "***",
+        "---",
+        "Ocean's",
+        "^foo:bar",
+        "name:SELECT * FROM gd_nodes;--",
+    ] {
+        let res = db
+            .search_drive_nodes("drv_fts_edge", query, "all", 50)
+            .await;
+        assert!(
+            res.is_ok(),
+            "FTS5 search must handle special query {:?} safely without error, got: {:?}",
+            query,
+            res.err()
+        );
+    }
+
+    // Legitimate CJK and ASCII token lookups still return expected rows after special queries.
+    let cjk_rows = db
+        .search_drive_nodes("drv_fts_edge", "Spirited", "all", 20)
+        .await
+        .expect("search Spirited");
+    assert_eq!(cjk_rows.len(), 1);
+    assert_eq!(cjk_rows[0].0.id, "f_cjk");
+}

@@ -8,7 +8,7 @@ use axum::{
     Router,
 };
 use chrono::Utc;
-use common::TestHarness;
+use common::{AbortOnDrop, TestHarness};
 use parking_lot::Mutex;
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
@@ -28,14 +28,6 @@ use strmflow::models::{
     WorkflowNode, WorkflowRunRecord,
 };
 use tempfile::TempDir;
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 
 struct ApiTestServer {
     server_handle: tokio::task::JoinHandle<()>,
@@ -1587,4 +1579,92 @@ async fn test_filemanager_http_boundaries_confinement_traversal_symlink_and_svg(
             path.display()
         );
     }
+}
+
+#[tokio::test]
+async fn test_sse_auth_headers_config_malformed_put_and_webhook_fail_closed_boundaries() {
+    let srv = ApiTestServer::start().await;
+    let api_token = "tok-sse-webhook-bounds";
+    srv.configure_auth("admin", "BoundsPass123!", api_token)
+        .await;
+
+    // Invalid bearer token and empty cookie must be rejected on /api/events.
+    let bad_bearer = srv
+        .client
+        .get(srv.url("/api/events"))
+        .bearer_auth("wrong-token")
+        .send()
+        .await
+        .expect("GET /api/events with wrong bearer");
+    assert_eq!(bad_bearer.status(), StatusCode::UNAUTHORIZED);
+
+    let bad_cookie = srv
+        .client
+        .get(srv.url("/api/events"))
+        .header(reqwest::header::COOKIE, "strmflow_session=bogus")
+        .send()
+        .await
+        .expect("GET /api/events with bogus cookie");
+    assert_eq!(bad_cookie.status(), StatusCode::UNAUTHORIZED);
+
+    // Authorized /api/events returns text/event-stream content type.
+    let ok_sse = srv
+        .client
+        .get(srv.url("/api/events"))
+        .bearer_auth(api_token)
+        .send()
+        .await
+        .expect("GET /api/events authorized");
+    assert_eq!(ok_sse.status(), StatusCode::OK);
+    let content_type = ok_sse
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "expected text/event-stream, got: {}",
+        content_type
+    );
+    drop(ok_sse);
+
+    // Malformed JSON PUT to /api/config must be rejected without corrupting stored configuration.
+    let before_cfg = srv
+        .harness
+        .db
+        .load_config()
+        .expect("load config before bad PUT");
+    let bad_put = srv
+        .client
+        .put(srv.url("/api/config"))
+        .bearer_auth(api_token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body("{not-valid-json")
+        .send()
+        .await
+        .expect("PUT /api/config malformed JSON");
+    assert!(
+        bad_put.status() == StatusCode::BAD_REQUEST
+            || bad_put.status() == StatusCode::UNPROCESSABLE_ENTITY,
+        "malformed JSON must return 400 or 422, got {}",
+        bad_put.status()
+    );
+    let after_cfg = srv
+        .harness
+        .db
+        .load_config()
+        .expect("load config after bad PUT");
+    assert_eq!(before_cfg.auth.username, after_cfg.auth.username);
+    assert_eq!(before_cfg.auth.api_token, after_cfg.auth.api_token);
+
+    // Unknown workflow webhook ID must fail closed with 404.
+    let missing_wf_hook = srv
+        .client
+        .post(srv.url("/api/webhook/workflow/nonexistent-wf-id"))
+        .header("X-Webhook-Token", "any-token")
+        .json(&json!({ "ping": true }))
+        .send()
+        .await
+        .expect("POST unknown workflow webhook");
+    assert_eq!(missing_wf_hook.status(), StatusCode::NOT_FOUND);
 }

@@ -329,17 +329,22 @@ async fn test_schema_pragmas_wal_busy_timeout_and_legacy_table_migration() {
         let lock_holder = std::thread::spawn(move || {
             let ext = Connection::open(&db_path_lock).expect("open external writer");
             ext.execute_batch("BEGIN IMMEDIATE;").expect("acquire lock");
-            tx_locked.send(()).unwrap();
+            tx_locked.send(()).expect("signal lock acquisition");
             std::thread::sleep(std::time::Duration::from_millis(120));
             ext.execute_batch("COMMIT;").expect("release lock");
         });
-        rx_locked.recv().unwrap();
+        rx_locked.recv().expect("wait for external lock holder");
         db.set_kv("busy_timeout_probe", "survived")
             .await
             .expect("writer should wait via busy_timeout rather than failing with SQLITE_BUSY");
-        lock_holder.join().unwrap();
+        lock_holder
+            .join()
+            .expect("join external lock holder thread");
         assert_eq!(
-            db.get_kv("busy_timeout_probe").await.unwrap().as_deref(),
+            db.get_kv("busy_timeout_probe")
+                .await
+                .expect("read busy_timeout_probe")
+                .as_deref(),
             Some("survived")
         );
     }
@@ -1732,5 +1737,55 @@ async fn test_concurrent_writers_atomic_approval_take_and_idempotent_deletes() {
         );
         drop(reopened);
     }
+    drop(dir);
+}
+
+#[tokio::test]
+async fn test_wal_checkpoint_reopen_and_integrity_check() {
+    let (dir, db_path, db) = open_temp_db("wal_checkpoint_integrity.db");
+
+    db.set_kv("checkpoint_key_1", "alpha")
+        .await
+        .expect("write checkpoint_key_1");
+    db.set_kv("checkpoint_key_2", "beta")
+        .await
+        .expect("write checkpoint_key_2");
+    drop(db);
+
+    // Force a TRUNCATE checkpoint and run PRAGMA integrity_check on an independent connection.
+    {
+        let conn = Connection::open(&db_path).expect("open sqlite for checkpoint");
+        let (busy, _log, _checkpointed): (i64, i64, i64) = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .expect("run wal_checkpoint(TRUNCATE)");
+        assert_eq!(busy, 0, "checkpoint must complete without busy frames");
+
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .expect("run PRAGMA integrity_check");
+        assert_eq!(integrity, "ok");
+    }
+
+    // Reopen through Database and verify WAL mode and persisted KV entries remain intact.
+    let reopened = Database::open(&db_path).expect("reopen after WAL checkpoint");
+    assert_eq!(
+        reopened
+            .get_kv("checkpoint_key_1")
+            .await
+            .expect("read checkpoint_key_1")
+            .as_deref(),
+        Some("alpha")
+    );
+    assert_eq!(
+        reopened
+            .get_kv("checkpoint_key_2")
+            .await
+            .expect("read checkpoint_key_2")
+            .as_deref(),
+        Some("beta")
+    );
+    drop(reopened);
     drop(dir);
 }

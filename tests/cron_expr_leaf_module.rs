@@ -53,9 +53,15 @@ fn cron_expr_leaf_module_validates_and_matches_expressions() {
     }
 
     // Sunday 2026-12-06 03:00 local time
-    let sunday = Local.with_ymd_and_hms(2026, 12, 6, 3, 0, 0).unwrap();
+    let sunday = Local
+        .with_ymd_and_hms(2026, 12, 6, 3, 0, 0)
+        .single()
+        .expect("construct local Sunday timestamp");
     // Monday 2026-12-07 09:15 local time
-    let monday = Local.with_ymd_and_hms(2026, 12, 7, 9, 15, 0).unwrap();
+    let monday = Local
+        .with_ymd_and_hms(2026, 12, 7, 9, 15, 0)
+        .single()
+        .expect("construct local Monday timestamp");
 
     let cases = [
         ("0 3 * * *", &sunday, true),
@@ -69,11 +75,98 @@ fn cron_expr_leaf_module_validates_and_matches_expressions() {
     ];
 
     for (expr, dt, expected) in cases {
-        let leaf_res = strmflow::cron_expr::cron_matches_local(expr, dt).unwrap();
-        let compat_res = strmflow::workflow::cron_matches_local(expr, dt).unwrap();
+        let leaf_res = strmflow::cron_expr::cron_matches_local(expr, dt)
+            .expect("leaf cron_matches_local should succeed for valid expr");
+        let compat_res = strmflow::workflow::cron_matches_local(expr, dt)
+            .expect("compat cron_matches_local should succeed for valid expr");
         assert_eq!(leaf_res, expected, "mismatch for {expr:?} at {dt}");
         assert_eq!(leaf_res, compat_res);
     }
+}
+
+#[test]
+fn cron_expr_dos_bounds_overflow_and_calendar_edge_cases() {
+    // Expressions exceeding MAX_CRON_EXPR_LEN or MAX_CRON_FIELD_PARTS must fail closed.
+    let oversized_expr = format!(
+        "{}0 3 * * *",
+        " ".repeat(strmflow::cron_expr::MAX_CRON_EXPR_LEN)
+    );
+    let len_err = strmflow::cron_expr::validate_cron_expr(&oversized_expr)
+        .expect_err("oversized cron expression must be rejected")
+        .to_string();
+    assert!(
+        len_err.contains("长度超过上限"),
+        "unexpected length bound error: {len_err}"
+    );
+    assert_eq!(
+        len_err,
+        strmflow::workflow::validate_cron_expr(&oversized_expr)
+            .expect_err("compat re-export must reject oversized cron expression")
+            .to_string()
+    );
+
+    let too_many_parts = vec!["0"; strmflow::cron_expr::MAX_CRON_FIELD_PARTS + 1].join(",");
+    let parts_expr = format!("{too_many_parts} * * * *");
+    let parts_err = strmflow::cron_expr::validate_cron_expr(&parts_expr)
+        .expect_err("cron field exceeding MAX_CRON_FIELD_PARTS must be rejected")
+        .to_string();
+    assert!(
+        parts_err.contains("项数超过上限"),
+        "unexpected field parts bound error: {parts_err}"
+    );
+
+    // u32 overflow in step, value, or range must fail cleanly without panicking.
+    for overflow_expr in [
+        "*/4294967296 * * * *",
+        "4294967296 * * * *",
+        "0-4294967296 * * * *",
+    ] {
+        assert!(
+            strmflow::cron_expr::validate_cron_expr(overflow_expr).is_err(),
+            "overflow expression must be rejected: {overflow_expr}"
+        );
+    }
+
+    // Huge u32::MAX step must not overflow during bitmask expansion.
+    let huge_step = format!("59/{} * * * *", u32::MAX);
+    let end_of_hour = Local
+        .with_ymd_and_hms(2026, 6, 15, 10, 59, 0)
+        .single()
+        .expect("construct end_of_hour timestamp");
+    assert!(
+        strmflow::cron_expr::cron_matches_local(&huge_step, &end_of_hour)
+            .expect("u32::MAX step should evaluate without overflow")
+    );
+
+    // Day-of-week 7 normalization across ranges and steps, plus leap-year Feb 29 matching.
+    let leap_day = Local
+        .with_ymd_and_hms(2024, 2, 29, 12, 30, 0)
+        .single()
+        .expect("construct leap day timestamp");
+    let non_leap_feb28 = Local
+        .with_ymd_and_hms(2025, 2, 28, 12, 30, 0)
+        .single()
+        .expect("construct non-leap Feb 28 timestamp");
+    assert!(
+        strmflow::cron_expr::cron_matches_local("30 12 29 2 4", &leap_day).expect("leap day match")
+    );
+    assert!(
+        !strmflow::cron_expr::cron_matches_local("30 12 29 2 *", &non_leap_feb28)
+            .expect("non-leap Feb 28 must not match Feb 29")
+    );
+
+    let saturday = Local
+        .with_ymd_and_hms(2026, 12, 5, 8, 0, 0)
+        .single()
+        .expect("construct Saturday timestamp");
+    assert!(
+        strmflow::cron_expr::cron_matches_local("0 8 * * 5-7", &saturday)
+            .expect("DOW range 5-7 should match Saturday")
+    );
+    assert!(
+        strmflow::cron_expr::cron_matches_local("0 8 * * 7/2", &saturday)
+            .expect("DOW step 7/2 should match Saturday (0,2,4,6)")
+    );
 }
 
 #[test]

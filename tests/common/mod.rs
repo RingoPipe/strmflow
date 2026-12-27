@@ -1329,6 +1329,27 @@ pub fn drive_video_json(id: &str, parent_id: &str, name: &str, size: i64) -> Val
     })
 }
 
+pub async fn wait_until<F, Fut>(
+    timeout: std::time::Duration,
+    poll_interval: std::time::Duration,
+    mut predicate: F,
+    context: &str,
+) where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    tokio::time::timeout(timeout, async move {
+        loop {
+            if predicate().await {
+                return;
+            }
+            tokio::time::sleep(poll_interval).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out after {:?} waiting for: {}", timeout, context));
+}
+
 pub fn test_sa_private_key_pem() -> &'static str {
     use rsa::pkcs8::EncodePrivateKey;
     use rsa::RsaPrivateKey;
