@@ -9,7 +9,7 @@ function renderRunStatusIcon(status: WorkflowRunRecord['status']) {
       <CheckCircle2
         role="img"
         aria-label="运行成功"
-        className="h-3.5 w-3.5 shrink-0 text-emerald-500"
+        className="h-3.5 w-3.5 shrink-0 text-ink-success"
       />
     );
   }
@@ -18,7 +18,7 @@ function renderRunStatusIcon(status: WorkflowRunRecord['status']) {
       <Loader2
         role="img"
         aria-label="运行中"
-        className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-500"
+        className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-info"
       />
     );
   }
@@ -29,12 +29,12 @@ function renderRunStatusIcon(status: WorkflowRunRecord['status']) {
       <AlertTriangle
         role="img"
         aria-label={label}
-        className="h-3.5 w-3.5 shrink-0 text-amber-500"
+        className="h-3.5 w-3.5 shrink-0 text-ink-warning"
       />
     );
   }
   return (
-    <XCircle role="img" aria-label="运行失败" className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+    <XCircle role="img" aria-label="运行失败" className="h-3.5 w-3.5 shrink-0 text-ink-danger" />
   );
 }
 
@@ -86,7 +86,7 @@ export function WorkflowRunsPanel({
                 {renderRunStatusIcon(r.status)}
                 {r.trigger_source}
               </span>
-              <span className="font-mono tabular-nums text-[10px] text-ink-muted">
+              <span className="tabular-nums text-[10px] text-ink-muted">
                 {r.status === 'running' ? '运行中' : `${r.duration_ms}ms`}
               </span>
             </div>

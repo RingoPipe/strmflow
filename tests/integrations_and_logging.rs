@@ -1741,13 +1741,13 @@ async fn test_logging_level_filtering_reloader_and_in_memory_ring_buffer() {
     coord.clear_buffered_logs();
     assert!(coord.get_buffered_logs().is_empty());
 
-    for i in 0..520 {
-        coord.emit_log("INFO", "ring", format!("msg-{:03}", i));
+    for i in 0..2020 {
+        coord.emit_log("INFO", "ring", format!("msg-{:04}", i));
     }
     let capped = coord.get_buffered_logs();
-    assert_eq!(capped.len(), 500);
-    assert_eq!(capped.first().unwrap().message, "msg-020");
-    assert_eq!(capped.last().unwrap().message, "msg-519");
+    assert_eq!(capped.len(), 2000);
+    assert_eq!(capped.first().unwrap().message, "msg-0020");
+    assert_eq!(capped.last().unwrap().message, "msg-2019");
 
     coord.shutdown_log_writer().await;
 }
@@ -1910,7 +1910,7 @@ async fn test_http_trace_layer_sanitizes_query_secrets() {
 
     let writer = CaptureWriter::default();
     let subscriber = tracing_subscriber::registry()
-        .with(env_filter_from_log_level("info"))
+        .with(env_filter_from_log_level("debug"))
         .with(
             tracing_subscriber::fmt::layer()
                 .json()

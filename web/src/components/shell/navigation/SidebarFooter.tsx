@@ -6,7 +6,7 @@ import { SseStatusBadge } from '../../SseStatusBadge';
 export const SidebarIndexedNodes = memo(function SidebarIndexedNodes() {
   const totalIndexedNodes = useOverviewSelector((ov) => ov?.total_indexed_nodes ?? 0);
   return (
-    <div className="flex items-center gap-1.5 text-[11px] leading-normal text-ink-muted font-mono tabular-nums">
+    <div className="flex items-center gap-1.5 text-[11px] leading-normal text-ink-muted tabular-nums">
       <Database className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
       <span className="truncate">已索引 {totalIndexedNodes.toLocaleString()} 节点</span>
     </div>
@@ -47,7 +47,7 @@ export const SidebarFooter = memo(function SidebarFooter({
             <button
               type="button"
               onClick={onToggleDark}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary transition-colors"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary transition-colors"
             >
               {dark ? (
                 <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
@@ -64,7 +64,7 @@ export const SidebarFooter = memo(function SidebarFooter({
                 onSelectTab?.();
                 onLogout();
               }}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] rounded-lg border border-border-default bg-surface-card hover:bg-surface-danger hover:border-border-danger text-xs font-medium text-ink-secondary hover:text-ink-danger transition-colors"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-lg border border-border-default bg-surface-card hover:bg-surface-danger hover:border-border-danger text-xs leading-none font-medium text-ink-secondary hover:text-ink-danger transition-colors"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               <span>退出登录</span>

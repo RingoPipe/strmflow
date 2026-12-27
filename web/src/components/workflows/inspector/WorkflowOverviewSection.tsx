@@ -1,7 +1,7 @@
 import { Copy, RefreshCw } from 'lucide-react';
 import { FieldInput, FieldTextarea, FormField } from '../../ui/FormControls';
 import { IconButton } from '../../ui/IconButton';
-import { btnGhostCls, inputCls, textareaCls } from '../../ui/styles';
+import { btnSecondaryCls, inputCls, textareaCls } from '../../ui/styles';
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 
@@ -48,7 +48,7 @@ export function WorkflowOverviewSection({
         }
         extraClassName="mt-1 text-[10px] text-ink-muted"
       >
-        <div className="flex gap-1">
+        <div className="flex items-center gap-1.5">
           <FieldInput
             readOnly
             value={webhookUrl}
@@ -58,7 +58,7 @@ export function WorkflowOverviewSection({
             <IconButton
               label="复制 URL"
               onClick={() => onCopyWebhook('已复制 Webhook 触发 URL')}
-              className={btnGhostCls}
+              className={`${btnSecondaryCls} px-2.5`}
             >
               <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
@@ -67,7 +67,7 @@ export function WorkflowOverviewSection({
             label="重置 Webhook 密钥"
             disabled={rotatingToken}
             onClick={onRotateWebhookToken}
-            className={btnGhostCls}
+            className={`${btnSecondaryCls} px-2.5`}
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${rotatingToken ? 'animate-spin' : ''}`}

@@ -213,7 +213,7 @@ fn test_dropped_events_counter_increments_when_channel_full() {
 async fn test_http_trace_layer_emits_json_and_redacts_secrets() {
     let buf = SharedBuf::default();
     let subscriber = tracing_subscriber::registry()
-        .with(EnvFilter::new("info"))
+        .with(EnvFilter::new("debug"))
         .with(
             tracing_subscriber::fmt::layer()
                 .json()
@@ -278,7 +278,7 @@ async fn test_http_trace_layer_emits_json_and_redacts_secrets() {
     assert!(lines.len() >= 2, "expected at least two JSON trace lines");
     let first = &lines[0];
     assert!(first.get("timestamp").is_some());
-    assert_eq!(first["level"].as_str(), Some("INFO"));
+    assert_eq!(first["level"].as_str(), Some("DEBUG"));
     assert!(first.get("target").is_some());
     assert_eq!(first["fields"]["status"].as_u64(), Some(200));
     assert!(first["fields"]["latency_ms"].as_u64().is_some());
@@ -286,6 +286,7 @@ async fn test_http_trace_layer_emits_json_and_redacts_secrets() {
     assert_eq!(first["span"]["path"].as_str(), Some("/api/test"));
 
     let last = lines.last().unwrap();
+    assert_eq!(last["level"].as_str(), Some("INFO"));
     assert_eq!(last["span"]["method"].as_str(), Some("POST"));
     assert_eq!(last["span"]["path"].as_str(), Some("/api/test"));
 }

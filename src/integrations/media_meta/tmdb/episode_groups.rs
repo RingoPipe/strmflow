@@ -2,8 +2,8 @@ use super::super::types::{
     TmdbEpisodeGroupBrief, TmdbEpisodeGroupDetail, TmdbEpisodeGroupSeason, TmdbEpisodeInfo,
 };
 use super::client::{
-    read_cached_json, tmdb_get_json_with_base, ttl_for_ended, write_cached_json, SEARCH_TTL_SECS,
-    TMDB_API_BASE,
+    read_cached_json, tmdb_get_json_with_base, ttl_for_ended, write_cached_json,
+    write_fail_sentinel, SEARCH_TTL_SECS, TMDB_API_BASE,
 };
 use crate::db::Database;
 use anyhow::Result;
@@ -45,6 +45,7 @@ pub(super) async fn fetch_tv_episode_groups_cached_with_base(
     }
     let path = format!("/3/tv/{}/episode_groups", tmdb_id);
     let Some(body) = tmdb_get_json_with_base(http, api_base, api_key, &path, &[]).await else {
+        write_fail_sentinel(db, &cache_key).await;
         return Ok(Vec::new());
     };
     let groups = body
@@ -140,6 +141,7 @@ pub(super) async fn fetch_episode_group_detail_cached_with_base(
     let path = format!("/3/tv/episode_group/{}", gid);
     let query = vec![("language", "zh-CN".to_string())];
     let Some(body) = tmdb_get_json_with_base(http, api_base, api_key, &path, &query).await else {
+        write_fail_sentinel(db, &cache_key).await;
         return Ok(None);
     };
     let mut groups = body

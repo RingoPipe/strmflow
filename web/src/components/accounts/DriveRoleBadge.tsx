@@ -17,7 +17,7 @@ export function DriveRoleBadge({
     const badge = formatDriveRoleBadge(rawRole);
     return (
       <span
-        className={`shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-[10.5px] font-medium ${badge.cls}`}
+        className={`shrink-0 rounded-[5px] px-1.5 py-0.5 text-[10.5px] font-medium ${badge.cls}`}
       >
         {prefix ? `${prefix}${badge.label}` : badge.label}
       </span>
@@ -30,7 +30,7 @@ export function DriveRoleBadge({
     <div className="inline-flex flex-wrap items-center gap-1">
       <span
         title={m.title}
-        className={`inline-flex items-center rounded-[5px] border px-1.5 py-0.5 font-mono text-[11px] font-medium ${m.cls}`}
+        className={`inline-flex items-center rounded-[5px] border px-1.5 py-0.5 text-[11px] font-medium ${m.cls}`}
       >
         {m.label}
       </span>

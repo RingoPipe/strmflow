@@ -10,6 +10,7 @@ use anyhow::{anyhow, Result};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 use walkdir::WalkDir;
 
 pub(in crate::engine::full_sync_exec) async fn scan_orphan_files(
@@ -19,6 +20,7 @@ pub(in crate::engine::full_sync_exec) async fn scan_orphan_files(
     task_ctrl: &Arc<JobControl>,
     state: &mut FullSyncRunState,
 ) -> Result<OrphanScanResult> {
+    let started = Instant::now();
     let expected_strm_count = state.expected_strm_paths.len();
     // CRITICAL: Never run orphan cleanup if cancelled midway, otherwise un-scanned
     // existing STRMs would be falsely treated as orphans and deleted.
@@ -57,6 +59,14 @@ pub(in crate::engine::full_sync_exec) async fn scan_orphan_files(
             local_only_metas: Vec::new(),
         });
     }
+    tracing::debug!(
+        task = %task.name,
+        expected_strms = scan_result.expected_strm_count,
+        stale_strms = scan_result.stale_strms.len(),
+        local_only_metas = scan_result.local_only_metas.len(),
+        latency_ms = %started.elapsed().as_millis(),
+        "全量同步孤儿与本地元数据扫描完成"
+    );
     Ok(scan_result)
 }
 

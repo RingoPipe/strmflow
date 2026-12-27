@@ -22,6 +22,7 @@ pub(super) async fn run_drive_incremental_sync_with_outcome(
     parent_ctrl: Option<&JobControl>,
 ) -> Result<IncrementalSyncOutcome> {
     let t0 = Instant::now();
+    tracing::debug!(drive_id, trigger_source, dry_run, "开始执行增量同步编排");
     let result = run_drive_incremental_sync_with_job_inner(
         coord,
         drive_id,
@@ -31,6 +32,31 @@ pub(super) async fn run_drive_incremental_sync_with_outcome(
         parent_ctrl,
     )
     .await;
+
+    let elapsed_ms = t0.elapsed().as_millis();
+    match &result {
+        Ok(sync_out) => {
+            tracing::debug!(
+                drive_id,
+                trigger_source,
+                dry_run,
+                status = ?sync_out.status,
+                reports = sync_out.reports.len(),
+                latency_ms = %elapsed_ms,
+                "增量同步编排结束"
+            );
+        }
+        Err(err) => {
+            tracing::debug!(
+                drive_id,
+                trigger_source,
+                dry_run,
+                latency_ms = %elapsed_ms,
+                error = %err,
+                "增量同步编排返回错误"
+            );
+        }
+    }
 
     if !dry_run {
         let outcome = match &result {

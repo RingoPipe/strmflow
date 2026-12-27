@@ -10,7 +10,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import { Switch } from '../ui/FormControls';
-import { btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
+import { btnDangerToolbarCls, btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { AddNodePopover } from './AddNodePopover';
 import { useWorkflowStudioContext } from './workflowStudioContext';
 
@@ -45,7 +45,7 @@ export function WorkflowEditorToolbar() {
             aria-label={leftCollapsed ? '展开工作流列表' : '折叠工作流列表'}
             title={leftCollapsed ? '展开工作流列表' : '折叠工作流列表'}
             aria-pressed={leftCollapsed}
-            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 shrink-0 items-center justify-center rounded-md border border-control-border bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary hover:border-control-border-hover transition-colors"
+            className="inline-flex h-11 w-11 lg:h-9 lg:w-9 shrink-0 items-center justify-center rounded-lg border border-control-border bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary hover:border-control-border-hover transition-colors"
           >
             {leftCollapsed ? (
               <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -58,7 +58,7 @@ export function WorkflowEditorToolbar() {
           aria-label="工作流名称"
           value={draft.name}
           onChange={(e) => onNameChange(e.target.value)}
-          className="h-11 lg:h-8 flex-1 min-w-[120px] sm:flex-initial sm:w-56 rounded-md border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-base lg:text-xs font-semibold text-ink-primary focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-colors"
+          className="h-11 lg:h-9 flex-1 min-w-[120px] sm:flex-initial sm:w-56 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-base lg:text-xs font-semibold text-ink-primary focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-colors"
         />
         <Switch
           checked={draft.enabled}
@@ -81,7 +81,7 @@ export function WorkflowEditorToolbar() {
             onClick={onUndo}
             aria-label="撤销"
             title="撤销 (Ctrl+Z)"
-            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex h-11 w-11 lg:h-9 lg:w-9 items-center justify-center rounded-lg border border-control-border bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -91,7 +91,7 @@ export function WorkflowEditorToolbar() {
             onClick={onRedo}
             aria-label="重做"
             title="重做 (Ctrl+Shift+Z)"
-            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex h-11 w-11 lg:h-9 lg:w-9 items-center justify-center rounded-lg border border-control-border bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -124,7 +124,7 @@ export function WorkflowEditorToolbar() {
           aria-label="删除此工作流"
           title="删除此工作流"
           onClick={onDeleteWorkflow}
-          className={btnDangerCls}
+          className={`${btnDangerToolbarCls} px-2.5`}
         >
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -136,7 +136,7 @@ export function WorkflowEditorToolbar() {
             aria-label={rightCollapsed ? '展开右侧配置栏' : '折叠右侧配置栏'}
             title={rightCollapsed ? '展开右侧配置栏' : '折叠右侧配置栏'}
             aria-pressed={rightCollapsed}
-            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 shrink-0 items-center justify-center rounded-md border border-control-border bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary hover:border-control-border-hover transition-colors"
+            className="inline-flex h-11 w-11 lg:h-9 lg:w-9 shrink-0 items-center justify-center rounded-lg border border-control-border bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary hover:border-control-border-hover transition-colors"
           >
             {rightCollapsed ? (
               <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />

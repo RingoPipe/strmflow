@@ -28,7 +28,7 @@ function StoragePanelContent({ config }: { config: AppConfig }) {
   useSubPageTitle(STORAGE_TAB_LABELS[ctrl.tab]);
 
   return (
-    <div className="space-y-5">
+    <div className="max-w-[1440px] mx-auto w-full space-y-5">
       <PageHeader
         title="挂载与缓存"
         description="管理 Rclone VFS 缓存热刷新、全局路径正则映射、Alist 缓存实例与掉盘检测探针"

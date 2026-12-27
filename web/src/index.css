@@ -543,7 +543,7 @@
   .sf-kbd {
     font-family:
       'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas,
-      monospace;
+      'Noto Sans SC Variable', 'PingFang SC', 'Microsoft YaHei UI', monospace;
     font-size: 10.5px;
     line-height: 1;
     padding: 2px 5px;
@@ -802,6 +802,93 @@
 
 .sf-no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+.sf-cq-card {
+  container-type: inline-size;
+}
+
+.sf-hero-strip-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.sf-hero-strip-cell {
+  position: relative;
+  min-width: 0;
+}
+
+.sf-hero-strip-cell:nth-child(n + 3) {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sf-hero-strip-cell:nth-child(even) {
+  border-left: 1px solid var(--border-subtle);
+}
+
+@container (min-width: 680px) {
+  .sf-hero-strip-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .sf-hero-strip-cell:nth-child(n + 3) {
+    border-top: none;
+  }
+
+  .sf-hero-strip-cell:not(:first-child) {
+    border-left: 1px solid var(--border-subtle);
+  }
+}
+
+.sf-hero-cards-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+@container (min-width: 520px) {
+  .sf-hero-cards-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.sf-quickops-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+@container (min-width: 560px) {
+  .sf-quickops-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.sf-ghost-slot {
+  border: 1.5px dashed rgb(var(--ink-success) / 0.75);
+  background-color: rgb(var(--ink-success) / 0.06);
+}
+
+@keyframes sf-panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sf-panel-enter {
+  animation: sf-panel-enter 200ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+@media (forced-colors: active) {
+  .sf-widget-edit-shell,
+  .sf-ghost-slot {
+    border-color: Highlight;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

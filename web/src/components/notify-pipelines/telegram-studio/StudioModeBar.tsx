@@ -5,7 +5,7 @@ import { DisclosureChevron } from '../../ui/CollapsiblePanel';
 import type { StudioTab } from './useTelegramTemplateStudio';
 
 const TAB_BASE =
-  'inline-flex items-center min-h-[26px] rounded-md px-3 py-1 text-xs font-medium transition-colors';
+  'inline-flex items-center justify-center h-full rounded-[5px] px-3 text-xs leading-none font-medium transition-colors whitespace-nowrap';
 
 export interface StudioModeBarProps {
   studioTabsId: string;
@@ -50,7 +50,7 @@ export function StudioModeBar({
         <Tabs.List
           loop
           aria-label="模板编辑模式"
-          className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5"
+          className="inline-flex items-center h-8 max-lg:h-11 rounded-lg border border-border-subtle bg-surface-canvas p-[3px]"
         >
           {(
             [
@@ -66,7 +66,7 @@ export function StudioModeBar({
               aria-controls={activeTab === key ? `${studioTabsId}-panel` : undefined}
               className={`${TAB_BASE} ${
                 activeTab === key
-                  ? 'bg-surface-card text-ink-primary shadow-2xs'
+                  ? 'bg-surface-card text-ink-primary shadow-card'
                   : 'text-ink-muted hover:text-ink-primary'
               }`}
             >
@@ -96,7 +96,7 @@ export function StudioModeBar({
           <button
             type="button"
             onClick={onStartBlank}
-            className="inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
+            className="inline-flex h-8 max-lg:min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-control-border bg-surface-card px-2.5 text-xs leading-none font-medium text-ink-secondary hover:border-control-border-hover hover:bg-surface-subtle hover:text-ink-primary transition-colors"
           >
             <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
             新建空白
@@ -107,7 +107,7 @@ export function StudioModeBar({
           disabled={transpiling}
           aria-busy={transpiling}
           onClick={onTranspile}
-          className="inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors disabled:opacity-50"
+          className="inline-flex h-8 max-lg:min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-control-border bg-surface-card px-2.5 text-xs leading-none font-medium text-ink-secondary hover:border-control-border-hover hover:bg-surface-subtle hover:text-ink-primary transition-colors disabled:opacity-50"
         >
           <RefreshCw
             className={`h-3.5 w-3.5 ${transpiling ? 'animate-spin' : ''}`}
@@ -119,10 +119,10 @@ export function StudioModeBar({
           expanded={showSyntaxHelp}
           controlsId={syntaxHelpId}
           onClick={onToggleSyntaxHelp}
-          className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+          className={`inline-flex h-8 max-lg:min-h-[44px] items-center justify-center gap-1 rounded-lg border px-2.5 text-xs leading-none font-medium transition-colors ${
             showSyntaxHelp
               ? 'border-border-strong bg-surface-subtle text-ink-primary'
-              : 'border-border-subtle bg-surface-card text-ink-secondary hover:text-ink-primary'
+              : 'border-control-border bg-surface-card text-ink-secondary hover:border-control-border-hover hover:text-ink-primary'
           }`}
         >
           <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />

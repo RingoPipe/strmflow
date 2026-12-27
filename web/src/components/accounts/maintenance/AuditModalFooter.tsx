@@ -1,6 +1,6 @@
 import { Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { AccountAuditResp } from '../../../types/accounts';
-import { btnDangerCls, btnSecondaryCls } from '../../ui/styles';
+import { btnDangerToolbarCls, btnSecondaryCls } from '../../ui/styles';
 import type { AuditCleanupMode } from './auditHelpers';
 
 interface AuditModalFooterProps {
@@ -30,7 +30,7 @@ export function AuditModalFooter({
 }: AuditModalFooterProps) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-      <div className="text-xs text-ink-muted">
+      <div className="text-xs text-ink-muted tabular-nums">
         {audit && (
           <>
             已勾选 <b className="text-ink-primary">{selectedCount}</b> 个账号
@@ -64,7 +64,7 @@ export function AuditModalFooter({
           disabled={!canExecute}
           aria-busy={cleaning || undefined}
           onClick={onExecuteCleanup}
-          className={btnDangerCls}
+          className={btnDangerToolbarCls}
         >
           {cleaning ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

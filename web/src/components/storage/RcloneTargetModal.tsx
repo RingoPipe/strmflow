@@ -4,7 +4,13 @@ import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { Modal } from '../ui/Modal';
 import { SecretInput } from '../ui/SecretInput';
-import { btnDangerCls, btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
+import {
+  btnDangerToolbarCls,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+  selectCls,
+} from '../ui/styles';
 import { PathRulesEditor, RegexRulesEditor } from '../editors/RuleEditors';
 import {
   DEFAULT_RCLONE_ENDPOINT,
@@ -136,7 +142,7 @@ export function RcloneTargetModal({
               aria-pressed={Boolean(item.clear_password)}
               onClick={() => updateItem({ password: '', clear_password: !item.clear_password })}
               className={`${
-                item.clear_password ? btnDangerCls : btnSecondaryCls
+                item.clear_password ? btnDangerToolbarCls : btnSecondaryCls
               } whitespace-nowrap`}
             >
               {item.clear_password ? '取消清除' : '清除密码'}

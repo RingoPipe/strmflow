@@ -1,6 +1,7 @@
 use super::super::types::TmdbMovieSummary;
 use super::client::{
-    read_cached_json, tmdb_get_json_with_base, ttl_for_ended, write_cached_json, TMDB_API_BASE,
+    read_cached_json, tmdb_get_json_with_base, ttl_for_ended, write_cached_json,
+    write_fail_sentinel, TMDB_API_BASE,
 };
 use crate::db::Database;
 use anyhow::Result;
@@ -35,6 +36,7 @@ pub(super) async fn fetch_movie_details_cached_with_base(
     let path = format!("/3/movie/{}", tmdb_id);
     let query = vec![("language", "zh-CN".to_string())];
     let Some(body) = tmdb_get_json_with_base(http, api_base, api_key, &path, &query).await else {
+        write_fail_sentinel(db, &cache_key).await;
         return Ok(None);
     };
     let genre_ids = body

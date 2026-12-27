@@ -1,5 +1,5 @@
 import type { PendingApprovalBatch } from '../../../types/tasks';
-import { btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../../ui/styles';
+import { btnDangerToolbarCls, btnPrimaryCls, btnSecondaryCls } from '../../ui/styles';
 import { formatByteSize } from './approvalFormatters';
 
 interface OversizedMetaBatchCardProps {
@@ -83,7 +83,7 @@ export function OversizedMetaBatchCard({
             type="button"
             disabled={batchLocked}
             onClick={() => void onMute(batch)}
-            className={btnDangerCls}
+            className={btnDangerToolbarCls}
           >
             不再提醒
           </button>
@@ -117,7 +117,7 @@ export function OversizedMetaBatchCard({
               </span>
             </label>
             {selectedKeys.length > 0 && (
-              <span aria-live="polite" aria-atomic="true" className="font-mono text-ink-muted">
+              <span aria-live="polite" aria-atomic="true" className="text-ink-muted tabular-nums">
                 已选 {selectedKeys.length} 项 · {formatByteSize(selectedBytes)}
               </span>
             )}

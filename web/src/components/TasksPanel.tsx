@@ -88,7 +88,7 @@ function TasksPanelContent({
   );
 
   return (
-    <div className="space-y-5">
+    <div className="max-w-[1440px] mx-auto w-full space-y-5">
       <TasksListProvider value={tasksListValue}>
         <TasksListTable debounceSeconds={config.server.debounce_seconds} />
       </TasksListProvider>

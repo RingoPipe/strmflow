@@ -80,7 +80,7 @@ export function ToolbarRootSelector() {
               title="移除该自定义快捷目录"
               aria-label="移除该自定义快捷目录"
               onClick={() => void handleRemoveCustomRoot()}
-              className="h-11 w-11 lg:h-8 lg:w-8 inline-flex items-center justify-center rounded-md border border-border-default bg-surface-card text-ink-muted hover:text-ink-danger hover:border-border-danger transition-colors shrink-0"
+              className="h-11 w-11 lg:h-8 lg:w-8 inline-flex items-center justify-center rounded-lg border border-control-border bg-surface-card text-ink-muted hover:text-ink-danger hover:border-border-danger transition-colors shrink-0"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -104,7 +104,7 @@ export function ToolbarRootSelector() {
               disabled={loading}
               onClick={() => void refreshCurrent(true)}
               title="实时拉取当前目录并同步本地树"
-              className={`${btnGhostCls} lg:h-7 text-[11px]`}
+              className={`${btnGhostCls} lg:h-8 rounded-lg text-xs`}
             >
               <Radio className="h-3 w-3 text-ink-success" aria-hidden="true" />
               实时刷新

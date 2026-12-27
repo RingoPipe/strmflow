@@ -26,7 +26,7 @@ function NotifyPipelinesPanelContent({ config }: { config: AppConfig }) {
   const activeTab = state.tab;
 
   return (
-    <div className="space-y-4">
+    <div className="max-w-[1440px] mx-auto w-full space-y-4">
       <PageHeader
         title="消息与 Webhook"
         description="通知通道、消息模板工作台与下游业务 Webhook 投递管理"
