@@ -14,6 +14,7 @@ import {
   invalidateMediaTaskCache,
   loadMediaCatalog,
   type MediaMigrationStatusFilter,
+  pollMediaCatalog,
   selectMediaDstTask,
   selectMediaSrcTask,
   setMediaFilter,
@@ -63,9 +64,14 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchMigrating, setBatchMigrating] = useState(false);
   const [detailCard, setDetailCard] = useState<MediaCatalogCard | null>(null);
+  const [enrichPollStalled, setEnrichPollStalled] = useState(false);
+  const [enrichPollTick, setEnrichPollTick] = useState(0);
   const mountedRef = useRef(true);
   const batchMigratingRef = useRef(false);
   const activeSrcTaskIdRef = useRef(srcTaskId);
+  const enrichPollCountRef = useRef(0);
+  const enrichStagnantCountRef = useRef(0);
+  const lastPendingCountRef = useRef<number | null>(null);
 
   useEffect(() => {
     activeSrcTaskIdRef.current = srcTaskId;
@@ -82,7 +88,73 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
   useEffect(() => {
     setSelectedIds([]);
     setDetailCard(null);
+    setEnrichPollStalled(false);
+    enrichPollCountRef.current = 0;
+    enrichStagnantCountRef.current = 0;
+    lastPendingCountRef.current = null;
   }, [srcTaskId]);
+
+  const isEnriching = Boolean(catalog?.enriching);
+  const pendingEnrichCount = catalog?.pending_enrich_count ?? 0;
+
+  useEffect(() => {
+    if (!isEnriching) {
+      enrichPollCountRef.current = 0;
+      enrichStagnantCountRef.current = 0;
+      lastPendingCountRef.current = null;
+      setEnrichPollStalled(false);
+      return;
+    }
+    if (subTab !== 'wall' || !srcTaskId || loading || enrichPollStalled) {
+      return;
+    }
+    if (enrichPollCountRef.current >= 20) {
+      setEnrichPollStalled(true);
+      return;
+    }
+    const taskIdAtSchedule = srcTaskId;
+    const prevPendingAtSchedule = pendingEnrichCount;
+    const timer = window.setTimeout(() => {
+      if (!mountedRef.current || activeSrcTaskIdRef.current !== taskIdAtSchedule) {
+        return;
+      }
+      enrichPollCountRef.current += 1;
+      void pollMediaCatalog(taskIdAtSchedule).then((resp) => {
+        if (!mountedRef.current || activeSrcTaskIdRef.current !== taskIdAtSchedule) {
+          return;
+        }
+        if (!resp || !resp.enriching) {
+          return;
+        }
+        const nextPending = resp.pending_enrich_count ?? 0;
+        if (
+          lastPendingCountRef.current !== null &&
+          nextPending >= lastPendingCountRef.current &&
+          nextPending >= prevPendingAtSchedule
+        ) {
+          enrichStagnantCountRef.current += 1;
+          if (enrichStagnantCountRef.current >= 5) {
+            setEnrichPollStalled(true);
+          }
+        } else {
+          enrichStagnantCountRef.current = 0;
+        }
+        lastPendingCountRef.current = nextPending;
+        setEnrichPollTick((t) => t + 1);
+      });
+    }, 3000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    isEnriching,
+    pendingEnrichCount,
+    enrichPollTick,
+    subTab,
+    srcTaskId,
+    loading,
+    enrichPollStalled,
+  ]);
 
   useEffect(() => {
     if (!catalog) return;
@@ -306,7 +378,13 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
                   type="button"
                   disabled={!srcTaskId || loading}
                   aria-busy={loading || undefined}
-                  onClick={() => void loadMediaCatalog(srcTaskId, true)}
+                  onClick={() => {
+                    setEnrichPollStalled(false);
+                    enrichPollCountRef.current = 0;
+                    enrichStagnantCountRef.current = 0;
+                    lastPendingCountRef.current = null;
+                    void loadMediaCatalog(srcTaskId, true);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
                 >
                   <RefreshCw
@@ -343,7 +421,7 @@ export const MediaMigrationPanel = memo(function MediaMigrationPanel() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
-                {catalog?.enriching && (
+                {catalog?.enriching && !enrichPollStalled && (
                   <span
                     role="status"
                     aria-live="polite"

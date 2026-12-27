@@ -2,7 +2,11 @@ import { isAbortError, isUnauthorizedError } from '../../api/client';
 import { mediaCatalogApi } from '../../api/mediaCatalog';
 import { tasksApi } from '../../api/tasks';
 import { notify } from '../toastStore';
-import type { MediaCatalogEntryDetail } from '../../types/mediaCatalog';
+import type {
+  MediaCatalogCard,
+  MediaCatalogEntryDetail,
+  MediaCatalogListResp,
+} from '../../types/mediaCatalog';
 import { writeStoredPrefs } from './prefs';
 import {
   abortInFlightCatalog,
@@ -119,6 +123,91 @@ export async function loadMediaCatalog(taskId: string, forceRefresh = false): Pr
     }
     notify('error', err instanceof Error ? err.message : '扫描媒体条目失败');
   }
+}
+
+export async function pollMediaCatalog(taskId: string): Promise<MediaCatalogListResp | null> {
+  if (!taskId) return null;
+  const current = getMediaCatalogState();
+  if (current.srcTaskId !== taskId || current.loadingTaskId === taskId) {
+    return null;
+  }
+  const { controller, seq } = startCatalogRequest();
+  try {
+    const resp = await mediaCatalogApi.listEntries(taskId, false, {
+      signal: controller.signal,
+    });
+    if (!isCurrentCatalogRequest(seq, controller) || getMediaCatalogState().srcTaskId !== taskId) {
+      return null;
+    }
+    clearCatalogAbort(controller);
+    setMediaCatalogState((prev) => {
+      const prevItems = prev.catalogByTaskId[taskId]?.items ?? [];
+      const prevByFolder = new Map(prevItems.map((it) => [it.folder_id, it]));
+      let nextDetails = prev.detailByKey;
+      let detailsDirty = false;
+      for (const nextCard of resp.items) {
+        const oldCard = prevByFolder.get(nextCard.folder_id);
+        const changed =
+          !oldCard ||
+          oldCard.tmdb_id !== nextCard.tmdb_id ||
+          oldCard.bangumi_id !== nextCard.bangumi_id ||
+          oldCard.grouping_mode !== nextCard.grouping_mode ||
+          oldCard.expected_episodes !== nextCard.expected_episodes ||
+          oldCard.any_season_ended !== nextCard.any_season_ended ||
+          oldCard.series_ended !== nextCard.series_ended;
+        const dkey = `${taskId}:${nextCard.folder_id}`;
+        if (changed && dkey in nextDetails) {
+          if (!detailsDirty) {
+            nextDetails = { ...nextDetails };
+            detailsDirty = true;
+          }
+          delete nextDetails[dkey];
+        }
+      }
+      return {
+        ...prev,
+        catalogByTaskId: {
+          ...prev.catalogByTaskId,
+          [taskId]: resp,
+        },
+        detailByKey: nextDetails,
+      };
+    });
+    return resp;
+  } catch (err) {
+    if (isCurrentCatalogRequest(seq, controller)) {
+      clearCatalogAbort(controller);
+    }
+    if (isAbortError(err) || isUnauthorizedError(err)) {
+      return null;
+    }
+    return null;
+  }
+}
+
+export function updateCatalogCardInStore(taskId: string, updatedCard: MediaCatalogCard): void {
+  if (!taskId || !updatedCard?.folder_id) return;
+  setMediaCatalogState((prev) => {
+    const existing = prev.catalogByTaskId[taskId];
+    if (!existing) return prev;
+    let replaced = false;
+    const nextItems = existing.items.map((item) => {
+      if (item.folder_id !== updatedCard.folder_id) return item;
+      replaced = true;
+      return updatedCard;
+    });
+    if (!replaced) return prev;
+    return {
+      ...prev,
+      catalogByTaskId: {
+        ...prev.catalogByTaskId,
+        [taskId]: {
+          ...existing,
+          items: nextItems,
+        },
+      },
+    };
+  });
 }
 
 export function selectMediaSrcTask(nextTaskId: string): void {

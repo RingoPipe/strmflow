@@ -1,6 +1,6 @@
 use super::client::{
-    read_cached_json, write_cached_json, BGM_API_BASE, BGM_MAX_RESPONSE_BYTES,
-    BGM_SEARCH_MISS_TTL_SECS, BGM_SEARCH_TTL_SECS, BGM_USER_AGENT,
+    read_cached_json, write_cached_json, BGM_API_BASE, BGM_ERROR_COOLDOWN_SECS,
+    BGM_MAX_RESPONSE_BYTES, BGM_SEARCH_MISS_TTL_SECS, BGM_SEARCH_TTL_SECS, BGM_USER_AGENT,
 };
 use crate::db::Database;
 use crate::integrations::http::{drain_and_discard, read_bounded_json, MAX_DRAIN_BYTES};
@@ -220,8 +220,8 @@ pub fn build_bangumi_search_cache_key(
     original_title: &str,
     year: Option<u32>,
 ) -> String {
-    let t = normalize_compare_key(title);
-    let o = normalize_compare_key(original_title);
+    let t = normalize_compare_key(&normalize_search_keyword(title));
+    let o = normalize_compare_key(&normalize_search_keyword(original_title));
     format!(
         "bgm:search2:{}:{}:{}",
         o,
@@ -344,6 +344,7 @@ pub(super) async fn search_anime_with_hints_cached_with_base(
     }
 
     if !had_success_response {
+        write_cached_json(db, cache_key, &Option::<i64>::None, BGM_ERROR_COOLDOWN_SECS).await;
         return Ok(None);
     }
 

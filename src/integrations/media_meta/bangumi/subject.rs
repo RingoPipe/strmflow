@@ -1,7 +1,11 @@
 use super::super::types::{BangumiEpisodeInfo, BangumiSubjectDetail};
 use super::client::{
-    read_cached_json, write_cached_json, BGM_API_BASE, BGM_MAX_RESPONSE_BYTES,
-    BGM_RELATIONS_TTL_SECS, BGM_SUBJECT_TTL_SECS, BGM_USER_AGENT,
+    build_bangumi_rel_cache_key, build_bangumi_subject_cache_key, read_cached_json,
+    write_cached_json, BGM_API_BASE, BGM_ERROR_COOLDOWN_SECS, BGM_MAX_RESPONSE_BYTES,
+    BGM_RELATIONS_TTL_SECS, BGM_SEARCH_MISS_TTL_SECS, BGM_SUBJECT_TTL_SECS, BGM_USER_AGENT,
+};
+use super::seasons::{
+    count_mapped_seasons_reached, is_non_tv_spin_off_title, map_bangumi_chain_to_seasons,
 };
 use crate::db::Database;
 use crate::integrations::http::{drain_and_discard, read_bounded_json, MAX_DRAIN_BYTES};
@@ -9,7 +13,7 @@ use anyhow::Result;
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-const MAX_SEQUEL_CHAIN_DEPTH: u32 = 8;
+pub(crate) const MAX_BANGUMI_SEQUEL_HOPS: usize = 16;
 const MAX_BGM_EPISODES: usize = 1000;
 
 fn is_valid_http_poster_url(raw: &str) -> bool {
@@ -114,11 +118,11 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
     if subject_id <= 0 {
         return Ok(None);
     }
-    let cache_key = format!("bgm:subject:{}", subject_id);
+    let cache_key = build_bangumi_subject_cache_key(subject_id);
     if let Some(cached) =
-        read_cached_json::<BangumiSubjectDetail>(db, &cache_key, force_refresh).await?
+        read_cached_json::<Option<BangumiSubjectDetail>>(db, &cache_key, force_refresh).await?
     {
-        return Ok(Some(cached));
+        return Ok(cached);
     }
 
     let subj_url = format!("{}/v0/subjects/{}", api_base, subject_id);
@@ -130,15 +134,40 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
         .await
     {
         Ok(r) => r,
-        Err(_) => return Ok(None),
+        Err(_) => {
+            write_cached_json(
+                db,
+                cache_key,
+                &Option::<BangumiSubjectDetail>::None,
+                BGM_ERROR_COOLDOWN_SECS,
+            )
+            .await;
+            return Ok(None);
+        }
     };
-    if !subj_resp.status().is_success() {
+    let status = subj_resp.status();
+    if !status.is_success() {
         drain_and_discard(subj_resp, MAX_DRAIN_BYTES).await;
+        let ttl = if status == reqwest::StatusCode::NOT_FOUND {
+            BGM_SEARCH_MISS_TTL_SECS
+        } else {
+            BGM_ERROR_COOLDOWN_SECS
+        };
+        write_cached_json(db, cache_key, &Option::<BangumiSubjectDetail>::None, ttl).await;
         return Ok(None);
     }
     let subj: serde_json::Value = match read_bounded_json(subj_resp, BGM_MAX_RESPONSE_BYTES).await {
         Ok(v) => v,
-        Err(_) => return Ok(None),
+        Err(_) => {
+            write_cached_json(
+                db,
+                cache_key,
+                &Option::<BangumiSubjectDetail>::None,
+                BGM_ERROR_COOLDOWN_SECS,
+            )
+            .await;
+            return Ok(None);
+        }
     };
 
     let (episodes, ep_type0_total) = fetch_subject_episodes(http, api_base, subject_id).await;
@@ -188,6 +217,12 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
+        platform: subj
+            .get("platform")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
         date: subj
             .get("date")
             .and_then(|v| v.as_str())
@@ -197,26 +232,8 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
         total_episodes: total_episodes.max(episodes_len_u32),
         episodes,
     };
-    write_cached_json(db, cache_key, &detail, BGM_SUBJECT_TTL_SECS).await;
+    write_cached_json(db, cache_key, &Some(detail.clone()), BGM_SUBJECT_TTL_SECS).await;
     Ok(Some(detail))
-}
-
-fn has_standalone_token(lower: &str, token: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|part| part == token)
-}
-
-fn is_non_tv_spin_off_title(name: &str, name_cn: &str) -> bool {
-    let combined = format!("{} {}", name, name_cn).to_ascii_lowercase();
-    combined.contains("ova")
-        || combined.contains("oad")
-        || combined.contains("剧场版")
-        || combined.contains("劇場版")
-        || combined.contains("movie")
-        || combined.contains("特别篇")
-        || combined.contains("特別編")
-        || has_standalone_token(&combined, "sp")
 }
 
 pub fn pick_sequel_id_from_relations_json(val: &serde_json::Value) -> Option<i64> {
@@ -266,12 +283,13 @@ pub(super) async fn fetch_subject_sequel_id_cached_with_base(
     if subject_id <= 0 {
         return Ok(None);
     }
-    let cache_key = format!("bgm:rel:{}", subject_id);
+    let cache_key = build_bangumi_rel_cache_key(subject_id);
     if let Some(cached) = read_cached_json::<Option<i64>>(db, &cache_key, force_refresh).await? {
         return Ok(cached);
     }
 
-    let rel_url = format!("{}/v0/subjects/{}/relations", api_base, subject_id);
+    // Bangumi API v0 serves related subjects at `/v0/subjects/{id}/subjects`.
+    let rel_url = format!("{}/v0/subjects/{}/subjects", api_base, subject_id);
     let resp = match http
         .get(&rel_url)
         .header("User-Agent", BGM_USER_AGENT)
@@ -280,15 +298,28 @@ pub(super) async fn fetch_subject_sequel_id_cached_with_base(
         .await
     {
         Ok(r) => r,
-        Err(_) => return Ok(None),
+        Err(_) => {
+            write_cached_json(db, cache_key, &Option::<i64>::None, BGM_ERROR_COOLDOWN_SECS).await;
+            return Ok(None);
+        }
     };
-    if !resp.status().is_success() {
+    let status = resp.status();
+    if !status.is_success() {
         drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        let ttl = if status == reqwest::StatusCode::NOT_FOUND {
+            BGM_RELATIONS_TTL_SECS
+        } else {
+            BGM_ERROR_COOLDOWN_SECS
+        };
+        write_cached_json(db, cache_key, &Option::<i64>::None, ttl).await;
         return Ok(None);
     }
     let val: serde_json::Value = match read_bounded_json(resp, BGM_MAX_RESPONSE_BYTES).await {
         Ok(v) => v,
-        Err(_) => return Ok(None),
+        Err(_) => {
+            write_cached_json(db, cache_key, &Option::<i64>::None, BGM_ERROR_COOLDOWN_SECS).await;
+            return Ok(None);
+        }
     };
     let sequel_id = pick_sequel_id_from_relations_json(&val);
     write_cached_json(db, cache_key, &sequel_id, BGM_RELATIONS_TTL_SECS).await;
@@ -299,7 +330,7 @@ pub async fn resolve_bangumi_season_subjects_cached(
     db: &Database,
     http: &reqwest::Client,
     root_subject: BangumiSubjectDetail,
-    max_season: u32,
+    local_season_max: &BTreeMap<u32, u32>,
     force_refresh: bool,
 ) -> BTreeMap<u32, BangumiSubjectDetail> {
     resolve_bangumi_season_subjects_cached_with_base(
@@ -307,7 +338,7 @@ pub async fn resolve_bangumi_season_subjects_cached(
         http,
         BGM_API_BASE,
         root_subject,
-        max_season,
+        local_season_max,
         force_refresh,
     )
     .await
@@ -318,17 +349,28 @@ pub(super) async fn resolve_bangumi_season_subjects_cached_with_base(
     http: &reqwest::Client,
     api_base: &str,
     root_subject: BangumiSubjectDetail,
-    max_season: u32,
+    local_season_max: &BTreeMap<u32, u32>,
     force_refresh: bool,
 ) -> BTreeMap<u32, BangumiSubjectDetail> {
-    let mut by_season = BTreeMap::new();
-    let mut visited = HashSet::new();
-    let mut current_id = root_subject.id;
-    visited.insert(current_id);
-    by_season.insert(1, root_subject);
+    let max_local_season = local_season_max
+        .keys()
+        .copied()
+        .filter(|&sn| sn > 0)
+        .max()
+        .unwrap_or(1)
+        .min(12);
+    // Walk up to 1 season past `max_local_season` so split-cour Part 2 of the last season
+    // (e.g. `第三季` + `第三季 第2部分`) is captured and merged cleanly.
+    let target_stop_season = max_local_season.saturating_add(1);
 
-    let limit = max_season.min(MAX_SEQUEL_CHAIN_DEPTH);
-    for season_num in 2..=limit {
+    let mut visited = HashSet::from([root_subject.id]);
+    let mut current_id = root_subject.id;
+    let mut chain = vec![root_subject];
+
+    for _ in 0..MAX_BANGUMI_SEQUEL_HOPS {
+        if count_mapped_seasons_reached(&chain, local_season_max) >= target_stop_season {
+            break;
+        }
         let Ok(Some(next_id)) =
             fetch_subject_sequel_id_cached_with_base(db, http, api_base, current_id, force_refresh)
                 .await
@@ -345,7 +387,8 @@ pub(super) async fn resolve_bangumi_season_subjects_cached_with_base(
             break;
         };
         current_id = next_id;
-        by_season.insert(season_num, detail);
+        chain.push(detail);
     }
-    by_season
+
+    map_bangumi_chain_to_seasons(chain, local_season_max)
 }

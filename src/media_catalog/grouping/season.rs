@@ -1,4 +1,4 @@
-use super::selection::SelectedGrouping;
+use super::selection::{resolve_episode_group_season, SelectedGrouping};
 use crate::integrations::media_meta::{
     BangumiSubjectDetail, TmdbEpisodeGroupDetail, TmdbEpisodeInfo,
 };
@@ -48,7 +48,7 @@ pub(in crate::media_catalog) fn resolve_non_default_season_episodes(
     match selected_grouping {
         SelectedGrouping::TmdbEpisodeGroup { .. } => {
             if let Some(gd) = selected_group_detail {
-                let matched = gd.groups.iter().find(|g| g.order == season_number);
+                let matched = resolve_episode_group_season(gd, season_number);
                 (
                     matched.map(|g| g.episodes.clone()),
                     matched.map(|g| g.episodes.len() as u32).unwrap_or(0),

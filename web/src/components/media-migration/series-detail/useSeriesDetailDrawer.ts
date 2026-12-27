@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { mediaCatalogApi } from '../../../api/mediaCatalog';
-import { cacheMediaEntryDetail, getMediaCatalogState } from '../../../stores/mediaCatalogStore';
+import {
+  cacheMediaEntryDetail,
+  getMediaCatalogState,
+  updateCatalogCardInStore,
+} from '../../../stores/mediaCatalogStore';
 import { notify } from '../../../stores/toastStore';
 import type {
   MediaCatalogCard,
@@ -111,6 +115,7 @@ export function useSeriesDetailDrawer({
         });
         if (controller.signal.aborted || !mountedRef.current) return;
         cacheMediaEntryDetail(cardTaskId, cardFolderId, resp);
+        updateCatalogCardInStore(cardTaskId, resp.card);
         setDetail(resp);
         if (forceRefresh) {
           setDetailPosterBust(Date.now());
@@ -243,6 +248,7 @@ export function useSeriesDetailDrawer({
         episode_group_name,
       });
       cacheMediaEntryDetail(reqTaskId, reqFolderId, updated);
+      updateCatalogCardInStore(reqTaskId, updated.card);
       if (
         !mountedRef.current ||
         activeEntryKeyRef.current !== reqKey ||

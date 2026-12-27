@@ -1677,21 +1677,390 @@ fn test_grouping_cached_meta_auto_episode_group_and_bangumi_override() {
     };
     insert_fresh_cache_entry(
         &mut cache,
-        "bgm:subject:303",
-        serde_json::to_string(&BangumiSubjectDetail {
+        "bgm:subject:v2:303",
+        serde_json::to_string(&Some(BangumiSubjectDetail {
             id: 303,
             name: "OrigBgm".to_string(),
             name_cn: "中文番".to_string(),
+            platform: "TV".to_string(),
             total_episodes: 12,
             ..Default::default()
-        })
+        }))
         .unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut cache,
+        "bgm:rel:v2:303",
+        serde_json::to_string(&Option::<i64>::None).unwrap(),
     );
     let (bgm_card, bgm_needs) =
         build_card_from_cached_meta(&tv_entry, Some(&ov_bgm), &cache, false, true, "2026-01-01");
     assert!(!bgm_needs);
     assert_eq!(bgm_card.grouping_mode, "bangumi");
     assert_eq!(bgm_card.bangumi_id, Some(303));
+}
+
+fn make_multi_season_test_entry(
+    title: &str,
+    season_eps: &[(u32, u32)],
+    tmdb_id: Option<i64>,
+) -> ScannedMediaEntry {
+    let mut entry = make_scanned_entry(title, false);
+    entry.cloud_path = format!("/EMBY/EMBY/Aniup/{}", title);
+    entry.tmdb_id = tmdb_id;
+    entry.seasons.clear();
+    for &(sn, max_ep) in season_eps {
+        let mut eps = BTreeMap::new();
+        for ep in 1..=max_ep {
+            eps.insert(
+                ep,
+                ParsedEpisodeFile {
+                    file_id: format!("f-s{}-e{}", sn, ep),
+                    season: sn,
+                    episode: ep,
+                    release_group: "SubGroup".into(),
+                    quality: "1080p".into(),
+                    language: String::new(),
+                    file_name: format!("S{:02}E{:02}.mkv", sn, ep),
+                    file_size: 100,
+                    modified_time: 10,
+                },
+            );
+        }
+        let mut versions = BTreeMap::new();
+        versions.insert(
+            "SubGroup · 1080p".to_string(),
+            ScannedVersionBucket {
+                release_group: "SubGroup".into(),
+                quality: "1080p".into(),
+                language: String::new(),
+                latest_modified_at: 10,
+                episodes: eps,
+            },
+        );
+        entry.seasons.insert(
+            sn,
+            ScannedSeasonBucket {
+                season_number: sn,
+                folder_id: format!("sf-{}", sn),
+                folder_name: format!("Season {}", sn),
+                versions,
+            },
+        );
+    }
+    entry
+}
+
+#[test]
+fn test_pure_bangumi_multi_season_completion_and_no_enrich_loop() {
+    use crate::integrations::media_meta::BangumiEpisodeInfo;
+
+    let entry_apoth =
+        make_multi_season_test_entry("药屋少女的呢喃", &[(1, 24), (2, 24), (3, 12)], None);
+    let mut bgm_cache = HashMap::new();
+    let search_key = crate::integrations::media_meta::build_bangumi_search_cache_key(
+        &entry_apoth.title,
+        &entry_apoth.original_title,
+        entry_apoth.year,
+    );
+    insert_fresh_cache_entry(
+        &mut bgm_cache,
+        &search_key,
+        serde_json::to_string(&Some(420628i64)).unwrap(),
+    );
+    let mk_bgm_subj = |id: i64, name_cn: &str, count: u32, air: &str| BangumiSubjectDetail {
+        id,
+        name: name_cn.to_string(),
+        name_cn: name_cn.to_string(),
+        platform: "TV".to_string(),
+        total_episodes: count,
+        episodes: (1..=count)
+            .map(|ep| BangumiEpisodeInfo {
+                sort: ep,
+                ep,
+                name: format!("E{}", ep),
+                airdate: air.to_string(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    insert_fresh_cache_entry(
+        &mut bgm_cache,
+        "bgm:subject:v2:420628",
+        serde_json::to_string(&Some(mk_bgm_subj(
+            420628,
+            "药屋少女的呢喃",
+            24,
+            "2024-03-23",
+        )))
+        .unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut bgm_cache,
+        "bgm:rel:v2:420628",
+        serde_json::to_string(&Some(486347i64)).unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut bgm_cache,
+        "bgm:subject:v2:486347",
+        serde_json::to_string(&Some(mk_bgm_subj(
+            486347,
+            "药屋少女的呢喃 第二季",
+            24,
+            "2025-07-04",
+        )))
+        .unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut bgm_cache,
+        "bgm:rel:v2:486347",
+        serde_json::to_string(&Some(568244i64)).unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut bgm_cache,
+        "bgm:subject:v2:568244",
+        serde_json::to_string(&Some(mk_bgm_subj(
+            568244,
+            "药屋少女的呢喃 第三季",
+            12,
+            "2026-12-18",
+        )))
+        .unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut bgm_cache,
+        "bgm:rel:v2:568244",
+        serde_json::to_string(&Some(599893i64)).unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut bgm_cache,
+        "bgm:subject:v2:599893",
+        serde_json::to_string(&Some(mk_bgm_subj(
+            599893,
+            "药屋少女的呢喃 第三季 第2部分",
+            12,
+            "2027-04-02",
+        )))
+        .unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut bgm_cache,
+        "bgm:rel:v2:599893",
+        serde_json::to_string(&Option::<i64>::None).unwrap(),
+    );
+
+    let (bgm_card, bgm_needs) =
+        build_card_from_cached_meta(&entry_apoth, None, &bgm_cache, false, true, "2026-12-27");
+    assert!(
+        !bgm_needs,
+        "fully cached Bangumi chain must not loop enrich"
+    );
+    assert_eq!(bgm_card.grouping_mode, "bangumi");
+    assert!(bgm_card.any_season_ended);
+    let s1 = bgm_card
+        .seasons_brief
+        .iter()
+        .find(|s| s.season_number == 1)
+        .unwrap();
+    let s2 = bgm_card
+        .seasons_brief
+        .iter()
+        .find(|s| s.season_number == 2)
+        .unwrap();
+    let s3 = bgm_card
+        .seasons_brief
+        .iter()
+        .find(|s| s.season_number == 3)
+        .unwrap();
+    assert!(s1.season_ended && s1.expected_episodes == 24);
+    assert!(s2.season_ended && s2.expected_episodes == 24);
+    assert!(!s3.season_ended && s3.expected_episodes == 24 && s3.aired_episodes == 12);
+}
+
+#[test]
+fn test_pure_tmdb_multi_season_default_eg_and_fail_sentinel() {
+    use crate::integrations::media_meta::{TmdbEpisodeInfo, TmdbSeasonBrief};
+
+    // 1. TmdbDefault queues missing season details and marks S1 ended while S2 airing
+    let entry_tanmoshi =
+        make_multi_season_test_entry("侦探已死", &[(1, 12), (2, 12)], Some(117061));
+    let mut tmdb_cache = HashMap::new();
+    insert_fresh_cache_entry(
+        &mut tmdb_cache,
+        "tmdb:tv:117061",
+        serde_json::to_string(&TmdbTvSummary {
+            id: 117061,
+            name: "侦探已死".into(),
+            status: "Returning Series".into(),
+            seasons: vec![
+                TmdbSeasonBrief {
+                    season_number: 1,
+                    episode_count: 12,
+                    ..Default::default()
+                },
+                TmdbSeasonBrief {
+                    season_number: 2,
+                    episode_count: 13,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let (_, missing_season_details) = build_card_from_cached_meta(
+        &entry_tanmoshi,
+        None,
+        &tmdb_cache,
+        true,
+        false,
+        "2026-12-27",
+    );
+    assert!(
+        missing_season_details,
+        "missing tmdb:tv:117061:s:1 must queue background enrich"
+    );
+
+    insert_fresh_cache_entry(
+        &mut tmdb_cache,
+        "tmdb:tv:117061:s:1",
+        serde_json::to_string(
+            &(1..=12)
+                .map(|ep| TmdbEpisodeInfo {
+                    episode_number: ep,
+                    name: format!("E{}", ep),
+                    air_date: "2021-09-19".into(),
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut tmdb_cache,
+        "tmdb:tv:117061:s:2",
+        serde_json::to_string(
+            &(1..=13)
+                .map(|ep| TmdbEpisodeInfo {
+                    episode_number: ep,
+                    name: format!("E{}", ep),
+                    air_date: if ep == 13 {
+                        "2026-12-30".into()
+                    } else {
+                        "2026-12-23".into()
+                    },
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap(),
+    );
+    let (tmdb_card, tmdb_needs) = build_card_from_cached_meta(
+        &entry_tanmoshi,
+        None,
+        &tmdb_cache,
+        true,
+        false,
+        "2026-12-27",
+    );
+    assert!(!tmdb_needs);
+    assert_eq!(tmdb_card.grouping_mode, "tmdb_default");
+    assert!(tmdb_card.any_season_ended);
+    assert!(
+        tmdb_card
+            .seasons_brief
+            .iter()
+            .find(|s| s.season_number == 1)
+            .unwrap()
+            .season_ended
+    );
+    assert!(
+        !tmdb_card
+            .seasons_brief
+            .iter()
+            .find(|s| s.season_number == 2)
+            .unwrap()
+            .season_ended
+    );
+}
+
+#[test]
+fn test_pure_tmdb_bundled_default_eg_selection_and_fail_sentinel() {
+    use crate::integrations::media_meta::{
+        TmdbEpisodeGroupSeason, TmdbEpisodeInfo, TmdbSeasonBrief,
+    };
+
+    // 1. Bundled TMDB default S1=36 vs local S1=12 auto-selects Seasons episode group
+    let entry_ranma_s1 = make_multi_season_test_entry("乱马½", &[(1, 12)], Some(259140));
+    let mut ranma_cache = HashMap::new();
+    insert_fresh_cache_entry(
+        &mut ranma_cache,
+        "tmdb:tv:259140",
+        serde_json::to_string(&TmdbTvSummary {
+            id: 259140,
+            name: "乱马½".into(),
+            status: "Returning Series".into(),
+            seasons: vec![TmdbSeasonBrief {
+                season_number: 1,
+                episode_count: 36,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut ranma_cache,
+        "tmdb:tv:259140:eg_list",
+        serde_json::to_string(&vec![TmdbEpisodeGroupBrief {
+            id: "eg-seasons".into(),
+            name: "Seasons".into(),
+            group_type: 6,
+            group_count: 3,
+            episode_count: 36,
+            description: String::new(),
+        }])
+        .unwrap(),
+    );
+    insert_fresh_cache_entry(
+        &mut ranma_cache,
+        "tmdb:eg:eg-seasons",
+        serde_json::to_string(&TmdbEpisodeGroupDetail {
+            id: "eg-seasons".into(),
+            name: "Seasons".into(),
+            group_type: 6,
+            groups: vec![TmdbEpisodeGroupSeason {
+                order: 1,
+                name: "Season 1".into(),
+                episodes: (1..=12)
+                    .map(|ep| TmdbEpisodeInfo {
+                        episode_number: ep,
+                        name: format!("E{}", ep),
+                        air_date: "2024-12-22".into(),
+                    })
+                    .collect(),
+            }],
+        })
+        .unwrap(),
+    );
+    let (ranma_card, ranma_needs) = build_card_from_cached_meta(
+        &entry_ranma_s1,
+        None,
+        &ranma_cache,
+        true,
+        false,
+        "2026-12-27",
+    );
+    assert!(!ranma_needs);
+    assert_eq!(ranma_card.grouping_mode, "tmdb_episode_group");
+    assert_eq!(ranma_card.expected_episodes, 12);
+    assert!(ranma_card.any_season_ended);
+
+    // 3. TMDB failure sentinel suppresses repeated background enrichment
+    let entry_fail = make_multi_season_test_entry("FailShow", &[(1, 12)], Some(999999));
+    let mut fail_cache = HashMap::new();
+    insert_fresh_cache_entry(&mut fail_cache, "tmdb:fail:tmdb:tv:999999", "true".into());
+    let (_, fail_needs) =
+        build_card_from_cached_meta(&entry_fail, None, &fail_cache, true, false, "2026-12-27");
+    assert!(!fail_needs);
 }
 
 #[test]
