@@ -1,4 +1,6 @@
-use crate::api::services::accounts::update_account_drive_roles_service;
+use crate::api::services::accounts::{
+    sanitize_upstream_error_snippet, update_account_drive_roles_service,
+};
 use crate::api::{bad_request_err, err_resp, internal_err, service_err, ApiResult, ApiState};
 use crate::models::mask_email;
 use axum::{
@@ -65,14 +67,14 @@ pub(super) async fn discover_drives(
         .auth()
         .fetch_account_email(&acc)
         .await
-        .map_err(bad_request_err)?;
+        .map_err(|e| bad_request_err(sanitize_upstream_error_snippet(&e.to_string())))?;
     let shared_drives = st
         .coord
         .gdrive
         .drive()
         .list_accessible_shared_drives(&acc)
         .await
-        .map_err(bad_request_err)?;
+        .map_err(|e| bad_request_err(sanitize_upstream_error_snippet(&e.to_string())))?;
     Ok(Json(json!({
         "email": mask_email(&email),
         "shared_drives": shared_drives

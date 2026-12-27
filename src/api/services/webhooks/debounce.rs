@@ -1,5 +1,5 @@
 use super::validation::{validate_gd_webhook_token, GdWebhookInput, WebhookOutcome};
-use crate::api::drives::DebounceWorkerGuard;
+use crate::api::drives::{clamp_log_field, DebounceWorkerGuard, WEBHOOK_LOG_CHANNEL_ID_MAX_CHARS};
 use crate::api::{ApiState, DriveDebounceState};
 use crate::models::ServerConfig;
 use std::sync::Arc;
@@ -93,10 +93,11 @@ async fn run_gd_webhook_debounce_loop(
         if !should_run {
             let sleep = tokio::time::sleep(sleep_dur.max(Duration::from_millis(100)));
             tokio::select! {
-                _ = sleep => {}
-                _ = shutdown_rx.wait_for(|&shutting_down| shutting_down) => {
+                biased;
+                _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
                     break;
                 }
+                _ = sleep => {}
             }
             continue;
         }
@@ -191,15 +192,20 @@ pub(in crate::api) async fn handle_gd_webhook_service(
         return WebhookOutcome::Ok;
     }
 
+    if st.is_shutting_down() {
+        return WebhookOutcome::ServiceUnavailable;
+    }
+
     let did = drive.drive_id.clone();
     let should_spawn = enqueue_gd_webhook_debounce(st, &did);
+    let clamped_state = clamp_log_field(input.resource_state, WEBHOOK_LOG_CHANNEL_ID_MAX_CHARS);
     st.coord.emit_log(
         "DEBUG",
         "GDWebhook",
         format!(
             "收到网盘 '{}' Webhook 推送 (state={}, 队列状态={})",
             drive.drive_name,
-            input.resource_state,
+            clamped_state,
             if should_spawn {
                 "启动防抖"
             } else {
@@ -209,6 +215,10 @@ pub(in crate::api) async fn handle_gd_webhook_service(
     );
 
     if should_spawn {
+        if st.is_shutting_down() {
+            st.webhook_debouncer.lock().remove(&did);
+            return WebhookOutcome::ServiceUnavailable;
+        }
         let st_clone = st.clone();
         let shutdown_rx = st.shutdown_rx.clone();
         let guard = DebounceWorkerGuard::new(Arc::clone(&st.webhook_debouncer), did.clone());

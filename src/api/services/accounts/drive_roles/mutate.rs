@@ -1,3 +1,4 @@
+use super::super::sanitize_upstream_error_snippet;
 use super::types::{role_update_error_item, AccountDriveRoleUpdateItem, RoleUpdateContext};
 use crate::drive_role::{drive_role_cn_label, drive_role_rank};
 use crate::engine::SyncCoordinator;
@@ -16,7 +17,12 @@ async fn apply_drive_role_change(
                 .admin()
                 .delete_drive_permission(&ctx.admin_acc, drive_id, &perm.id)
                 .await
-                .map_err(|e| format!("移除直加权限失败: {}", e))?;
+                .map_err(|e| {
+                    format!(
+                        "移除直加权限失败: {}",
+                        sanitize_upstream_error_snippet(&e.to_string())
+                    )
+                })?;
             Ok(("removed".into(), String::new()))
         } else {
             Ok((
@@ -33,7 +39,12 @@ async fn apply_drive_role_change(
                 .admin()
                 .update_drive_permission(&ctx.admin_acc, drive_id, &perm.id, ctx.norm_role)
                 .await
-                .map_err(|e| format!("更新共享盘角色失败: {}", e))?;
+                .map_err(|e| {
+                    format!(
+                        "更新共享盘角色失败: {}",
+                        sanitize_upstream_error_snippet(&e.to_string())
+                    )
+                })?;
             Ok(("updated".into(), String::new()))
         }
     } else {
@@ -48,7 +59,12 @@ async fn apply_drive_role_change(
                 ctx.norm_role,
             )
             .await
-            .map_err(|e| format!("直加到共享盘失败: {}", e))?;
+            .map_err(|e| {
+                format!(
+                    "直加到共享盘失败: {}",
+                    sanitize_upstream_error_snippet(&e.to_string())
+                )
+            })?;
         Ok(("created".into(), String::new()))
     }
 }
@@ -80,11 +96,19 @@ pub(super) async fn update_single_drive_role(
                 drv.drive_name.clone(),
                 format!(
                     "读取共享盘成员失败（请确认管理员拥有 organizer 权限）: {}",
-                    e
+                    sanitize_upstream_error_snippet(&e.to_string())
                 ),
             );
         }
     };
+
+    if coord.is_shutting_down() {
+        return role_update_error_item(
+            drv.drive_id.clone(),
+            drv.drive_name.clone(),
+            "服务正在关闭，已中止共享盘权限变更".into(),
+        );
+    }
 
     let direct_perm = perms.iter().find(|p| {
         p.perm_type.eq_ignore_ascii_case("user")

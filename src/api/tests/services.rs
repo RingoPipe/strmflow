@@ -198,4 +198,67 @@ mod audit_cancel_tests {
         srv.abort();
         coord_sd.shutdown_log_writer().await;
     }
+
+    #[tokio::test]
+    async fn test_audit_accounts_service_redacts_secrets_in_pool_health_snapshot() {
+        let app = Router::new().route(
+            "/token",
+            post(|| async {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    r#"{"error":"invalid_grant","error_description":"rejected Bearer ya29.leak-secret refresh_token=1//0leak-rt"}"#,
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("audit_redact.db")).unwrap();
+        let pem = crate::gdrive::test_sa_private_key_pem().to_string();
+        let acc = GoogleAccount {
+            id: "sa-audit-redact-1".into(),
+            name: "SA Redact".into(),
+            email: "sa-redact@demo.iam.gserviceaccount.com".into(),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: pem,
+            sa_project_id: "proj-redact".into(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).await.unwrap();
+
+        let gdrive = GoogleDriveHub::new("", 100.0).unwrap();
+        gdrive.set_test_token_uri_override(format!("http://{}/token", addr));
+        let coord = SyncCoordinator::new(db, gdrive.clone(), IntegrationDispatcher::new().unwrap())
+            .with_disk_logging_disabled();
+
+        let outcome = audit_accounts_service(&coord, "").await.ok().unwrap();
+        assert_eq!(outcome.dead_count, 1);
+        assert!(!outcome.items[0].reason.contains("ya29.leak-secret"));
+        assert!(!outcome.items[0].reason.contains("1//0leak-rt"));
+
+        let health = gdrive.pool().get_account_health_snapshots(&[acc]);
+        assert_eq!(health.len(), 1);
+        let dead_reason = health[0]
+            .dead_reason
+            .as_deref()
+            .expect("dead account should record sanitized dead_reason");
+        assert!(!dead_reason.is_empty());
+        assert!(!dead_reason.contains("ya29.leak-secret"));
+        assert!(!dead_reason.contains("1//0leak-rt"));
+
+        srv.abort();
+        coord.shutdown_log_writer().await;
+    }
 }

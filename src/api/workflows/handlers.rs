@@ -154,12 +154,19 @@ pub(super) async fn run_workflow_manual(
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "工作流不存在"))?;
     let mut req = body.map(|b| b.0).unwrap_or_default();
+    let mut seen_entry_ids = std::collections::HashSet::with_capacity(req.entry_node_ids.len());
     req.entry_node_ids = req
         .entry_node_ids
         .into_iter()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && seen_entry_ids.insert(s.clone()))
         .collect();
+    if req.entry_node_ids.len() > 256 {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "单次手动运行最多指定 256 个入口节点",
+        ));
+    }
     crate::workflow::validate_workflow_dag(&wf).map_err(bad_request_err)?;
     let permit = acquire_workflow_concurrency_permit(&st)?;
     let Some(wf_guard) = st.coord.try_reserve_workflow_run(&wf.id) else {

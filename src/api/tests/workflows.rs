@@ -1962,3 +1962,47 @@ async fn test_workflow_create_defaults_disabled_webhook_raw_payload_and_runs_lis
     let runs = read_json_body(runs_resp).await;
     assert_eq!(runs.as_array().unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn test_manual_workflow_run_rejects_excessive_entry_node_ids() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let now = Utc::now();
+    db.upsert_workflow(&WorkflowDefinition {
+        id: "wf-bounds".into(),
+        name: "Bounds WF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "tok-bounds".into(),
+        nodes: vec![WorkflowNode {
+            id: "n-manual".into(),
+            kind: "trigger_manual".into(),
+            label: "Manual".into(),
+            x: 0.0,
+            y: 0.0,
+            config: json!({}),
+            on_error: WorkflowErrorPolicy::Stop,
+        }],
+        edges: vec![],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    })
+    .await
+    .unwrap();
+
+    let token = db.load_config().unwrap().auth.api_token;
+    let too_many_entries: Vec<String> = (0..257).map(|i| format!("n-{}", i)).collect();
+    let resp = app
+        .oneshot(build_json_request(
+            "POST",
+            "/api/workflows/wf-bounds/run",
+            Some(&token),
+            json!({ "entry_node_ids": too_many_entries }).to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}

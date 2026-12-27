@@ -65,20 +65,34 @@ pub(super) async fn validate_config_blocking_fs_paths(
         || !new_log_dir.is_empty()
         || !mount_sign_files_to_probe.is_empty();
     if !needs_blocking_fs {
-        return Ok(
-            filemanager::validate_log_dir(&st.coord, &raw_log_dir).map_err(|e| e.to_string())
-        );
+        return Ok(Err(format!(
+            "{}日志目录不能为空或包含非法字符",
+            filemanager::ACCESS_DENIED_PREFIX
+        )));
+    }
+    if st.is_shutting_down() {
+        return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
     }
 
     let sem = std::sync::Arc::clone(&st.blocking_fs_semaphore);
     let coord_bg = st.coord.clone();
+    let shutdown_rx = st.shutdown_rx.clone();
     let validation_res = tokio::time::timeout(std::time::Duration::from_secs(12), async move {
         let fs_permit = sem
             .acquire_owned()
             .await
             .map_err(|_| ServiceError::ServiceUnavailable("文件系统并发队列已关闭".to_string()))?;
+        if *shutdown_rx.borrow() || coord_bg.is_shutting_down() {
+            return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+        }
         match tokio::task::spawn_blocking(move || -> anyhow::Result<Result<PathBuf, String>> {
             let _permit = fs_permit;
+            if *shutdown_rx.borrow() || coord_bg.is_shutting_down() {
+                anyhow::bail!(
+                    "{}服务正在关闭",
+                    filemanager::BLOCKING_FS_UNAVAILABLE_PREFIX
+                );
+            }
             for root_path in &fm_roots {
                 filemanager::validate_configured_local_root(&coord_bg, root_path, false)?;
             }

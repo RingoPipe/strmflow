@@ -99,6 +99,7 @@ pub(super) fn validate_urls_and_integrations_config(cfg: &AppConfig) -> Result<(
     validate_http_url_optional("wechat.default_link_url", &cfg.wechat.default_link_url)?;
     validate_http_url_optional("custom_notify.url", &cfg.custom_notify.url)?;
     validate_http_url_optional("moviepilot.host", &cfg.moviepilot.host)?;
+    validate_http_url_optional("update.watchtower_url", &cfg.update.watchtower_url)?;
     if !(1..=15).contains(&cfg.moviepilot.timeout_seconds) {
         return Err("moviepilot.timeout_seconds 必须在 1 到 15 之间".to_string());
     }
@@ -139,6 +140,8 @@ pub(super) fn validate_local_paths_config(cfg: &AppConfig) -> Result<(), String>
         &cfg.strm_defaults.default_strm_output_root,
         true,
     )?;
+    validate_safe_path_no_traversal("server.ssl_cert_path", &cfg.server.ssl_cert_path, true)?;
+    validate_safe_path_no_traversal("server.ssl_key_path", &cfg.server.ssl_key_path, true)?;
     validate_safe_path_no_traversal("logging.log_dir", &cfg.logging.log_dir, true)?;
     for (idx, root) in cfg.file_manager_roots.iter().enumerate() {
         validate_safe_path_no_traversal(
@@ -251,6 +254,14 @@ mod tests {
         assert!(validate_urls_and_integrations_config(&c).is_err());
 
         let mut c = base.clone();
+        c.update.watchtower_url = "file:///etc/passwd".into();
+        assert!(validate_urls_and_integrations_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.update.watchtower_url = "http://watchtower.local:8080/v1/update".into();
+        assert!(validate_urls_and_integrations_config(&c).is_ok());
+
+        let mut c = base.clone();
         c.emby_servers.push(EmbyServerConfig {
             id: "e1".into(),
             name: "Emby".into(),
@@ -290,6 +301,14 @@ mod tests {
             name: "Root".into(),
             path: "   ".into(),
         });
+        assert!(validate_local_paths_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.server.ssl_cert_path = "/etc/ssl/../shadow".into();
+        assert!(validate_local_paths_config(&c).is_err());
+
+        let mut c = base.clone();
+        c.server.ssl_key_path = "/etc/ssl/key\0.pem".into();
         assert!(validate_local_paths_config(&c).is_err());
     }
 }

@@ -5,7 +5,11 @@ fn is_sensitive_key(key: &str) -> bool {
     key_low.contains("token")
         || key_low.contains("secret")
         || key_low.contains("password")
+        || key_low.contains("passwd")
         || key_low.contains("private_key")
+        || key_low.contains("api_key")
+        || key_low.contains("apikey")
+        || key_low.contains("credential")
         || key_low.contains("assertion")
         || key_low.contains("authorization")
 }
@@ -68,25 +72,52 @@ fn redact_json_sensitive_values(input: &str) -> String {
     out
 }
 
-fn token_ends_with_bearer(part: &str) -> bool {
+fn token_ends_with_auth_scheme(part: &str) -> bool {
     let trimmed = part.trim_matches(|c: char| {
         matches!(
             c,
             '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':'
         )
     });
-    if trimmed.eq_ignore_ascii_case("bearer") {
+    if trimmed.eq_ignore_ascii_case("bearer") || trimmed.eq_ignore_ascii_case("basic") {
         return true;
     }
     for delim in [':', '='] {
         if let Some((_, tail)) = trimmed.rsplit_once(delim) {
             let tail_trimmed = tail.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | '['));
-            if tail_trimmed.eq_ignore_ascii_case("bearer") {
+            if tail_trimmed.eq_ignore_ascii_case("bearer")
+                || tail_trimmed.eq_ignore_ascii_case("basic")
+            {
                 return true;
             }
         }
     }
     false
+}
+
+fn redact_url_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(scheme_pos) = rest.find("://") {
+        let authority_start = scheme_pos + 3;
+        let after_scheme = &rest[authority_start..];
+        let authority_end = after_scheme
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']' | '}')
+            })
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            out.push_str(&rest[..authority_start]);
+            out.push_str("[REDACTED]@");
+            out.push_str(&authority[at_pos + 1..]);
+        } else {
+            out.push_str(&rest[..authority_start + authority_end]);
+        }
+        rest = &rest[authority_start + authority_end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn redact_query_or_form_token(part: &str) -> String {
@@ -115,8 +146,11 @@ fn redact_query_or_form_token(part: &str) -> String {
     redacted
 }
 
-fn sanitize_audit_error_snippet(err_msg: &str) -> String {
-    let mut out = String::with_capacity(err_msg.len().min(200));
+pub(in crate::api) fn sanitize_upstream_error_with_limit(
+    err_msg: &str,
+    max_chars: usize,
+) -> String {
+    let mut out = String::with_capacity(err_msg.len().min(max_chars.saturating_add(32)));
     let mut rest = err_msg;
     while !rest.is_empty() {
         if let Some(idx) = rest.find("-----BEGIN ") {
@@ -138,36 +172,45 @@ fn sanitize_audit_error_snippet(err_msg: &str) -> String {
         break;
     }
 
-    let json_redacted = redact_json_sensitive_values(&out);
+    let url_redacted = redact_url_userinfo(&out);
+    let json_redacted = redact_json_sensitive_values(&url_redacted);
 
     let mut tokens_redacted = String::with_capacity(json_redacted.len());
-    let mut prev_was_bearer = false;
+    let mut prev_was_auth_scheme = false;
     for (idx, part) in json_redacted.split_whitespace().enumerate() {
         if idx > 0 {
             tokens_redacted.push(' ');
         }
-        if prev_was_bearer {
+        if prev_was_auth_scheme {
             tokens_redacted.push_str("[REDACTED]");
-            prev_was_bearer = false;
+            prev_was_auth_scheme = false;
             continue;
         }
-        let ends_with_bearer = token_ends_with_bearer(part);
+        let ends_with_auth = token_ends_with_auth_scheme(part);
         if part.contains('=') {
             tokens_redacted.push_str(&redact_query_or_form_token(part));
-            if ends_with_bearer {
-                prev_was_bearer = true;
+            if ends_with_auth {
+                prev_was_auth_scheme = true;
             }
             continue;
         }
-        if ends_with_bearer {
+        if ends_with_auth {
             tokens_redacted.push_str(part);
-            prev_was_bearer = true;
+            prev_was_auth_scheme = true;
             continue;
         }
         tokens_redacted.push_str(part);
     }
 
-    tokens_redacted.chars().take(180).collect()
+    tokens_redacted.chars().take(max_chars).collect()
+}
+
+pub(in crate::api) fn sanitize_upstream_error_snippet(err_msg: &str) -> String {
+    sanitize_upstream_error_with_limit(err_msg, 400)
+}
+
+pub(super) fn sanitize_audit_error_snippet(err_msg: &str) -> String {
+    sanitize_upstream_error_with_limit(err_msg, 180)
 }
 
 pub(in crate::api) fn classify_audit_token_error(
@@ -350,6 +393,18 @@ mod tests {
         assert!(!quoted_hdr.contains("ya29.hdr2"));
         assert!(!quoted_hdr.contains("ya29.hdr3"));
         assert!(quoted_hdr.contains("[REDACTED]"));
+
+        let proxy_and_basic = sanitize_upstream_error_snippet(
+            "proxy https://alice:s3cr3t@proxy.example.com:8080/v1 failed; Authorization: Basic dXNlcjpwYXNz api_key=key-999 passwd=pw-1",
+        );
+        assert!(!proxy_and_basic.contains("alice:s3cr3t"));
+        assert!(!proxy_and_basic.contains("dXNlcjpwYXNz"));
+        assert!(!proxy_and_basic.contains("key-999"));
+        assert!(!proxy_and_basic.contains("pw-1"));
+        assert!(proxy_and_basic.contains("https://[REDACTED]@proxy.example.com:8080/v1"));
+        assert!(proxy_and_basic.contains("Basic [REDACTED]"));
+        assert!(proxy_and_basic.contains("api_key=[REDACTED]"));
+        assert!(proxy_and_basic.contains("passwd=[REDACTED]"));
     }
 
     #[test]

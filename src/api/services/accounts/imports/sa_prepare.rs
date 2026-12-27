@@ -1,4 +1,5 @@
-use crate::api::services::{bad_request_service_err, internal_service_err, ServiceError};
+use super::super::sanitize_upstream_error_snippet;
+use crate::api::services::{internal_service_err, ServiceError};
 use crate::models::{GoogleAccount, GoogleAuthType};
 use chrono::Utc;
 
@@ -37,11 +38,15 @@ pub(super) fn build_sa_import_items(
 
 pub(super) async fn validate_sa_private_keys_blocking(
     items: Vec<crate::db::ServiceAccountImportItem>,
+    shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<Vec<crate::db::ServiceAccountImportItem>, ServiceError> {
     tokio::task::spawn_blocking(
-        move || -> anyhow::Result<Vec<crate::db::ServiceAccountImportItem>> {
+        move || -> Result<Vec<crate::db::ServiceAccountImportItem>, ServiceError> {
             let now_ts = Utc::now().timestamp();
             for item in &items {
+                if shutdown_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+                }
                 let dry_acc = GoogleAccount {
                     id: String::new(),
                     name: String::new(),
@@ -59,14 +64,15 @@ pub(super) async fn validate_sa_private_keys_blocking(
                     read_only_lock: item.read_only_lock,
                     created_at: Utc::now(),
                 };
-                crate::gdrive::sign_service_account_jwt(&dry_acc, now_ts)?;
+                crate::gdrive::sign_service_account_jwt(&dry_acc, now_ts).map_err(|e| {
+                    ServiceError::BadRequest(sanitize_upstream_error_snippet(&e.to_string()))
+                })?;
             }
             Ok(items)
         },
     )
     .await
     .map_err(|e| internal_service_err(format!("Service Account 密钥校验任务失败: {}", e)))?
-    .map_err(bad_request_service_err)
 }
 
 #[cfg(test)]
@@ -128,7 +134,9 @@ mod tests {
             None,
             true,
         );
-        assert!(validate_sa_private_keys_blocking(valid_items).await.is_ok());
+        assert!(validate_sa_private_keys_blocking(valid_items, None)
+            .await
+            .is_ok());
 
         let invalid_items = build_sa_import_items(
             &[parsed_sa(
@@ -141,7 +149,7 @@ mod tests {
             true,
         );
         assert!(matches!(
-            validate_sa_private_keys_blocking(invalid_items).await,
+            validate_sa_private_keys_blocking(invalid_items, None).await,
             Err(ServiceError::BadRequest(_))
         ));
     }

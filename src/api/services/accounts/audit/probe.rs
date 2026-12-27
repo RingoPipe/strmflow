@@ -1,6 +1,8 @@
-use super::classify::account_is_drive_scoped;
+use super::classify::{
+    account_is_drive_scoped, classify_audit_token_error, sanitize_audit_error_snippet,
+};
 use super::types::AuditAccountContext;
-use super::{classify_audit_token_error, AccountAuditItem};
+use super::AccountAuditItem;
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
@@ -39,8 +41,10 @@ pub(super) async fn probe_single_account_audit(
         Err(e) => {
             let msg = e.to_string();
             let kind = crate::gdrive::classify_error(&msg);
+            let safe_msg = sanitize_audit_error_snippet(&msg);
             guard.mark_error();
-            hub.pool().record_pool_error(&acc.id, "", kind, 60, &msg);
+            hub.pool()
+                .record_pool_error(&acc.id, "", kind, 60, &safe_msg);
             let (st_str, friendly) = classify_audit_token_error(is_sa, &msg);
             (st_str.to_string(), friendly)
         }

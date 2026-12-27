@@ -1,4 +1,5 @@
-use super::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
+use super::services::accounts::sanitize_upstream_error_snippet;
+use super::{bad_request_err, err_resp, ApiResult, ApiState};
 use crate::models::*;
 use axum::{
     extract::{Query, State},
@@ -8,6 +9,9 @@ use axum::{
 };
 use serde::Deserialize;
 use std::collections::HashSet;
+
+const MAX_CHECK_DRIVES_IDS: usize = 500;
+const MAX_CHECK_DRIVES_CANDIDATE_EMAILS: usize = 2_000;
 
 pub(super) fn router() -> Router<ApiState> {
     Router::new()
@@ -74,8 +78,13 @@ async fn sa_provision_list_gcp_projects(
         .list_gcp_projects_with_stats(account_id, inspect)
         .await
         .map_err(|e| {
-            sa.emit_log("ERROR", "AutoSA", format!("读取 GCP 项目失败: {}", e));
-            bad_request_err(e)
+            let safe_msg = sanitize_upstream_error_snippet(&e.to_string());
+            sa.emit_log(
+                "ERROR",
+                "AutoSA",
+                format!("读取 GCP 项目失败: {}", safe_msg),
+            );
+            bad_request_err(safe_msg)
         })?;
     Ok(Json(projects))
 }
@@ -104,7 +113,22 @@ async fn sa_provision_check_drives(
     }
     let sa = st.sa_provision();
     let drive_ids = normalize_non_empty_list(req.drive_ids, false);
+    if drive_ids.len() > MAX_CHECK_DRIVES_IDS {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("单次最多预检 {} 个共享盘", MAX_CHECK_DRIVES_IDS),
+        ));
+    }
     let mut cands = req.candidate_emails;
+    if cands.len() > MAX_CHECK_DRIVES_CANDIDATE_EMAILS {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "单次最多传入 {} 个候选 SA 邮箱",
+                MAX_CHECK_DRIVES_CANDIDATE_EMAILS
+            ),
+        ));
+    }
     let pool_id = req.pool_id.trim().to_string();
     if !pool_id.is_empty() {
         let pool_emails = sa
@@ -124,7 +148,13 @@ async fn sa_provision_check_drives(
                 Ok(found)
             })
             .await
-            .map_err(internal_err)?;
+            .map_err(|e| {
+                tracing::error!(error = %e, "Failed to load pool candidate emails for SA drive check");
+                err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "内部服务错误，请查看服务端日志",
+                )
+            })?;
         cands.extend(pool_emails);
     }
     let cands = normalize_non_empty_list(cands, true);
@@ -132,8 +162,13 @@ async fn sa_provision_check_drives(
         .check_drives_for_sa_provision(admin_id, &drive_ids, &cands)
         .await
         .map_err(|e| {
-            sa.emit_log("ERROR", "AutoSA", format!("预检共享盘水位失败: {}", e));
-            bad_request_err(e)
+            let safe_msg = sanitize_upstream_error_snippet(&e.to_string());
+            sa.emit_log(
+                "ERROR",
+                "AutoSA",
+                format!("预检共享盘水位失败: {}", safe_msg),
+            );
+            bad_request_err(safe_msg)
         })?;
     Ok(Json(items))
 }
@@ -147,8 +182,13 @@ async fn sa_provision_run(
     }
     let sa = st.sa_provision();
     let report = sa.run_sa_provision(&req).await.map_err(|e| {
-        sa.emit_log("ERROR", "AutoSA", format!("自动签发/授权 SA 失败: {}", e));
-        bad_request_err(e)
+        let safe_msg = sanitize_upstream_error_snippet(&e.to_string());
+        sa.emit_log(
+            "ERROR",
+            "AutoSA",
+            format!("自动签发/授权 SA 失败: {}", safe_msg),
+        );
+        bad_request_err(safe_msg)
     })?;
     Ok(Json(report))
 }
@@ -162,8 +202,13 @@ async fn sa_provision_revoke(
     }
     let sa = st.sa_provision();
     let report = sa.revoke_sa_drive_permissions(&req).await.map_err(|e| {
-        sa.emit_log("ERROR", "AutoSA", format!("收回共享盘权限失败: {}", e));
-        bad_request_err(e)
+        let safe_msg = sanitize_upstream_error_snippet(&e.to_string());
+        sa.emit_log(
+            "ERROR",
+            "AutoSA",
+            format!("收回共享盘权限失败: {}", safe_msg),
+        );
+        bad_request_err(safe_msg)
     })?;
     Ok(Json(report))
 }
@@ -186,8 +231,13 @@ async fn sa_provision_list_org_groups(
         .list_org_groups_for_account(account_id)
         .await
         .map_err(|e| {
-            sa.emit_log("ERROR", "AutoSA", format!("读取域名群组列表失败: {}", e));
-            bad_request_err(e)
+            let safe_msg = sanitize_upstream_error_snippet(&e.to_string());
+            sa.emit_log(
+                "ERROR",
+                "AutoSA",
+                format!("读取域名群组列表失败: {}", safe_msg),
+            );
+            bad_request_err(safe_msg)
         })?;
     Ok(Json(groups))
 }
@@ -208,7 +258,7 @@ async fn sa_provision_list_free_groups(
     let groups = sa
         .list_free_groups_for_account(admin)
         .await
-        .map_err(bad_request_err)?;
+        .map_err(|e| bad_request_err(sanitize_upstream_error_snippet(&e.to_string())))?;
     Ok(Json(groups))
 }
 
@@ -221,8 +271,9 @@ async fn sa_provision_cleanup(
     }
     let sa = st.sa_provision();
     let report = sa.run_sa_cleanup(&req).await.map_err(|e| {
-        sa.emit_log("ERROR", "AutoSA", format!("完整清理 SA 失败: {}", e));
-        bad_request_err(e)
+        let safe_msg = sanitize_upstream_error_snippet(&e.to_string());
+        sa.emit_log("ERROR", "AutoSA", format!("完整清理 SA 失败: {}", safe_msg));
+        bad_request_err(safe_msg)
     })?;
     Ok(Json(report))
 }

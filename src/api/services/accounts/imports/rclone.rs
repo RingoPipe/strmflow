@@ -18,15 +18,26 @@ pub(in crate::api) struct ImportRcloneConfOutcome {
     pub drives_added: usize,
 }
 
+const MAX_IMPORT_RCLONE_SECTIONS: usize = 500;
+
 pub(in crate::api) async fn import_rclone_conf_service(
     coord: &SyncCoordinator,
     input: ImportRcloneConfInput,
 ) -> Result<ImportRcloneConfOutcome, ServiceError> {
+    if coord.is_shutting_down() {
+        return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+    }
     let sections = parse_rclone_conf_sections(&input.rclone_conf);
     if sections.is_empty() {
         return Err(ServiceError::BadRequest(
             "未解析到有效的 [remote] 配置段".to_string(),
         ));
+    }
+    if sections.len() > MAX_IMPORT_RCLONE_SECTIONS {
+        return Err(ServiceError::BadRequest(format!(
+            "单次最多解析 {} 个 rclone 配置段",
+            MAX_IMPORT_RCLONE_SECTIONS
+        )));
     }
 
     let mut accounts_added = 0usize;
@@ -34,6 +45,9 @@ pub(in crate::api) async fn import_rclone_conf_service(
     let mut reuse_by_refresh: HashMap<String, String> = HashMap::new();
 
     for (sec_name, kv) in sections {
+        if coord.is_shutting_down() {
+            return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+        }
         let cid = kv.get("client_id").cloned().unwrap_or_default();
         let csec = kv.get("client_secret").cloned().unwrap_or_default();
         let tok_raw = kv.get("token").cloned().unwrap_or_default();
