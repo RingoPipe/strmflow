@@ -102,12 +102,19 @@ export const HeroWidget = memo(function HeroWidget({
                 />
                 <span className="truncate text-ink-primary">{statusMeta.label}</span>
               </span>
-              <span className="font-mono text-[11px] tabular-nums shrink-0">
-                防抖 {safeDebounce}s
-              </span>
+              <span className="text-[11px] tabular-nums shrink-0">防抖 {safeDebounce}s</span>
             </div>
-            <div className="mt-1.5 font-mono text-[18px] leading-none font-semibold tracking-[-0.03em] text-ink-primary tabular-nums truncate">
-              {showOverviewSkeleton ? <Skeleton className="h-5 w-20" /> : `连续运行 ${safeUptime}`}
+            <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums min-w-0">
+              {showOverviewSkeleton ? (
+                <Skeleton className="h-5 w-20" />
+              ) : (
+                <>
+                  <span className="text-[19px] leading-none font-semibold tracking-[-0.03em] text-ink-primary truncate">
+                    {safeUptime}
+                  </span>
+                  <span className="text-[11.5px] text-ink-muted shrink-0">连续运行</span>
+                </>
+              )}
             </div>
             <div className="mt-1 text-[11.5px] text-ink-muted tabular-nums truncate">
               索引 {safeIndexedNodes.toLocaleString()} · 账号 {safeAccounts}
@@ -120,7 +127,7 @@ export const HeroWidget = memo(function HeroWidget({
             className="sf-hero-strip-cell px-4 py-3.5 text-left hover:bg-surface-subtle/60 focus-visible:outline-offset-[-2px] transition-colors"
           >
             <div className="text-[11.5px] font-medium text-ink-muted truncate">Emby 媒体库规模</div>
-            <div className="mt-1.5 flex items-baseline gap-1 font-mono tabular-nums">
+            <div className="mt-1.5 flex items-baseline gap-1 tabular-nums">
               {showMediaSkeleton ? (
                 <Skeleton className="h-5 w-20" />
               ) : (
@@ -145,7 +152,7 @@ export const HeroWidget = memo(function HeroWidget({
             className="sf-hero-strip-cell px-4 py-3.5 text-left hover:bg-surface-subtle/60 focus-visible:outline-offset-[-2px] transition-colors"
           >
             <div className="text-[11.5px] font-medium text-ink-muted truncate">今日媒体变更</div>
-            <div className="mt-1.5 flex items-baseline gap-1 font-mono tabular-nums">
+            <div className="mt-1.5 flex items-baseline gap-1 tabular-nums">
               {showMediaSkeleton ? (
                 <Skeleton className="h-5 w-20" />
               ) : (
@@ -175,7 +182,7 @@ export const HeroWidget = memo(function HeroWidget({
             <div className="text-[11.5px] font-medium text-ink-muted truncate">
               Push 通道与同步任务
             </div>
-            <div className="mt-1.5 flex items-baseline gap-1 font-mono tabular-nums">
+            <div className="mt-1.5 flex items-baseline gap-1 tabular-nums">
               {showOverviewSkeleton ? (
                 <Skeleton className="h-5 w-20" />
               ) : (

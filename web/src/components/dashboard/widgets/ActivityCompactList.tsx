@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { ArrowDownToLine, ArrowUpCircle, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpCircle, ExternalLink, ShieldCheck, Trash2 } from 'lucide-react';
 import type { MediaActivityRecord } from '../../../types/dashboard';
 import { formatBytes } from '../../../utils/format';
 import { Skeleton } from '../../ui/Status';
+import { sanitizeExternalHttpUrl } from '../dashboardHelpers';
+import { MediaActivityPosterThumb } from '../MediaActivityPosterThumb';
 import {
   formatActivityTimestamp,
   getActivityRowPresentation,
@@ -94,6 +96,7 @@ export function ActivityCompactList({
         <span className="sr-only">加载{ariaLabel}...</span>
         {[0, 1, 2].map((idx) => (
           <div key={idx} className="flex items-center justify-between gap-3">
+            <Skeleton className="h-10 w-8 rounded-[6px] shrink-0" />
             <div className="flex-1 space-y-1.5">
               <Skeleton className="h-3.5 w-3/5" />
               <Skeleton className="h-2.5 w-2/5" />
@@ -125,47 +128,70 @@ export function ActivityCompactList({
           const kind = resolveKind(rec);
           const pres = getActivityRowPresentation(rec, kind);
           const title = rec.media_title?.trim() || rec.file_name?.trim() || '未命名媒体';
+          const safeEmbyUrl = sanitizeExternalHttpUrl(rec.emby_web_url);
           const isExpanded = expandedId === rec.id;
           const sizeText =
             rec.file_size > 0 ? formatBytes(rec.file_size, { style: 'dashboard' }) : '';
 
           return (
-            <li key={`${kind}-${rec.id}`} className="px-4 py-2.5">
+            <li
+              key={`${kind}-${rec.id}`}
+              className="px-4 py-2.5 hover:bg-surface-subtle/60 transition-colors duration-100"
+            >
               <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline gap-1.5 min-w-0">
-                    <span className="text-[13px] font-medium text-ink-primary truncate">
-                      {title}
-                    </span>
-                    {rec.episode_label && (
-                      <span className="font-mono text-[11px] text-ink-muted shrink-0">
-                        {rec.episode_label}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-ink-muted">
-                    <span className="truncate">{rec.task_name || pres.secondaryLabel}</span>
-                    {sizeText && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums shrink-0">{sizeText}</span>
-                      </>
-                    )}
-                    {pres.canExpandPath && (
-                      <button
-                        type="button"
-                        onClick={() => setExpandedId(isExpanded ? null : rec.id)}
-                        className="text-[11px] text-ink-secondary hover:text-ink-primary underline underline-offset-2"
-                      >
-                        {isExpanded ? '收起路径' : '路径'}
-                      </button>
-                    )}
-                  </div>
-                  {isExpanded && pres.fullPathLabel && (
-                    <div className="mt-1.5 rounded-md bg-surface-subtle px-2 py-1 font-mono text-[11px] text-ink-secondary break-all">
-                      {pres.fullPathLabel}
+                <div className="min-w-0 flex-1 flex items-center gap-3">
+                  <MediaActivityPosterThumb url={rec.poster_url} title={title} tone={pres.tone} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline gap-1.5 min-w-0">
+                      {safeEmbyUrl ? (
+                        <a
+                          href={safeEmbyUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={title}
+                          className="text-[13px] font-medium text-ink-primary hover:underline rounded-sm focus-visible:outline-offset-2 truncate inline-flex items-center gap-1"
+                        >
+                          <span className="truncate">{title}</span>
+                          <ExternalLink
+                            className="h-3 w-3 shrink-0 text-ink-muted opacity-70"
+                            aria-hidden="true"
+                          />
+                        </a>
+                      ) : (
+                        <span className="text-[13px] font-medium text-ink-primary truncate">
+                          {title}
+                        </span>
+                      )}
+                      {rec.episode_label && (
+                        <span className="text-[11px] text-ink-muted tabular-nums shrink-0">
+                          {rec.episode_label}
+                        </span>
+                      )}
                     </div>
-                  )}
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-ink-muted">
+                      <span className="truncate">{rec.task_name || pres.secondaryLabel}</span>
+                      {sizeText && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums shrink-0">{sizeText}</span>
+                        </>
+                      )}
+                      {pres.canExpandPath && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedId(isExpanded ? null : rec.id)}
+                          className="text-[11px] text-ink-secondary hover:text-ink-primary underline underline-offset-2"
+                        >
+                          {isExpanded ? '收起路径' : '路径'}
+                        </button>
+                      )}
+                    </div>
+                    {isExpanded && pres.fullPathLabel && (
+                      <div className="mt-1.5 rounded-md bg-surface-subtle px-2 py-1 font-mono text-[11px] text-ink-secondary break-all">
+                        {pres.fullPathLabel}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="shrink-0 flex items-center gap-2.5">

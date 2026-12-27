@@ -31,6 +31,8 @@ const sampleAdded: MediaActivityRecord[] = [
     rel_path: '/TV/Severance/Season 2/Severance.S02E10.mkv',
     file_size: 4 * 1024 * 1024 * 1024,
     meta_gc_count: 0,
+    poster_url: '/api/emby/poster?id=11',
+    emby_web_url: 'https://emby.example.com/item/11',
   },
   {
     id: 12,
@@ -201,7 +203,8 @@ describe('Dashboard modular widgets', () => {
     };
 
     const { rerender } = render(<HeroWidget {...baseProps} variant="strip" />);
-    expect(screen.getByText('连续运行 3d 2h')).toBeInTheDocument();
+    expect(screen.getByText('3d 2h')).toBeInTheDocument();
+    expect(screen.getByText('连续运行')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Emby 媒体库规模/ }));
     expect(onNavigate).toHaveBeenCalledWith('emby');
 
@@ -431,6 +434,8 @@ describe('Dashboard modular widgets', () => {
       </div>
     );
 
+    expect(screen.getAllByRole('img', { name: 'Severance' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('link', { name: /Severance/ }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('img', { name: '新增入库' }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('img', { name: '洗版更新' }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('img', { name: '同名保护' }).length).toBeGreaterThan(0);

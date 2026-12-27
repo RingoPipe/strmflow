@@ -126,7 +126,7 @@ export const DriveChannelsWidget = memo(function DriveChannelsWidget({
                 </div>
                 <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-ink-muted tabular-nums">
                   <span>{watch.label}</span>
-                  <span className="font-mono">{formatNodeScale(drive.total_nodes)} 节点</span>
+                  <span className="tabular-nums">{formatNodeScale(drive.total_nodes)} 节点</span>
                 </div>
               </button>
             );
@@ -193,7 +193,7 @@ export const DriveChannelsWidget = memo(function DriveChannelsWidget({
                         />
                         <span>{watch.label}</span>
                       </span>
-                      <span className="font-mono text-ink-secondary">
+                      <span className="tabular-nums text-ink-secondary">
                         {formatNodeScale(drive.total_nodes)}
                       </span>
                     </span>

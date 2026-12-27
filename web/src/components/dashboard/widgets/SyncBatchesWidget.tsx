@@ -56,7 +56,7 @@ export const SyncBatchesWidget = memo(function SyncBatchesWidget({
           <h2 id={headingId} className="text-[12.5px] font-medium text-ink-secondary truncate">
             同步批次节拍
           </h2>
-          <span className="rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] text-ink-secondary tabular-nums">
+          <span className="rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] text-ink-secondary tabular-nums">
             今日 {toSafeNonNegativeInt(todayCompleted)}
           </span>
         </div>
@@ -121,7 +121,7 @@ export const SyncBatchesWidget = memo(function SyncBatchesWidget({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-[11.5px] text-ink-muted">近 {entries.length} 次批次变动</div>
-              <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+              <div className="mt-1 flex items-baseline gap-2 tabular-nums">
                 <span className="text-[20px] leading-none font-semibold text-ink-primary">
                   {toSafeNonNegativeInt(todayCompleted)}
                 </span>
@@ -159,7 +159,7 @@ export const SyncBatchesWidget = memo(function SyncBatchesWidget({
                       {stats?.task_name || '同步批次'}
                     </span>
                   </span>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-muted">
+                  <span className="shrink-0 text-[11px] tabular-nums text-ink-muted">
                     <span className="text-ink-success">+{added}</span> /{' '}
                     <span className="text-ink-danger">-{deleted}</span> · {formatShortTime(ts)}
                   </span>

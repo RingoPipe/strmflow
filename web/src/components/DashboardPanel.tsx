@@ -274,7 +274,7 @@ export function DashboardPanel({
             {isMobilePreviewFrame && (
               <div className="flex items-center justify-between px-1 pb-1 text-[11px] font-medium text-ink-muted border-b border-border-subtle">
                 <span>手机端画布预览 (390px)</span>
-                <span className="font-mono tabular-nums">{layout.activeWidgets.length} 个组件</span>
+                <span className="tabular-nums">{layout.activeWidgets.length} 个组件</span>
               </div>
             )}
 

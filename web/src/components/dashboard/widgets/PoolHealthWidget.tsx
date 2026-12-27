@@ -170,7 +170,7 @@ export const PoolHealthWidget = memo(function PoolHealthWidget({
               title={`账号整体健康度 ${stats.healthyPercent}%`}
             />
             <div className="min-w-0">
-              <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
+              <div className="flex items-baseline gap-1.5 tabular-nums">
                 <span className="text-[24px] leading-none font-semibold tracking-[-0.03em] text-ink-primary">
                   {stats.healthyPercent}%
                 </span>

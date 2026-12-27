@@ -44,7 +44,7 @@ export const AttentionWidget = memo(function AttentionWidget({
           需要处理
         </h2>
         {attentionItems.length > 0 ? (
-          <span aria-live="polite" className="font-mono text-[11.5px] text-ink-muted tabular-nums">
+          <span aria-live="polite" className="text-[11.5px] text-ink-muted tabular-nums">
             {attentionItems.length} 项
           </span>
         ) : (

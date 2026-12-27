@@ -869,6 +869,21 @@
   background-color: rgb(var(--ink-success) / 0.06);
 }
 
+@keyframes sf-panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sf-panel-enter {
+  animation: sf-panel-enter 200ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
 @media (forced-colors: active) {
   .sf-widget-edit-shell,
   .sf-ghost-slot {

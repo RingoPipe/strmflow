@@ -172,7 +172,10 @@ export function DashboardWidgetFrame({
       </div>
 
       <div
-        className={`flex-1 flex flex-col ${isAnyDragging ? 'pointer-events-none select-none' : ''}`}
+        key={widget.variant}
+        className={`flex-1 flex flex-col sf-panel-enter ${
+          isAnyDragging ? 'pointer-events-none select-none' : ''
+        }`}
       >
         {children}
       </div>

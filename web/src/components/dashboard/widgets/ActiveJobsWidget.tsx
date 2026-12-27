@@ -133,7 +133,7 @@ const ActiveJobRow = memo(function ActiveJobRow({
         tone={getJobTone(job.state)}
       />
 
-      <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-ink-muted tabular-nums">
+      <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted tabular-nums">
         <span>{total ? `${job.processed} / ${total} (${pct}%)` : `已处理 ${job.processed}`}</span>
         <span>已耗时 {formatElapsed(elapsedSec)}</span>
       </div>

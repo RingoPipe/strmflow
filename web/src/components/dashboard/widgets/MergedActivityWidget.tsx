@@ -1,8 +1,7 @@
-import { memo, useId, useMemo, useState } from 'react';
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { ModuleTabKey } from '../../../types/common';
 import type { MediaActivityRecord } from '../../../types/dashboard';
-import { SegmentedControl } from '../../ui/SegmentedControl';
 import { Skeleton } from '../../ui/Status';
 import { MediaActivityRow } from '../MediaActivityRow';
 import { MAX_ACTIVITY_FEED_ITEMS, type ActivityFeedKind } from '../mediaActivityHelpers';
@@ -39,12 +38,39 @@ export const MergedActivityWidget = memo(function MergedActivityWidget({
 }: MergedActivityWidgetProps) {
   const headingId = useId();
   const [tab, setTab] = useState<ActivityTabKey>('all');
+  const tabButtonRefs = useRef<Partial<Record<ActivityTabKey, HTMLButtonElement | null>>>({});
+  const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null);
 
   const safeAdded = useMemo(() => (Array.isArray(recentAdded) ? recentAdded : []), [recentAdded]);
   const safeDeleted = useMemo(
     () => (Array.isArray(recentDeleted) ? recentDeleted : []),
     [recentDeleted]
   );
+
+  const tabOptions = useMemo<
+    ReadonlyArray<{ value: ActivityTabKey; label: string; badge: number }>
+  >(
+    () => [
+      { value: 'all', label: '全部', badge: safeAdded.length + safeDeleted.length },
+      { value: 'added', label: '新增', badge: safeAdded.length },
+      { value: 'deleted', label: '删除', badge: safeDeleted.length },
+    ],
+    [safeAdded.length, safeDeleted.length]
+  );
+
+  useLayoutEffect(() => {
+    const activeBtn = tabButtonRefs.current[tab];
+    if (!activeBtn) return;
+    const nextLeft = activeBtn.offsetLeft;
+    const nextWidth = activeBtn.offsetWidth;
+    if (nextWidth > 0) {
+      setIndicator((prev) =>
+        prev && prev.left === nextLeft && prev.width === nextWidth
+          ? prev
+          : { left: nextLeft, width: nextWidth }
+      );
+    }
+  }, [tab, safeAdded.length, safeDeleted.length]);
 
   const taggedItems = useMemo<TaggedActivityRecord[]>(() => {
     const addedTagged: TaggedActivityRecord[] = safeAdded.map((record) => ({
@@ -88,17 +114,46 @@ export const MergedActivityWidget = memo(function MergedActivityWidget({
           <h2 id={headingId} className="text-[13.5px] font-semibold text-ink-primary truncate">
             入库与变更动态
           </h2>
-          <SegmentedControl
-            size="xs"
-            ariaLabel="筛选媒体变更类型"
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: 'all', label: '全部', badge: safeAdded.length + safeDeleted.length },
-              { value: 'added', label: '新增', badge: safeAdded.length },
-              { value: 'deleted', label: '删除', badge: safeDeleted.length },
-            ]}
-          />
+          <div
+            role="group"
+            aria-label="筛选媒体变更类型"
+            className="relative inline-flex items-center rounded-lg border border-border-default bg-surface-subtle p-0.5"
+          >
+            {indicator && (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: `${indicator.width}px`,
+                  transform: `translate3d(${indicator.left - 2}px, 0, 0)`,
+                }}
+                className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-[6px] bg-surface-card dark:bg-surface-elevated shadow-card transition-[transform,width] duration-200 ease-[var(--ease-spring)]"
+              />
+            )}
+            {tabOptions.map((opt) => {
+              const active = opt.value === tab;
+              return (
+                <button
+                  key={opt.value}
+                  ref={(el) => {
+                    tabButtonRefs.current[opt.value] = el;
+                  }}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setTab(opt.value)}
+                  className={`relative z-10 inline-flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition-colors duration-150 whitespace-nowrap ${
+                    active
+                      ? indicator
+                        ? 'text-ink-primary'
+                        : 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span className="text-[10.5px] text-ink-muted tabular-nums">{opt.badge}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
         <button
           type="button"
@@ -110,7 +165,7 @@ export const MergedActivityWidget = memo(function MergedActivityWidget({
         </button>
       </div>
 
-      <div className="flex-1">
+      <div key={`${variant}-${tab}`} className="flex-1 sf-panel-enter">
         {variant === 'compact' ? (
           <ActivityCompactList
             records={visibleItems.map((item) => item.record)}
