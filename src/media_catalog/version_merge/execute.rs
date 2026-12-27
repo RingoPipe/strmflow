@@ -8,6 +8,7 @@ use crate::path_utils::norm_slash_path;
 use anyhow::{anyhow, Result};
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::Instant;
 
 pub async fn merge_version_filenames(
     coord: &SyncCoordinator,
@@ -18,6 +19,7 @@ pub async fn merge_version_filenames(
     if req.file_ids.is_empty() {
         return Ok(MergeVersionsResp::default());
     }
+    let started = Instant::now();
     let task = coord
         .db
         .get_task(&req.task_id)
@@ -140,5 +142,16 @@ pub async fn merge_version_filenames(
             }
         }
     }
+    tracing::info!(
+        task_id = %req.task_id,
+        target_group = target,
+        renamed_cloud = out.renamed_cloud_files,
+        renamed_strms = out.renamed_local_strms,
+        renamed_meta = out.renamed_local_meta_files,
+        skipped = out.skipped,
+        errors = out.errors.len(),
+        latency_ms = started.elapsed().as_millis() as u64,
+        "同源版本命名规范合并完成"
+    );
     Ok(out)
 }

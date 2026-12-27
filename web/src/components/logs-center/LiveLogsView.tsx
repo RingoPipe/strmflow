@@ -20,6 +20,8 @@ export function LiveLogsView() {
   const {
     sseStatus,
     level,
+    scope,
+    availableScopes,
     keyword,
     newestFirst,
     autoScrollLock,
@@ -30,6 +32,7 @@ export function LiveLogsView() {
     rowVirtualizer,
     handleScroll,
     setLevel,
+    setScope,
     setKeyword,
     handleToggleSortOrder,
     handleToggleAutoScrollLock,
@@ -37,6 +40,24 @@ export function LiveLogsView() {
     isMounted,
     resetBufferState,
   } = useLiveLogsState();
+
+  const handleChangeRuntimeLogLevel = useCallback(
+    (nextLevel: string) => {
+      const normalized = nextLevel.toLowerCase();
+      if (normalized === 'debug' || normalized === 'trace') {
+        setLevel((prev) => (prev !== 'ALL' && prev !== 'DEBUG' && prev !== 'TRACE' ? 'ALL' : prev));
+      }
+      void changeRuntimeLogLevel(nextLevel);
+    },
+    [changeRuntimeLogLevel, setLevel]
+  );
+
+  const handleSelectScope = useCallback(
+    (targetScope: string) => {
+      setScope((prev) => (prev === targetScope ? 'ALL' : targetScope));
+    },
+    [setScope]
+  );
 
   const handleClearBuffer = useCallback(async () => {
     if (clearBusyRef.current) return;
@@ -54,6 +75,8 @@ export function LiveLogsView() {
         state={{
           count: filteredLogs.length,
           level,
+          scope,
+          availableScopes,
           keyword,
           newestFirst,
           autoScrollLock,
@@ -64,9 +87,10 @@ export function LiveLogsView() {
           logLevelBusy,
         }}
         actions={{
-          onChangeRuntimeLogLevel: (lvl) => void changeRuntimeLogLevel(lvl),
+          onChangeRuntimeLogLevel: handleChangeRuntimeLogLevel,
           onReconnect: reconnectSse,
           onLevelChange: setLevel,
+          onScopeChange: setScope,
           onKeywordChange: setKeyword,
           onToggleSortOrder: handleToggleSortOrder,
           onToggleAutoScrollLock: handleToggleAutoScrollLock,
@@ -86,6 +110,8 @@ export function LiveLogsView() {
         scrollContainerRef={scrollContainerRef}
         rowVirtualizer={rowVirtualizer}
         onScroll={handleScroll}
+        activeScope={scope}
+        onSelectScope={handleSelectScope}
       />
     </div>
   );

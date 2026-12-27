@@ -46,7 +46,7 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
     expect(formatLogTimestamp('2026-01-01T00:05:09Z')).toMatch(/^\d{2}:05:09$/);
   });
 
-  it('batches rapid SSE messages per animation frame and keeps arrival counter monotonic past 500 entries', () => {
+  it('batches rapid SSE messages per animation frame and keeps arrival counter monotonic past 2000 entries', () => {
     const rafCallbacks: FrameRequestCallback[] = [];
     vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
       rafCallbacks.push(cb);
@@ -69,9 +69,9 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
     syncSseConnection(true);
     const es = MockEventSource.instances[MockEventSource.instances.length - 1];
 
-    // Emit 520 rapid messages within a single animation frame
+    // Emit 2020 rapid messages within a single animation frame
     act(() => {
-      for (let i = 1; i <= 520; i++) {
+      for (let i = 1; i <= 2020; i++) {
         es.emitMessage({
           id: i,
           timestamp: '2026-01-01T12:00:00Z',
@@ -92,13 +92,13 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
       cb?.(16);
     });
 
-    // Buffer is capped at 500 while arrival counter incremented by all 520 events
-    expect(result.current.logs).toHaveLength(500);
+    // Buffer is capped at 2000 while arrival counter incremented by all 2020 events
+    expect(result.current.logs).toHaveLength(2000);
     expect(result.current.logs[0].message).toBe('event-21');
-    expect(result.current.logs[499].message).toBe('event-520');
-    expect(result.current.logs[499].formattedTime).toMatch(/^\d{2}:\d{2}:\d{2}$/);
-    expect(result.current.arrivalCount - initialArrivals).toBe(520);
-    // Batched into a single React re-render instead of 520
+    expect(result.current.logs[1999].message).toBe('event-2020');
+    expect(result.current.logs[1999].formattedTime).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    expect(result.current.arrivalCount - initialArrivals).toBe(2020);
+    // Batched into a single React re-render instead of 2020
     expect(renderCount - initialRenders).toBe(1);
 
     act(() => {
@@ -542,14 +542,14 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
     expect(result.current.arrivalCount - initialArrivals).toBe(2);
   });
 
-  it('counts only surviving backfill entries at the 500-entry cap and tie-breaks same-ms timestamps', async () => {
+  it('counts only surviving backfill entries at the 2000-entry cap and tie-breaks same-ms timestamps', async () => {
     vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
       cb(16);
       return 1;
     });
 
     const baseMs = Date.parse('2026-01-01T12:01:00.000Z');
-    const seeded = Array.from({ length: 500 }, (_, idx) => ({
+    const seeded = Array.from({ length: 2000 }, (_, idx) => ({
       id: idx + 100,
       timestamp: new Date(baseMs + idx * 1000).toISOString(),
       level: 'INFO',
@@ -558,8 +558,8 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
     }));
     seedSseLogs(seeded);
 
-    const newerIso = '2026-01-01T12:20:00.123456000Z';
-    const newerIsoLaterNs = '2026-01-01T12:20:00.123999000Z';
+    const newerIso = '2026-01-01T13:20:00.123456000Z';
+    const newerIsoLaterNs = '2026-01-01T13:20:00.123999000Z';
     installFetchRouter({
       'GET /api/logs': () => [
         {
@@ -570,21 +570,21 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
           message: 'evicted-older-backfill',
         },
         {
-          id: 702,
+          id: 2702,
           timestamp: newerIsoLaterNs,
           level: 'INFO',
           scope: 'sync',
           message: 'later-nanosecond',
         },
         {
-          id: 701,
+          id: 2701,
           timestamp: newerIso,
           level: 'INFO',
           scope: 'sync',
           message: 'same-ns-higher-id',
         },
         {
-          id: 700,
+          id: 2700,
           timestamp: newerIso,
           level: 'INFO',
           scope: 'sync',
@@ -613,8 +613,8 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
       await Promise.resolve();
     });
 
-    expect(result.current.logs).toHaveLength(500);
-    // Only the 3 newer entries survived the 500-entry slice (evicted-older-backfill was dropped)
+    expect(result.current.logs).toHaveLength(2000);
+    // Only the 3 newer entries survived the 2000-entry slice (evicted-older-backfill was dropped)
     expect(result.current.arrivalCount - initialArrivals).toBe(3);
     expect(result.current.logs.slice(-3).map((entry) => entry.message)).toEqual([
       'same-ns-lower-id',
@@ -860,9 +860,9 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
     });
     expect(rafCallbacks).toHaveLength(0);
 
-    // Emit 1250 messages while rAF is paused (simulating background tab)
+    // Emit 4250 messages while rAF is paused (exceeds MAX_PENDING_LOGS = 4000)
     act(() => {
-      for (let i = 1; i <= 1250; i += 1) {
+      for (let i = 1; i <= 4250; i += 1) {
         es.emitMessage({
           id: i,
           timestamp: '2026-01-01T12:00:00Z',
@@ -878,10 +878,10 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
       rafCallbacks.shift()?.(16);
     });
 
-    expect(result.current.logs).toHaveLength(500);
-    expect(result.current.logs[0].message).toBe('bg-event-751');
-    expect(result.current.logs[499].message).toBe('bg-event-1250');
-    expect(result.current.arrivalCount - initialArrivals).toBe(1250);
+    expect(result.current.logs).toHaveLength(2000);
+    expect(result.current.logs[0].message).toBe('bg-event-2251');
+    expect(result.current.logs[1999].message).toBe('bg-event-4250');
+    expect(result.current.arrivalCount - initialArrivals).toBe(4250);
 
     act(() => {
       syncSseConnection(false);

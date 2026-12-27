@@ -31,14 +31,33 @@ export function buildLogExportFilename(now: Date = new Date()): string {
   return `strmflow-logs-${stamp}.log`;
 }
 
+export interface LogScopeOption {
+  scope: string;
+  count: number;
+}
+
+export function collectActiveLogScopes(logs: DisplayLogEvent[]): LogScopeOption[] {
+  const counts = new Map<string, number>();
+  for (const log of logs) {
+    const key = (log.scope ?? '').trim();
+    if (!key) continue;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([scope, count]) => ({ scope, count }))
+    .sort((a, b) => b.count - a.count || a.scope.localeCompare(b.scope));
+}
+
 export function filterLiveLogs(
   logs: DisplayLogEvent[],
   level: string,
   keyword: string,
-  newestFirst: boolean
+  newestFirst: boolean,
+  scope: string = 'ALL'
 ): DisplayLogEvent[] {
   const targetLevel = (level || 'ALL').toUpperCase();
   const q = (keyword ?? '').trim().toLowerCase();
+  const normalizedScope = (scope ?? 'ALL').trim();
   const arr = logs.filter((l) => {
     const normalized = (l.level ?? '').toUpperCase();
     if (targetLevel !== 'ALL') {
@@ -47,6 +66,9 @@ export function filterLiveLogs(
       } else if (normalized !== targetLevel) {
         return false;
       }
+    }
+    if (normalizedScope && normalizedScope !== 'ALL' && (l.scope ?? '') !== normalizedScope) {
+      return false;
     }
     if (
       q &&

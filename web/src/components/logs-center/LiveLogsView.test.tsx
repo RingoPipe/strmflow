@@ -360,4 +360,68 @@ describe('LiveLogsView', () => {
     expect(await screen.findByRole('button', { name: '确认清空' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '取消' }));
   });
+
+  it('filters by module scope via dropdown and row badge click, and resets restrictive level filter when enabling Debug mode', async () => {
+    const user = userEvent.setup();
+    installFetchRouter({
+      'GET /api/logs/level': () => ({
+        effective_level: 'info',
+        configured_level: 'info',
+        overridden: false,
+      }),
+      'PUT /api/logs/level': () => ({
+        effective_level: 'debug',
+        configured_level: 'debug',
+        overridden: false,
+      }),
+    });
+
+    seedSseLogs([
+      {
+        id: 1,
+        timestamp: '2026-01-02T10:00:00Z',
+        level: 'INFO',
+        scope: 'MediaCatalog',
+        message: 'catalog updated',
+      },
+      {
+        id: 2,
+        timestamp: '2026-01-02T10:00:01Z',
+        level: 'DEBUG',
+        scope: 'TMDB',
+        message: 'tmdb season fetched',
+      },
+      {
+        id: 3,
+        timestamp: '2026-01-02T10:00:02Z',
+        level: 'ERROR',
+        scope: 'Emby',
+        message: 'emby timeout',
+      },
+    ]);
+
+    renderLiveLogs();
+
+    const scopeSelect = screen.getByLabelText('按模块筛选') as HTMLSelectElement;
+    await user.selectOptions(scopeSelect, 'MediaCatalog');
+    expect(screen.getByText('1 条')).toBeInTheDocument();
+    expect(screen.getByText('catalog updated')).toBeInTheDocument();
+
+    // Clicking active [MediaCatalog] pill toggles filter back to ALL
+    await user.click(screen.getByRole('button', { name: '[MediaCatalog]' }));
+    expect(scopeSelect.value).toBe('ALL');
+    expect(screen.getByText('3 条')).toBeInTheDocument();
+
+    // Restrict level to ERROR, then enable Debug mode -> level resets to ALL so DEBUG log becomes visible
+    const levelSelect = screen.getByLabelText('按日志级别筛选') as HTMLSelectElement;
+    await user.selectOptions(levelSelect, 'ERROR');
+    expect(screen.getByText('1 条')).toBeInTheDocument();
+
+    const debugBtn = await screen.findByRole('button', { name: /Debug/ });
+    await user.click(debugBtn);
+    await waitFor(() => {
+      expect(levelSelect.value).toBe('ALL');
+    });
+    expect(screen.getByText('tmdb season fetched')).toBeInTheDocument();
+  });
 });
