@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { LogsCenterPanel } from './LogsCenterPanel';
 import { ConfirmProvider } from './ui/ConfirmDialog';
 import { seedSseLogs, syncSseConnection } from '../stores/sseLogStore';
-import { MAX_LOG_ENTRIES } from '../stores/sse-log/types';
 import { getToasts } from '../stores/toastStore';
 import { MockEventSource } from '../test/setup';
 import { installFetchRouter } from '../test/fixtures';
@@ -360,15 +359,16 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     expect(screen.getByText('暂无日志')).toBeInTheDocument();
   });
 
-  it('keeps auto-scrolling at the ring buffer cap and renders WCAG AA text-slate-400 timestamps', async () => {
+  it('keeps auto-scrolling at the 2000-entry ring buffer cap and renders WCAG AA text-slate-400 timestamps', async () => {
     const user = userEvent.setup();
     syncSseConnection(true);
     const es = MockEventSource.instances[MockEventSource.instances.length - 1];
 
-    const baseMs = Date.parse('2026-01-01T12:00:00Z');
-    const initialLogs = Array.from({ length: MAX_LOG_ENTRIES }, (_, i) => ({
+    const initialLogs = Array.from({ length: 2000 }, (_, i) => ({
       id: i + 1,
-      timestamp: new Date(baseMs + i * 1000).toISOString(),
+      timestamp: `2026-01-01T12:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(
+        i % 60
+      ).padStart(2, '0')}Z`,
       level: 'INFO',
       scope: 'sync',
       message: `ring-buffer-entry-${i + 1}`,
@@ -398,20 +398,20 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     Object.defineProperty(logRegion, 'clientHeight', { configurable: true, value: 480 });
     Object.defineProperty(logRegion, 'scrollTop', { configurable: true, writable: true, value: 0 });
 
-    // Emit an event past MAX_LOG_ENTRIES: ring buffer stays capped, auto-scroll must still pin to bottom
+    // Emit 2001st event: ring buffer stays at 2000 entries, auto-scroll must still pin to bottom
     act(() => {
       es.emitMessage({
-        id: MAX_LOG_ENTRIES + 1,
-        timestamp: new Date(baseMs + MAX_LOG_ENTRIES * 1000).toISOString(),
+        id: 2001,
+        timestamp: '2026-01-01T12:40:01Z',
         level: 'INFO',
         scope: 'sync',
-        message: `ring-buffer-entry-${MAX_LOG_ENTRIES + 1}`,
+        message: 'ring-buffer-entry-2001',
       });
     });
 
     await waitFor(() => {
       expect(logRegion.scrollTop).toBe(13000);
     });
-    expect(screen.getByText(`${MAX_LOG_ENTRIES} 条`)).toBeInTheDocument();
+    expect(screen.getByText('2000 条')).toBeInTheDocument();
   });
 });
