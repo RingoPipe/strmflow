@@ -1,7 +1,7 @@
 use super::super::types::{TmdbEpisodeInfo, TmdbSeasonBrief, TmdbTvSummary};
 use super::client::{
     is_tmdb_series_ended, read_cached_json, tmdb_get_json_with_base, ttl_for_ended,
-    write_cached_json, TmdbSeasonFetchParams, TMDB_API_BASE,
+    write_cached_json, write_fail_sentinel, TmdbSeasonFetchParams, TMDB_API_BASE,
 };
 use crate::db::Database;
 use anyhow::Result;
@@ -35,6 +35,7 @@ pub(super) async fn fetch_tv_details_cached_with_base(
     let path = format!("/3/tv/{}", tmdb_id);
     let query = vec![("language", "zh-CN".to_string())];
     let Some(body) = tmdb_get_json_with_base(http, api_base, api_key, &path, &query).await else {
+        write_fail_sentinel(db, &cache_key).await;
         return Ok(None);
     };
     let seasons = body
@@ -193,6 +194,7 @@ pub(super) async fn fetch_tv_season_cached_with_base(
     let Some(body) =
         tmdb_get_json_with_base(http, params.api_base, params.api_key, &path, &query).await
     else {
+        write_fail_sentinel(db, &cache_key).await;
         return Ok(None);
     };
     let eps = body

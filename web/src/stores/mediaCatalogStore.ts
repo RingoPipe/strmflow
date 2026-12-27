@@ -18,12 +18,14 @@ export {
   ensureMediaMigrationTasks,
   invalidateMediaTaskCache,
   loadMediaCatalog,
+  pollMediaCatalog,
   selectMediaDstTask,
   selectMediaSrcTask,
   setMediaFilter,
   setMediaSearch,
   setMediaSubTab,
   setPosterWallDensity,
+  updateCatalogCardInStore,
 } from './media-catalog/catalogActions';
 export { loadMediaMigrationRules, setMediaMigrationRules } from './media-catalog/rulesActions';
 export { getMediaCatalogState, resetMediaCatalogStore } from './media-catalog/state';

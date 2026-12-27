@@ -93,6 +93,7 @@ pub struct BangumiSubjectDetail {
     pub id: i64,
     pub name: String,
     pub name_cn: String,
+    pub platform: String,
     pub date: String,
     pub poster_url: String,
     pub total_episodes: u32,

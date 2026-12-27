@@ -14,7 +14,7 @@ export function RulePreviewModal({ report, onClose }: RulePreviewModalProps) {
     <Modal
       open={report !== null}
       title={`模拟演练结果：${report?.rule_name ?? ''}`}
-      widthCls="max-w-lg"
+      widthCls="max-w-xl"
       onClose={onClose}
       footer={
         <button
@@ -50,11 +50,11 @@ export function RulePreviewModal({ report, onClose }: RulePreviewModalProps) {
               当前暂无满足完结与多版本齐集条件的条目
             </div>
           ) : (
-            <ul className="divide-y divide-border-subtle rounded-xl border border-border-default bg-surface-subtle/40">
+            <ul className="divide-y divide-border-subtle rounded-xl border border-border-default bg-surface-subtle/40 overflow-hidden">
               {candidates.map((c) => (
-                <li key={c.item_key} className="px-3 py-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="font-medium text-ink-primary truncate">{c.title}</span>
+                <li key={c.item_key} className="px-3 py-2.5 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="font-medium text-ink-primary break-words">{c.title}</span>
                     {c.requires_approval && (
                       <span className="shrink-0 rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning">
                         降级审批
@@ -66,7 +66,11 @@ export function RulePreviewModal({ report, onClose }: RulePreviewModalProps) {
                       </span>
                     )}
                   </div>
-                  <span className="shrink-0 text-ink-muted">{c.summary}</span>
+                  {c.summary && (
+                    <div className="text-[11px] leading-relaxed text-ink-muted break-words">
+                      {c.summary}
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

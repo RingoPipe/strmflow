@@ -1,10 +1,14 @@
 use super::super::types::{BangumiEpisodeInfo, BangumiSubjectDetail};
-use super::client::{read_cached_json, write_cached_json, BGM_USER_AGENT};
+use super::client::{
+    build_bangumi_rel_cache_key, build_bangumi_subject_cache_key, read_cached_json,
+    write_cached_json, BGM_USER_AGENT,
+};
 use super::cover::fetch_bangumi_cover_bytes;
 use super::search::{
     build_bangumi_search_cache_key, search_anime_cached_with_base,
     search_anime_with_hints_cached_with_base,
 };
+use super::seasons::map_bangumi_chain_to_seasons;
 use super::subject::{
     fetch_subject_and_episodes_cached_with_base, resolve_bangumi_season_subjects_cached_with_base,
 };
@@ -17,7 +21,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -321,18 +325,19 @@ async fn bangumi_cover_bytes_handles_invalid_id_cache_hit_and_empty_poster() {
         poster_url: "   ".to_string(),
         ..Default::default()
     };
+    let key_88 = build_bangumi_subject_cache_key(88);
     write_cached_json(
         &db,
-        "bgm:subject:88".to_string(),
-        &empty_poster_detail,
+        key_88.clone(),
+        &Some(empty_poster_detail.clone()),
         3600,
     )
     .await;
     assert_eq!(
-        read_cached_json::<BangumiSubjectDetail>(&db, "bgm:subject:88", false)
+        read_cached_json::<Option<BangumiSubjectDetail>>(&db, &key_88, false)
             .await
             .expect("read cache"),
-        Some(empty_poster_detail)
+        Some(Some(empty_poster_detail))
     );
     assert!(fetch_bangumi_cover_bytes(&dispatcher, &db, &http, 88)
         .await
@@ -414,15 +419,21 @@ async fn resolve_bangumi_season_subjects_follows_sequel_chain_and_skips_ova() {
 
     let app = Router::new()
         .route(
-            "/v0/subjects/:id/relations",
+            "/v0/subjects/:id/subjects",
             get(|Path(id): Path<i64>| async move {
                 match id {
                     100 => Json(json!([
-                        { "id": 150, "type": 2, "relation": "续集", "name": "Test OVA", "name_cn": "测试 OVA" },
+                        { "id": 150, "type": 2, "relation": "续集", "name": "Test OVA", "name_cn": "测试 外传" },
                         { "id": 200, "type": 2, "relation": "续集", "name": "Test Season 2", "name_cn": "测试 第二季" }
                     ])),
                     200 => Json(json!([
-                        { "id": 300, "type": 2, "relation": "续集", "name": "SPY Season 3", "name_cn": "间谍 第三季" }
+                        { "id": 250, "type": 2, "relation": "续集", "name": "Test Movie", "name_cn": "剧场版 测试" }
+                    ])),
+                    250 => Json(json!([
+                        { "id": 300, "type": 2, "relation": "续集", "name": "Test Season 3", "name_cn": "测试 第三季" }
+                    ])),
+                    300 => Json(json!([
+                        { "id": 301, "type": 2, "relation": "续集", "name": "Test Season 3 Part 2", "name_cn": "测试 第三季 第2部分" }
                     ])),
                     _ => Json(json!([])),
                 }
@@ -434,11 +445,19 @@ async fn resolve_bangumi_season_subjects_follows_sequel_chain_and_skips_ova() {
                 match id {
                     200 => (
                         StatusCode::OK,
-                        Json(json!({ "name": "Test Season 2", "date": "2025-04-01", "eps": 12 })),
+                        Json(json!({ "name": "Test Season 2", "name_cn": "测试 第二季", "platform": "TV", "date": "2025-04-01", "eps": 12 })),
+                    ),
+                    250 => (
+                        StatusCode::OK,
+                        Json(json!({ "name": "Test Movie", "name_cn": "剧场版 测试", "platform": "剧场版", "date": "2025-10-01", "eps": 1 })),
                     ),
                     300 => (
                         StatusCode::OK,
-                        Json(json!({ "name": "SPY Season 3", "date": "2026-01-01", "eps": 12 })),
+                        Json(json!({ "name": "Test Season 3", "name_cn": "测试 第三季", "platform": "TV", "date": "2026-10-01", "eps": 12 })),
+                    ),
+                    301 => (
+                        StatusCode::OK,
+                        Json(json!({ "name": "Test Season 3 Part 2", "name_cn": "测试 第三季 第2部分", "platform": "TV", "date": "2027-04-01", "eps": 12 })),
                     ),
                     _ => (StatusCode::NOT_FOUND, Json(json!({}))),
                 }
@@ -448,11 +467,11 @@ async fn resolve_bangumi_season_subjects_follows_sequel_chain_and_skips_ova() {
             "/v0/episodes",
             get(|Query(q): Query<HashMap<String, String>>| async move {
                 let sid = q.get("subject_id").map(String::as_str).unwrap_or("");
-                Json(json!({
-                    "data": [
-                        { "ep": 1, "sort": 1, "name": format!("S-{} E1", sid), "airdate": "2025-04-01" }
-                    ]
-                }))
+                let air = if sid == "301" { "2027-04-01" } else { "2026-10-01" };
+                let data: Vec<Value> = (1..=12)
+                    .map(|ep| json!({ "ep": ep, "sort": ep, "name": format!("S-{} E{}", sid, ep), "airdate": air }))
+                    .collect();
+                Json(json!({ "total": 12, "data": data }))
             }),
         );
     let (base, server) = spawn_mock_server(app).await;
@@ -460,16 +479,129 @@ async fn resolve_bangumi_season_subjects_follows_sequel_chain_and_skips_ova() {
     let root = BangumiSubjectDetail {
         id: 100,
         name: "Test Season 1".to_string(),
+        platform: "TV".to_string(),
         total_episodes: 12,
         ..Default::default()
     };
-    let map =
-        resolve_bangumi_season_subjects_cached_with_base(&db, &http, &base, root, 4, false).await;
+    let local_max = BTreeMap::from([(1, 12), (2, 12), (3, 12)]);
+    let map = resolve_bangumi_season_subjects_cached_with_base(
+        &db, &http, &base, root, &local_max, false,
+    )
+    .await;
     assert_eq!(map.keys().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
     assert_eq!(map[&2].id, 200);
+    // Season 3 traversed through Movie bridge (250) and merged Season 3 Part 2 (301) -> 24 eps total
     assert_eq!(map[&3].id, 300);
+    assert_eq!(map[&3].total_episodes, 24);
+    assert_eq!(map[&3].episodes.len(), 24);
+    assert_eq!(map[&3].episodes.last().map(|e| e.ep), Some(24));
+    assert_eq!(
+        map[&3].episodes.last().map(|e| e.airdate.as_str()),
+        Some("2027-04-01")
+    );
+    // Relation v2 cache key was populated
+    assert_eq!(
+        read_cached_json::<Option<i64>>(&db, &build_bangumi_rel_cache_key(100), false)
+            .await
+            .expect("rel cached"),
+        Some(Some(200))
+    );
 
     server.abort();
+}
+
+#[test]
+fn map_bangumi_chain_handles_bookworm_ova_bridge_mushoku_rezero_and_chitose_split_parts() {
+    let mk = |id: i64, name_cn: &str, platform: &str, eps: u32| BangumiSubjectDetail {
+        id,
+        name: name_cn.to_string(),
+        name_cn: name_cn.to_string(),
+        platform: platform.to_string(),
+        total_episodes: eps,
+        episodes: (1..=eps)
+            .map(|ep| BangumiEpisodeInfo {
+                sort: ep,
+                ep,
+                name: format!("E{}", ep),
+                airdate: "2025-01-01".to_string(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+
+    // 1. Bookworm: S1 -> OVA 外传 (skipped) -> 第二季 -> 第三季 -> 领主的养女 -> TBA(0 eps)
+    let bookworm = map_bangumi_chain_to_seasons(
+        vec![
+            mk(276788, "小书痴的下克上", "TV", 14),
+            mk(296129, "小书痴的下克上 外传", "OVA", 1),
+            mk(295884, "小书痴的下克上 第二季", "TV", 12),
+            mk(310263, "小书痴的下克上 第三季", "TV", 10),
+            mk(469104, "小书痴的下克上 领主的养女", "TV", 24),
+            mk(709656, "小书痴的下克上 贵族院", "TV", 0),
+        ],
+        &BTreeMap::from([(1, 14), (2, 12), (3, 10), (4, 24)]),
+    );
+    assert_eq!(
+        bookworm.keys().copied().collect::<Vec<_>>(),
+        vec![1, 2, 3, 4]
+    );
+    assert_eq!(bookworm[&1].total_episodes, 14);
+    assert_eq!(bookworm[&2].total_episodes, 12);
+    assert_eq!(bookworm[&3].total_episodes, 10);
+    assert_eq!(bookworm[&4].total_episodes, 24);
+
+    // 2. Mushoku Tensei: S1(11)+第2部分(12)=23, S2(13)+第二季 第2部分(12)=25, S3(14)
+    let mushoku = map_bangumi_chain_to_seasons(
+        vec![
+            mk(277554, "无职转生", "TV", 11),
+            mk(325585, "无职转生 第2部分", "TV", 12),
+            mk(373247, "无职转生 第二季", "TV", 13),
+            mk(444557, "无职转生 第二季 第2部分", "TV", 12),
+            mk(501963, "无职转生 第三季", "TV", 14),
+        ],
+        &BTreeMap::from([(1, 23), (2, 24), (3, 14)]),
+    );
+    assert_eq!(mushoku.keys().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
+    assert_eq!(mushoku[&1].total_episodes, 23);
+    assert_eq!(mushoku[&2].total_episodes, 25);
+    assert_eq!(mushoku[&3].total_episodes, 14);
+
+    // 3. Re:Zero: S1(25), S2(13+12=25), S3 袭击篇(8)+反击篇(8)=16, S4 丧失篇(11)+夺还篇(8)=19
+    let rezero = map_bangumi_chain_to_seasons(
+        vec![
+            mk(140001, "Re：从零开始的异世界生活", "TV", 25),
+            mk(278826, "Re：从零开始的异世界生活 第二季", "TV", 13),
+            mk(316247, "Re：从零开始的异世界生活 第二季 后半部分", "TV", 12),
+            mk(425998, "Re：从零开始的异世界生活 第三季 袭击篇", "TV", 8),
+            mk(510728, "Re：从零开始的异世界生活 第三季 反击篇", "TV", 8),
+            mk(547888, "Re：从零开始的异世界生活 第四季 丧失篇", "TV", 11),
+            mk(633836, "Re：从零开始的异世界生活 第四季 夺还篇", "TV", 8),
+        ],
+        &BTreeMap::from([(1, 25), (2, 25), (3, 16), (4, 19)]),
+    );
+    assert_eq!(rezero.keys().copied().collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+    assert_eq!(rezero[&1].total_episodes, 25);
+    assert_eq!(rezero[&2].total_episodes, 25);
+    assert_eq!(rezero[&3].total_episodes, 16);
+    assert_eq!(rezero[&4].total_episodes, 19);
+
+    // 4. Chitose / Lulutolily: S1(13) -> 第2部分(11) with no 第二季 ahead & local S1=13, S2=11 => maps to S1 & S2
+    let chitose = map_bangumi_chain_to_seasons(
+        vec![
+            mk(507634, "弹珠汽水瓶里的千岁同学", "TV", 13),
+            mk(584847, "弹珠汽水瓶里的千岁同学 第2部分", "TV", 11),
+        ],
+        &BTreeMap::from([(1, 13), (2, 11)]),
+    );
+    assert_eq!(chitose.keys().copied().collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(chitose[&1].total_episodes, 13);
+    assert_eq!(chitose[&2].total_episodes, 11);
+
+    // 5. Search cache key normalizes trailing "(2024)" identically on read and write
+    assert_eq!(
+        build_bangumi_search_cache_key("乱马½ (2024)", "らんま½", Some(2024)),
+        build_bangumi_search_cache_key("乱马1/2", "らんま1/2 (2024)", Some(2024))
+    );
 }
 
 #[tokio::test]

@@ -10,8 +10,18 @@ use std::time::Duration;
 
 pub(super) const TMDB_API_BASE: &str = "https://api.themoviedb.org";
 pub(super) const SEARCH_TTL_SECS: i64 = 24 * 3600;
+pub(super) const TMDB_ERROR_COOLDOWN_SECS: i64 = 5 * 60;
 const AIRING_TTL_SECS: i64 = 6 * 3600;
 const ENDED_TTL_SECS: i64 = 7 * 24 * 3600;
+
+pub fn build_tmdb_fail_sentinel_key(cache_key: &str) -> String {
+    format!("tmdb:fail:{}", cache_key)
+}
+
+pub(super) async fn write_fail_sentinel(db: &Database, cache_key: &str) {
+    let sentinel = build_tmdb_fail_sentinel_key(cache_key);
+    write_cached_json(db, &sentinel, "tmdb", &true, TMDB_ERROR_COOLDOWN_SECS).await;
+}
 
 pub(super) struct TmdbSeasonFetchParams<'a> {
     pub(super) api_base: &'a str,
