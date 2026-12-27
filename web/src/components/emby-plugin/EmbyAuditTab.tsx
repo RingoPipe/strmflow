@@ -14,7 +14,7 @@ import { MetaTag, MetricStrip, MetricStripCell, StatusDotLabel } from '../ui/Pre
 import { ScrollableTable } from '../ui/ScrollableTable';
 import { TabPanel, UnderlineTabs } from '../ui/UnderlineTabs';
 import {
-  btnDangerCls,
+  btnDangerToolbarCls,
   btnGhostCls,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -537,7 +537,7 @@ export function EmbyAuditTab({
                           '未入库孤儿 STRM'
                         )
                       }
-                      className={btnDangerCls}
+                      className={btnDangerToolbarCls}
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       清理全部孤儿 STRM
@@ -555,7 +555,7 @@ export function EmbyAuditTab({
                         '无效 STRM 文件'
                       )
                     }
-                    className={btnDangerCls}
+                    className={btnDangerToolbarCls}
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     清理无效 STRM

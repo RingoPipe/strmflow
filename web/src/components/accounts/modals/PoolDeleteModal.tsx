@@ -2,7 +2,7 @@ import { ArrowRight, Loader2, Trash2 } from 'lucide-react';
 import type { AccountPool } from '../../../types/accounts';
 import { FieldGroup } from '../../ui/FormControls';
 import { Modal } from '../../ui/Modal';
-import { btnDangerCls, btnSecondaryCls } from '../../ui/styles';
+import { btnDangerToolbarCls, btnSecondaryCls } from '../../ui/styles';
 
 export function PoolDeleteModal({
   open = true,
@@ -40,7 +40,7 @@ export function PoolDeleteModal({
             disabled={busy}
             aria-busy={busy || undefined}
             onClick={() => void onConfirm()}
-            className={btnDangerCls}
+            className={btnDangerToolbarCls}
           >
             {busy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -55,7 +55,7 @@ export function PoolDeleteModal({
       <div className="space-y-3 text-xs">
         <FieldGroup
           legend="删除后，绑定共享盘将回落到主账号，不影响云端文件。选择本地账号处理方式："
-          legendClassName="block w-full p-0 mb-3 text-slate-600 dark:text-zinc-300"
+          legendClassName="block w-full p-0 mb-3 text-ink-secondary"
         >
           <div className="space-y-2">
             <label className="flex items-start gap-2.5 rounded-lg border border-border-default p-2.5 cursor-pointer">
@@ -67,7 +67,7 @@ export function PoolDeleteModal({
                 className="mt-0.5"
               />
               <div>
-                <div className="font-medium text-slate-800 dark:text-zinc-100">
+                <div className="font-medium text-ink-primary">
                   仅删除号池分组（保留池内账号记录）
                 </div>
                 <div className="text-[11px] text-ink-muted">
@@ -84,7 +84,7 @@ export function PoolDeleteModal({
                 className="mt-0.5"
               />
               <div>
-                <div className="font-medium text-slate-800 dark:text-zinc-100">
+                <div className="font-medium text-ink-primary">
                   删除号池 + 同步删除池内本地 SA 记录（仅删本地，不动云端）
                 </div>
                 <div className="text-[11px] text-ink-muted">
@@ -106,7 +106,7 @@ export function PoolDeleteModal({
               onClose();
               onOpenFullCleanup(pool);
             }}
-            className="inline-flex items-center gap-1 rounded border border-control-border bg-surface-card px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-surface-subtle disabled:opacity-50"
+            className="inline-flex items-center gap-1 h-7 max-lg:min-h-[44px] rounded-md border border-control-border bg-surface-card px-2.5 text-[11px] leading-none font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-subtle disabled:opacity-50"
           >
             <span>打开云端与本地清理</span>
             <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

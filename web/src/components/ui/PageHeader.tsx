@@ -28,7 +28,7 @@ export function PageHeader({
             {title}
           </h1>
           {count !== undefined && (
-            <span className="inline-flex items-center rounded-full bg-surface-subtle border border-border-subtle px-2 py-0.5 font-mono text-[11.5px] leading-none text-ink-secondary tabular-nums">
+            <span className="inline-flex items-center rounded-full bg-surface-subtle border border-border-subtle px-2 py-0.5 text-[11.5px] leading-none text-ink-secondary tabular-nums">
               {count}
             </span>
           )}

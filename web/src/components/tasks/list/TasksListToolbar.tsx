@@ -28,14 +28,14 @@ export function TasksListToolbar() {
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
         <ToggleButtonGroup
           ariaLabel="按任务状态筛选"
-          className="inline-flex w-full sm:w-auto rounded-lg border border-border-default bg-surface-subtle p-0.5 text-xs"
+          className="inline-flex items-center w-full sm:w-auto lg:h-9 rounded-lg border border-border-default bg-surface-subtle p-[3px] text-xs"
         >
           {statusOptions.map((s) => (
             <ToggleButton
               key={s.key}
               pressed={statusFilter === s.key}
               onClick={() => onStatusFilterChange(s.key)}
-              className={`flex-1 sm:flex-initial rounded-[6px] px-2.5 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 font-medium transition-[color,background-color,box-shadow] duration-150 tabular-nums ${
+              className={`flex-1 sm:flex-initial inline-flex items-center justify-center rounded-[5px] px-2.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-full leading-none font-medium transition-[color,background-color,box-shadow] duration-150 tabular-nums ${
                 statusFilter === s.key
                   ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
                   : 'text-ink-secondary hover:text-ink-primary'
@@ -50,7 +50,7 @@ export function TasksListToolbar() {
           label="按网盘筛选"
           value={driveFilter}
           onChange={(e) => onDriveFilterChange(e.target.value)}
-          className={`${selectInlineCls} lg:h-8 w-full sm:w-40 lg:text-xs`}
+          className={`${selectInlineCls} w-full sm:w-40 lg:text-xs`}
         >
           <option value="">全部网盘</option>
           {drives.map((d) => (

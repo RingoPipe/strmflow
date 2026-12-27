@@ -63,7 +63,7 @@ export function MetricStripCell({
         {topRight && <span className="shrink-0">{topRight}</span>}
       </div>
       <div className="mt-1.5 flex items-center justify-between gap-2 min-w-0">
-        <div className="flex items-baseline gap-1.5 min-w-0 font-mono tabular-nums">
+        <div className="flex items-baseline gap-1.5 min-w-0 tabular-nums">
           <span className="text-[19px] leading-none font-semibold tracking-[-0.03em] text-ink-primary">
             {value}
           </span>

@@ -5,7 +5,7 @@ import type { SyncTask } from '../../../types/tasks';
 import type { WorkflowNode } from '../../../types/workflows';
 import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
 import { IconButton } from '../../ui/IconButton';
-import { btnGhostCls, inputCls, selectCls } from '../../ui/styles';
+import { btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
 import { CRON_PRESETS } from './inspectorHelpers';
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
@@ -119,14 +119,18 @@ export function TriggerConfigEditor({
             }
             extraClassName="mt-2 text-[11px] text-ink-muted"
           >
-            <div className="flex gap-1">
+            <div className="flex items-center gap-1.5">
               <FieldInput
                 readOnly
                 value={webhookUrl}
                 className={`${inputCls} font-mono text-[11px] bg-surface-subtle`}
               />
               {visibleWebhookToken && (
-                <IconButton label="复制触发地址" onClick={onCopyWebhook} className={btnGhostCls}>
+                <IconButton
+                  label="复制触发地址"
+                  onClick={onCopyWebhook}
+                  className={`${btnSecondaryCls} px-2.5`}
+                >
                   <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 </IconButton>
               )}
@@ -134,7 +138,7 @@ export function TriggerConfigEditor({
                 label="重置 Webhook 密钥"
                 disabled={rotatingToken}
                 onClick={onRotateWebhookToken}
-                className={btnGhostCls}
+                className={`${btnSecondaryCls} px-2.5`}
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${rotatingToken ? 'animate-spin' : ''}`}

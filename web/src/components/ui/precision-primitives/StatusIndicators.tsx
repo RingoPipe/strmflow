@@ -10,7 +10,7 @@ export function MetaTag({ children, className = '', title }: MetaTagProps) {
   return (
     <span
       title={title}
-      className={`inline-flex items-center gap-1 rounded-[5px] border border-border-default bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] leading-[15px] text-ink-secondary whitespace-nowrap tabular-nums ${className}`.trim()}
+      className={`inline-flex items-center gap-1 rounded-[5px] border border-border-default bg-surface-subtle px-1.5 py-0.5 text-[11px] leading-[15px] text-ink-secondary whitespace-nowrap tabular-nums ${className}`.trim()}
     >
       {children}
     </span>

@@ -46,7 +46,7 @@ export function DrivesPanel({
   useSubPageTitle(DRIVE_SUB_TAB_LABELS[ctrl.subTab] ?? null);
 
   return (
-    <div className="space-y-5">
+    <div className="max-w-[1440px] mx-auto w-full space-y-5">
       <PageHeader
         title="网盘与目录树"
         count={drives.length}

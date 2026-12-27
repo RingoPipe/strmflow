@@ -70,7 +70,7 @@ export const AppHeader = memo(function AppHeader({
               type="button"
               aria-haspopup="dialog"
               onClick={onOpenApprovalsModal}
-              className="relative inline-flex items-center justify-center gap-1 sm:gap-1.5 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-full border border-border-warning bg-surface-warning px-2 sm:px-3 text-xs leading-none font-medium text-ink-warning hover:bg-surface-warning-hover active:scale-[0.98] transition-[background-color,transform] duration-150"
+              className="relative inline-flex items-center justify-center gap-1 sm:gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-full border border-border-warning bg-surface-warning px-2.5 sm:px-3 text-xs leading-none font-medium text-ink-warning hover:bg-surface-warning-hover active:scale-[0.98] transition-[background-color,transform] duration-150"
             >
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="sr-only sm:not-sr-only">待办审批</span>{' '}
@@ -91,7 +91,7 @@ export const AppHeader = memo(function AppHeader({
               aria-haspopup="dialog"
               onClick={onOpenCommandPalette}
               aria-keyshortcuts="Meta+K Control+K"
-              className="inline-flex items-center justify-center sm:justify-between gap-2 sm:gap-4 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2 sm:px-2.5 text-xs leading-none text-ink-muted hover:text-ink-primary active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150"
+              className="inline-flex items-center justify-center sm:justify-between gap-2 sm:gap-4 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2.5 text-xs leading-none text-ink-muted hover:text-ink-primary active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Search className="h-3.5 w-3.5" aria-hidden="true" />

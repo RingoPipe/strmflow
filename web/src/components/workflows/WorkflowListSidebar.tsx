@@ -38,7 +38,7 @@ export function WorkflowListSidebar({
       className="w-full lg:w-64 flex-1 min-h-0 shrink-0 flex flex-col rounded-xl border border-border-subtle bg-surface-sidebar overflow-hidden"
     >
       <div className="p-3 border-b border-border-subtle flex items-center justify-between gap-2">
-        <h2 id={headingId} className="text-xs font-semibold text-ink-primary">
+        <h2 id={headingId} className="text-xs font-semibold text-ink-primary tabular-nums">
           {showSkeleton ? '工作流列表' : `工作流列表 (${workflows.length})`}
         </h2>
         <div className="flex items-center gap-1.5 lg:gap-1">
@@ -48,9 +48,9 @@ export function WorkflowListSidebar({
             aria-expanded={showTemplates}
             aria-controls={showTemplates ? templatesId : undefined}
             onClick={onToggleTemplates}
-            className="inline-flex items-center justify-center gap-1 rounded-md border border-border-default px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs lg:text-[11px] text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
+            className="inline-flex items-center justify-center gap-1 rounded-md border border-control-border bg-surface-card px-2.5 lg:px-2 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-6 text-xs lg:text-[11px] leading-none text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
           >
-            <LayoutTemplate className="h-3 w-3 text-ink-muted" aria-hidden="true" /> 模板
+            <LayoutTemplate className="h-3 w-3 text-ink-muted shrink-0" aria-hidden="true" /> 模板
           </button>
           <button
             type="button"

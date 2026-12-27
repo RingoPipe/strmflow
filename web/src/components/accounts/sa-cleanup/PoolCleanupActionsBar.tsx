@@ -1,6 +1,6 @@
 import { CheckCircle2, Loader2, ShieldOff } from 'lucide-react';
 import type { SaCleanupReport } from '../../../types/accounts';
-import { btnDangerCls, btnSecondaryCls } from '../../ui/styles';
+import { btnDangerToolbarCls, btnSecondaryCls } from '../../ui/styles';
 import type { SaCleanupBusyMode } from './types';
 
 interface PoolCleanupActionsBarProps {
@@ -36,7 +36,7 @@ export function PoolCleanupActionsBar({
         <span
           role="status"
           aria-live="polite"
-          className="inline-flex items-center gap-1.5 h-7 rounded-md border border-border-success bg-surface-success px-3 text-xs font-semibold text-ink-success"
+          className="inline-flex items-center gap-1.5 h-9 rounded-lg border border-border-success bg-surface-success px-3 text-xs leading-none font-semibold text-ink-success tabular-nums"
         >
           <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
           本次清理已执行完毕 ({report.total_executed}/{report.total_matched})
@@ -47,7 +47,7 @@ export function PoolCleanupActionsBar({
           disabled={Boolean(busy) || !report || !report.dry_run || report.total_matched === 0}
           aria-busy={busy === 'execute' || undefined}
           onClick={() => void onConfirmExecute()}
-          className={btnDangerCls}
+          className={btnDangerToolbarCls}
         >
           {busy === 'execute' ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

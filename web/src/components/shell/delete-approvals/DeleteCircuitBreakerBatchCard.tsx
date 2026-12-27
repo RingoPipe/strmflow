@@ -1,5 +1,5 @@
 import type { PendingApprovalBatch } from '../../../types/tasks';
-import { btnDangerCls, btnPrimaryCls } from '../../ui/styles';
+import { btnDangerToolbarCls, btnPrimaryCls } from '../../ui/styles';
 import {
   buildPendingDeletePaths,
   formatBreakerDisplay,
@@ -87,7 +87,7 @@ export function DeleteCircuitBreakerBatchCard({
             type="button"
             disabled={batchLocked}
             onClick={() => void onReject(batch)}
-            className={btnDangerCls}
+            className={btnDangerToolbarCls}
           >
             忽略
           </button>

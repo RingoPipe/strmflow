@@ -1,7 +1,7 @@
 import type { OutboundWebhookConfig, WebhookFormat } from '../../../types/config';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../../ui/FormControls';
 import { SecretInput } from '../../ui/SecretInput';
-import { btnDangerCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
+import { btnDangerToolbarCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
 import { parseWebhookTimeoutSeconds } from '../helpers';
 import { WEBHOOK_FORMAT_OPTIONS, getSecretFieldCopy, type UpdateOutboundWebhook } from './types';
 
@@ -68,7 +68,9 @@ export function WebhookBasicFieldsSection({
                   clear_secret: !item.clear_secret,
                 })
               }
-              className={`${item.clear_secret ? btnDangerCls : btnSecondaryCls} whitespace-nowrap`}
+              className={`${
+                item.clear_secret ? btnDangerToolbarCls : btnSecondaryCls
+              } whitespace-nowrap`}
             >
               {secretCopy.clearButtonLabel}
             </button>

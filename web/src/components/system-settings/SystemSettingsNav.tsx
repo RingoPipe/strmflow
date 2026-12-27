@@ -36,7 +36,7 @@ export function SystemSettingsNav({
   return (
     <nav
       aria-label="系统设置分组"
-      className="rounded-lg border border-border-subtle bg-surface-sidebar p-1.5 flex lg:flex-col gap-1 lg:gap-0.5 overflow-x-auto lg:overflow-x-visible sf-no-scrollbar max-w-full"
+      className="rounded-xl border border-border-subtle bg-surface-sidebar p-1.5 flex lg:flex-col gap-1 lg:gap-0.5 overflow-x-auto lg:overflow-x-visible sf-no-scrollbar max-w-full"
     >
       {SETTINGS_SECTIONS.map((s, idx) => (
         <button

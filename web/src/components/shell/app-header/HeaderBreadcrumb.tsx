@@ -30,7 +30,7 @@ export const HeaderBreadcrumb = memo(function HeaderBreadcrumb({
         aria-expanded={mobileNavOpen}
         aria-controls="mobile-nav-drawer"
         onClick={onOpenMobileNav}
-        className="lg:hidden inline-flex items-center justify-center h-10 w-10 sm:h-11 sm:w-11 -ml-1 rounded-xl text-ink-secondary hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:scale-95 transition-all duration-150 shrink-0"
+        className="lg:hidden inline-flex items-center justify-center h-11 w-11 -ml-1.5 rounded-xl text-ink-secondary hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:scale-95 transition-all duration-150 shrink-0"
       >
         <Menu className="h-5 w-5" aria-hidden="true" />
       </button>
