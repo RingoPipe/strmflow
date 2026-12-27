@@ -529,7 +529,7 @@ fn map_bangumi_chain_handles_bookworm_ova_bridge_mushoku_rezero_and_chitose_spli
         ..Default::default()
     };
 
-    // 1. Bookworm: S1 -> OVA 外传 (skipped) -> 第二季 -> 第三季 -> 领主的养女 -> TBA(0 eps)
+    // Bookworm: S1 -> OVA 外传 (skipped) -> 第二季 -> 第三季 -> 领主的养女 -> TBA(0 eps)
     let bookworm = map_bangumi_chain_to_seasons(
         vec![
             mk(276788, "小书痴的下克上", "TV", 14),
@@ -550,7 +550,7 @@ fn map_bangumi_chain_handles_bookworm_ova_bridge_mushoku_rezero_and_chitose_spli
     assert_eq!(bookworm[&3].total_episodes, 10);
     assert_eq!(bookworm[&4].total_episodes, 24);
 
-    // 2. Mushoku Tensei: S1(11)+第2部分(12)=23, S2(13)+第二季 第2部分(12)=25, S3(14)
+    // Mushoku Tensei: S1(11)+第2部分(12)=23, S2(13)+第二季 第2部分(12)=25, S3(14)
     let mushoku = map_bangumi_chain_to_seasons(
         vec![
             mk(277554, "无职转生", "TV", 11),
@@ -566,7 +566,7 @@ fn map_bangumi_chain_handles_bookworm_ova_bridge_mushoku_rezero_and_chitose_spli
     assert_eq!(mushoku[&2].total_episodes, 25);
     assert_eq!(mushoku[&3].total_episodes, 14);
 
-    // 3. Re:Zero: S1(25), S2(13+12=25), S3 袭击篇(8)+反击篇(8)=16, S4 丧失篇(11)+夺还篇(8)=19
+    // Re:Zero: S1(25), S2(13+12=25), S3 袭击篇(8)+反击篇(8)=16, S4 丧失篇(11)+夺还篇(8)=19
     let rezero = map_bangumi_chain_to_seasons(
         vec![
             mk(140001, "Re：从零开始的异世界生活", "TV", 25),
@@ -585,7 +585,7 @@ fn map_bangumi_chain_handles_bookworm_ova_bridge_mushoku_rezero_and_chitose_spli
     assert_eq!(rezero[&3].total_episodes, 16);
     assert_eq!(rezero[&4].total_episodes, 19);
 
-    // 4. Chitose / Lulutolily: S1(13) -> 第2部分(11) with no 第二季 ahead & local S1=13, S2=11 => maps to S1 & S2
+    // Chitose / Lulutolily: S1(13) -> 第2部分(11) with no 第二季 ahead & local S1=13, S2=11 => maps to S1 & S2
     let chitose = map_bangumi_chain_to_seasons(
         vec![
             mk(507634, "弹珠汽水瓶里的千岁同学", "TV", 13),
@@ -597,7 +597,7 @@ fn map_bangumi_chain_handles_bookworm_ova_bridge_mushoku_rezero_and_chitose_spli
     assert_eq!(chitose[&1].total_episodes, 13);
     assert_eq!(chitose[&2].total_episodes, 11);
 
-    // 5. Search cache key normalizes trailing "(2024)" identically on read and write
+    // Search cache key normalizes trailing "(2024)" identically on read and write
     assert_eq!(
         build_bangumi_search_cache_key("乱马½ (2024)", "らんま½", Some(2024)),
         build_bangumi_search_cache_key("乱马1/2", "らんま1/2 (2024)", Some(2024))

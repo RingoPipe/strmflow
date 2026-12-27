@@ -1881,7 +1881,7 @@ fn test_pure_bangumi_multi_season_completion_and_no_enrich_loop() {
 fn test_pure_tmdb_multi_season_default_eg_and_fail_sentinel() {
     use crate::integrations::media_meta::{TmdbEpisodeInfo, TmdbSeasonBrief};
 
-    // 1. TmdbDefault queues missing season details and marks S1 ended while S2 airing
+    // TmdbDefault queues missing season details and marks S1 ended while S2 airing
     let entry_tanmoshi =
         make_multi_season_test_entry("侦探已死", &[(1, 12), (2, 12)], Some(117061));
     let mut tmdb_cache = HashMap::new();
@@ -1988,7 +1988,7 @@ fn test_pure_tmdb_bundled_default_eg_selection_and_fail_sentinel() {
         TmdbEpisodeGroupSeason, TmdbEpisodeInfo, TmdbSeasonBrief,
     };
 
-    // 1. Bundled TMDB default S1=36 vs local S1=12 auto-selects Seasons episode group
+    // Bundled TMDB default S1=36 vs local S1=12 auto-selects Seasons episode group
     let entry_ranma_s1 = make_multi_season_test_entry("乱马½", &[(1, 12)], Some(259140));
     let mut ranma_cache = HashMap::new();
     insert_fresh_cache_entry(
@@ -2054,7 +2054,7 @@ fn test_pure_tmdb_bundled_default_eg_selection_and_fail_sentinel() {
     assert_eq!(ranma_card.expected_episodes, 12);
     assert!(ranma_card.any_season_ended);
 
-    // 3. TMDB failure sentinel suppresses repeated background enrichment
+    // TMDB failure sentinel suppresses repeated background enrichment
     let entry_fail = make_multi_season_test_entry("FailShow", &[(1, 12)], Some(999999));
     let mut fail_cache = HashMap::new();
     insert_fresh_cache_entry(&mut fail_cache, "tmdb:fail:tmdb:tv:999999", "true".into());
