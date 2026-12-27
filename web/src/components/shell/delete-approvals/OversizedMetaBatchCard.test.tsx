@@ -97,5 +97,48 @@ describe('OversizedMetaBatchCard', () => {
 
     expect(screen.getByText('后台执行中')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '后台执行中...' })).toBeDisabled();
+
+    const partialBatch = makeApproval({
+      id: 'meta-partial',
+      kind: 'oversized_meta',
+      task_name: 'PartialMeta',
+      reason: '发现 2 个超大元数据',
+      oversized_meta_items: [
+        {
+          item_key: 'k-1',
+          rel_path: 'Show/ep1.mka',
+          dst_path: '/strm/Show/ep1.mka',
+          file_size: 1024 * 1024,
+          limit_mb: 100,
+        },
+        {
+          item_key: 'k-2',
+          rel_path: 'Show/ep2.mka',
+          dst_path: '/strm/Show/ep2.mka',
+          file_size: 2 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+    });
+
+    rerender(
+      <OversizedMetaBatchCard
+        batch={partialBatch}
+        selectedMap={{ 'k-1': true }}
+        isBusy={false}
+        batchRunning={false}
+        batchLocked={false}
+        onToggleItem={onToggleItem}
+        onSetBatchAll={onSetBatchAll}
+        onApproveSelected={onApproveSelected}
+        onRejectAll={onRejectAll}
+        onMute={onMute}
+      />
+    );
+
+    const selectAllCheckbox = screen.getByLabelText('全选 (2 项)') as HTMLInputElement;
+    expect(selectAllCheckbox.checked).toBe(false);
+    expect(selectAllCheckbox.indeterminate).toBe(true);
+    expect(screen.getByText(/已选 1 项 · 1\.0 MB/)).toHaveAttribute('aria-live', 'polite');
   });
 });

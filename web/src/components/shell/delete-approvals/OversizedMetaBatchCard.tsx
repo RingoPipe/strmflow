@@ -32,6 +32,7 @@ export function OversizedMetaBatchCard({
     .filter((it) => Boolean(selectedMap[it.item_key]))
     .map((it) => it.item_key);
   const allSelected = items.length > 0 && selectedKeys.length === items.length;
+  const someSelected = selectedKeys.length > 0 && !allSelected;
   const selectedBytes = items
     .filter((it) => Boolean(selectedMap[it.item_key]))
     .reduce((acc, it) => acc + Math.max(0, it.file_size), 0);
@@ -94,6 +95,11 @@ export function OversizedMetaBatchCard({
           <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 border-b border-border-default bg-surface-subtle/60 text-[11px]">
             <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-ink-secondary">
               <input
+                ref={(el) => {
+                  if (el) {
+                    el.indeterminate = someSelected;
+                  }
+                }}
                 type="checkbox"
                 disabled={batchLocked}
                 checked={allSelected}
@@ -111,7 +117,7 @@ export function OversizedMetaBatchCard({
               </span>
             </label>
             {selectedKeys.length > 0 && (
-              <span className="font-mono text-ink-muted">
+              <span aria-live="polite" aria-atomic="true" className="font-mono text-ink-muted">
                 已选 {selectedKeys.length} 项 · {formatByteSize(selectedBytes)}
               </span>
             )}

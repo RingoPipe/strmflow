@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { authApi } from '../../../api/auth';
@@ -65,6 +65,17 @@ export const SidebarHeader = memo(function SidebarHeader({
   onNavigate,
   onSelectTab,
 }: SidebarHeaderProps) {
+  const openSettingsTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (openSettingsTimerRef.current !== null) {
+        window.clearTimeout(openSettingsTimerRef.current);
+        openSettingsTimerRef.current = null;
+      }
+    };
+  }, []);
+
   return (
     <div className="h-[50px] shrink-0 px-4 border-b border-border-subtle flex items-center justify-between">
       <div className="flex items-center gap-2.5">
@@ -77,7 +88,11 @@ export const SidebarHeader = memo(function SidebarHeader({
         <SidebarVersionBadge
           onOpenUpdateSettings={() => {
             onNavigate('settings');
-            window.setTimeout(() => {
+            if (openSettingsTimerRef.current !== null) {
+              window.clearTimeout(openSettingsTimerRef.current);
+            }
+            openSettingsTimerRef.current = window.setTimeout(() => {
+              openSettingsTimerRef.current = null;
               window.dispatchEvent(
                 new CustomEvent('strmflow:open-settings-section', { detail: 'update' })
               );

@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useVisibilityPolling } from '../../hooks/useVisibilityPolling';
 import { getHasActiveJobs, pollActiveJobs } from '../../stores/activeJobsStore';
 import {
@@ -22,8 +22,22 @@ interface UseSessionPollingOptions {
 }
 
 export function useSessionPolling({ activeTab, enabled }: UseSessionPollingOptions): void {
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const handleCompletedJobs = useCallback((completedKinds: string[]) => {
-    void refreshDomains(domainsForCompletedJobs(completedKinds));
+    if (!mountedRef.current || !enabledRef.current) return;
+    const domains = domainsForCompletedJobs(completedKinds);
+    if (domains.length === 0) return;
+    void refreshDomains(domains);
   }, []);
 
   const handleJobPoll = useCallback(

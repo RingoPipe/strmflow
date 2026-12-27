@@ -10,6 +10,7 @@ interface BootstrapErrorCardProps {
 
 export function BootstrapErrorCard({ error, bootstrapping, onRetry }: BootstrapErrorCardProps) {
   const titleId = useId();
+  const normalizedError = error?.trim() || '未能从后端获取应用配置，请稍后重试';
 
   return (
     <section
@@ -31,10 +32,16 @@ export function BootstrapErrorCard({ error, bootstrapping, onRetry }: BootstrapE
         </div>
       </div>
       <div className="rounded-lg border border-border-danger/70 bg-surface-danger/70 px-3 py-2 text-xs font-mono text-ink-danger break-words">
-        {error}
+        {normalizedError}
       </div>
       <div className="flex items-center justify-end gap-2">
-        <button type="button" disabled={bootstrapping} onClick={onRetry} className={btnPrimaryCls}>
+        <button
+          type="button"
+          disabled={bootstrapping}
+          aria-busy={bootstrapping || undefined}
+          onClick={onRetry}
+          className={btnPrimaryCls}
+        >
           <RefreshCw
             className={`h-3.5 w-3.5 ${bootstrapping ? 'animate-spin' : ''}`}
             aria-hidden="true"

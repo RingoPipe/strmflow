@@ -103,6 +103,7 @@ export function MediaMigrationBatchCard({
           <button
             type="button"
             disabled={batchLocked}
+            aria-pressed={allSelected}
             onClick={() => onSetBatchAll(batch.id, allKeys, !allSelected)}
             className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink-primary disabled:opacity-50"
           >

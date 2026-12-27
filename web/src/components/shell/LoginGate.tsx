@@ -17,6 +17,8 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const mountedRef = useRef(true);
+  const userInputRef = useRef<HTMLInputElement>(null);
+  const passInputRef = useRef<HTMLInputElement>(null);
   const loginUserId = useId();
   const loginPassId = useId();
   const loginErrId = useId();
@@ -27,6 +29,15 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!loginErr || submitting) return;
+    if (!loginUser.trim()) {
+      userInputRef.current?.focus();
+    } else {
+      passInputRef.current?.focus();
+    }
+  }, [loginErr, submitting, loginUser]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,6 +81,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
           <div
             id={loginErrId}
             role="alert"
+            aria-live="assertive"
             className="rounded-lg border border-border-danger bg-surface-danger px-3 py-2 text-xs text-ink-danger"
           >
             {loginErr}
@@ -84,12 +96,14 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
               用户名
             </label>
             <input
+              ref={userInputRef}
               id={loginUserId}
               value={loginUser}
               onChange={(e) => setLoginUser(e.target.value)}
               placeholder="用户名"
               autoComplete="username"
               disabled={submitting}
+              aria-required="true"
               aria-invalid={Boolean(loginErr)}
               aria-describedby={loginErr ? loginErrId : undefined}
               className={inputCls}
@@ -103,6 +117,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
               密码
             </label>
             <input
+              ref={passInputRef}
               id={loginPassId}
               type="password"
               value={loginPass}
@@ -110,6 +125,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
               placeholder="密码"
               autoComplete="current-password"
               disabled={submitting}
+              aria-required="true"
               aria-invalid={Boolean(loginErr)}
               aria-describedby={loginErr ? loginErrId : undefined}
               className={inputCls}

@@ -12,9 +12,28 @@ interface PanelErrorBoundaryProps {
   children: React.ReactNode;
 }
 
+const DEFAULT_PANEL_ERROR_MESSAGE = '模块渲染或资源加载发生未预期异常';
+
+function normalizeBoundaryErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message.trim() || DEFAULT_PANEL_ERROR_MESSAGE;
+  }
+  if (typeof error === 'string') {
+    return error.trim() || DEFAULT_PANEL_ERROR_MESSAGE;
+  }
+  if (error && typeof error === 'object' && 'message' in error) {
+    const candidate = (error as { message?: unknown }).message;
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return DEFAULT_PANEL_ERROR_MESSAGE;
+}
+
 interface PanelErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+  prevActiveTab: ModuleTabKey;
 }
 
 export class PanelErrorBoundary extends React.Component<
@@ -23,15 +42,25 @@ export class PanelErrorBoundary extends React.Component<
 > {
   constructor(props: PanelErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false, errorMessage: '', prevActiveTab: props.activeTab };
   }
 
-  static getDerivedStateFromError(error: unknown): PanelErrorBoundaryState {
-    const msg =
-      error instanceof Error
-        ? error.message || '模块渲染或资源加载发生未预期异常'
-        : String(error || '模块渲染或资源加载发生未预期异常');
-    return { hasError: true, errorMessage: msg };
+  static getDerivedStateFromError(error: unknown): Partial<PanelErrorBoundaryState> {
+    return { hasError: true, errorMessage: normalizeBoundaryErrorMessage(error) };
+  }
+
+  static getDerivedStateFromProps(
+    props: PanelErrorBoundaryProps,
+    state: PanelErrorBoundaryState
+  ): Partial<PanelErrorBoundaryState> | null {
+    if (props.activeTab !== state.prevActiveTab) {
+      return {
+        prevActiveTab: props.activeTab,
+        hasError: false,
+        errorMessage: '',
+      };
+    }
+    return null;
   }
 
   componentDidCatch(error: unknown, info: React.ErrorInfo): void {
@@ -40,11 +69,19 @@ export class PanelErrorBoundary extends React.Component<
       error,
       info.componentStack
     );
-    this.props.onError?.();
+    try {
+      this.props.onError?.();
+    } catch {
+      // Isolate boundary hook failures so the fallback UI always renders.
+    }
   }
 
   handleRetry = () => {
-    this.props.onRetry?.();
+    try {
+      this.props.onRetry?.();
+    } catch {
+      // Isolate retry hook failures so boundary state can still recover.
+    }
     this.setState({ hasError: false, errorMessage: '' });
   };
 
@@ -62,6 +99,7 @@ export class PanelErrorBoundary extends React.Component<
     }
 
     const titleId = `panel-error-title-${this.props.activeTab}`;
+    const panelLabel = this.props.panelLabel?.trim() || '当前模块';
 
     return (
       <div className="flex min-h-[60vh] items-center justify-center py-8 animate-view-enter">
@@ -76,7 +114,7 @@ export class PanelErrorBoundary extends React.Component<
             </div>
             <div className="min-w-0">
               <h2 id={titleId} className="text-[15px] font-bold leading-snug text-ink-primary">
-                {this.props.panelLabel} 加载失败
+                {panelLabel} 加载失败
               </h2>
               <p className="mt-1 text-[13px] leading-relaxed text-ink-muted">
                 该模块在渲染或加载资源时发生异常。左侧导航与其他功能仍可正常使用。

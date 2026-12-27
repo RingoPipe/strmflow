@@ -60,5 +60,5 @@ const PANEL_LOADERS_BY_TAB: Record<ModuleTabKey, { reset: () => void }> = {
 };
 
 export function resetPanelLoader(tab: ModuleTabKey): void {
-  PANEL_LOADERS_BY_TAB[tab].reset();
+  PANEL_LOADERS_BY_TAB[tab]?.reset();
 }
