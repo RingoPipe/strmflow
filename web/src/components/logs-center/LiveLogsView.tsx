@@ -45,9 +45,7 @@ export function LiveLogsView() {
     (nextLevel: string) => {
       const normalized = nextLevel.toLowerCase();
       if (normalized === 'debug' || normalized === 'trace') {
-        setLevel((prev) =>
-          prev !== 'ALL' && prev !== 'DEBUG' && prev !== 'TRACE' ? 'ALL' : prev
-        );
+        setLevel((prev) => (prev !== 'ALL' && prev !== 'DEBUG' && prev !== 'TRACE' ? 'ALL' : prev));
       }
       void changeRuntimeLogLevel(nextLevel);
     },
