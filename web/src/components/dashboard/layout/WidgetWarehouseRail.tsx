@@ -97,8 +97,11 @@ export function WidgetWarehouseRail({
                         </div>
 
                         {isPlaced ? (
-                          <span className="shrink-0 inline-flex items-center gap-0.5 rounded-md bg-surface-subtle px-2 py-1 text-[11px] font-medium text-ink-muted">
-                            <Check className="h-3 w-3 text-ink-success" aria-hidden="true" />
+                          <span className="shrink-0 inline-flex items-center justify-center gap-1 h-7 rounded-lg bg-surface-subtle px-2 text-[11px] leading-none font-medium text-ink-muted">
+                            <Check
+                              className="h-3 w-3 shrink-0 text-ink-success"
+                              aria-hidden="true"
+                            />
                             <span>已添加</span>
                           </span>
                         ) : (
@@ -107,9 +110,9 @@ export function WidgetWarehouseRail({
                             onPointerDown={(e) => e.stopPropagation()}
                             onClick={() => onAddWidget(meta.type)}
                             aria-label={`添加组件 ${meta.name}`}
-                            className="shrink-0 inline-flex items-center gap-1 rounded-md border border-control-border bg-surface-card hover:bg-surface-subtle hover:border-control-border-hover px-2 py-1 max-lg:min-h-[44px] max-lg:px-3 text-[11.5px] font-medium text-ink-primary transition-colors"
+                            className="shrink-0 inline-flex items-center justify-center gap-1 h-7 max-lg:h-11 rounded-lg border border-control-border bg-surface-card hover:bg-surface-subtle hover:border-control-border-hover px-2.5 max-lg:px-3 text-[11.5px] leading-none font-medium text-ink-primary transition-colors"
                           >
-                            <Plus className="h-3 w-3" aria-hidden="true" />
+                            <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
                             <span>添加</span>
                           </button>
                         )}

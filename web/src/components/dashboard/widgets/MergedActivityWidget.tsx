@@ -117,16 +117,16 @@ export const MergedActivityWidget = memo(function MergedActivityWidget({
           <div
             role="group"
             aria-label="筛选媒体变更类型"
-            className="relative inline-flex items-center rounded-lg border border-border-default bg-surface-subtle p-0.5"
+            className="relative inline-flex items-center h-7 rounded-lg border border-border-default bg-surface-subtle p-[2px]"
           >
             {indicator && (
               <span
                 aria-hidden="true"
                 style={{
                   width: `${indicator.width}px`,
-                  transform: `translate3d(${indicator.left - 2}px, 0, 0)`,
+                  transform: `translate3d(${indicator.left}px, 0, 0)`,
                 }}
-                className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-[6px] bg-surface-card dark:bg-surface-elevated shadow-card transition-[transform,width] duration-200 ease-[var(--ease-spring)]"
+                className="pointer-events-none absolute top-[2px] bottom-[2px] left-0 rounded-[6px] bg-surface-card dark:bg-surface-elevated shadow-card transition-[transform,width] duration-200 ease-[var(--ease-spring)]"
               />
             )}
             {tabOptions.map((opt) => {
@@ -140,7 +140,7 @@ export const MergedActivityWidget = memo(function MergedActivityWidget({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setTab(opt.value)}
-                  className={`relative z-10 inline-flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition-colors duration-150 whitespace-nowrap ${
+                  className={`relative z-10 inline-flex items-center justify-center gap-1 h-full rounded-[6px] px-2 text-[11.5px] leading-none font-medium transition-colors duration-150 whitespace-nowrap ${
                     active
                       ? indicator
                         ? 'text-ink-primary'
@@ -149,7 +149,9 @@ export const MergedActivityWidget = memo(function MergedActivityWidget({
                   }`}
                 >
                   <span>{opt.label}</span>
-                  <span className="text-[10.5px] text-ink-muted tabular-nums">{opt.badge}</span>
+                  <span className="text-[10.5px] leading-none text-ink-muted tabular-nums">
+                    {opt.badge}
+                  </span>
                 </button>
               );
             })}

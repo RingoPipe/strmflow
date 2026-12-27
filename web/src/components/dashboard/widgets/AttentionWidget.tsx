@@ -39,7 +39,7 @@ export const AttentionWidget = memo(function AttentionWidget({
       aria-labelledby={headingId}
       className="surface-card rounded-2xl border border-border-default overflow-hidden h-full flex flex-col"
     >
-      <div className="px-4 py-2.5 border-b border-border-subtle flex items-center justify-between gap-2">
+      <div className="px-4 py-3 border-b border-border-subtle flex items-center justify-between gap-2">
         <h2 id={headingId} className="text-[12.5px] font-medium text-ink-secondary">
           需要处理
         </h2>

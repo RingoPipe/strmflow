@@ -267,7 +267,7 @@ export function DashboardPanel({
             data-testid="dashboard-fluid-canvas"
             className={
               isMobilePreviewFrame
-                ? 'max-w-[390px] mx-auto w-full rounded-[24px] border border-border-strong bg-surface-canvas p-3.5 shadow-card space-y-4'
+                ? 'max-w-[390px] mx-auto w-full rounded-[28px] border border-border-strong bg-surface-canvas p-3 shadow-card space-y-4'
                 : 'space-y-4'
             }
           >

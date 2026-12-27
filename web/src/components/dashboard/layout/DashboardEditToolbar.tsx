@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
@@ -16,15 +16,7 @@ import type {
 } from '../../../types/dashboardLayout';
 import { CopyButton } from '../../ui/CopyButton';
 import { Modal } from '../../ui/Modal';
-import { SegmentedControl } from '../../ui/SegmentedControl';
-import {
-  btnDangerCls,
-  btnGhostCls,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  selectCompactCls,
-  textareaCls,
-} from '../../ui/styles';
+import { btnPrimaryCls, btnSecondaryCls, textareaCls } from '../../ui/styles';
 import { DASHBOARD_PRESET_LIST } from './layoutPresets';
 import { parseDashboardLayoutJson } from './layoutStorage';
 
@@ -41,6 +33,18 @@ export interface DashboardEditToolbarProps {
   onImportLayout: (layout: DashboardLayoutConfig) => void;
   getExportJson: () => string;
 }
+
+const TOOLBAR_CONTROL_BASE =
+  'inline-flex items-center justify-center gap-1.5 h-8 max-lg:h-11 rounded-lg text-xs leading-none font-medium transition-[color,background-color,border-color,transform] duration-150 shrink-0';
+
+const TOOLBAR_GHOST_BTN = `${TOOLBAR_CONTROL_BASE} border border-control-border bg-surface-card hover:bg-surface-subtle hover:border-control-border-hover text-ink-secondary hover:text-ink-primary active:scale-[0.98] px-2.5`;
+
+const TOOLBAR_DANGER_BTN = `${TOOLBAR_CONTROL_BASE} border border-border-danger bg-surface-danger hover:bg-surface-danger-hover text-ink-danger focus-visible:outline-focus-ring-danger active:scale-[0.98] px-2.5`;
+
+const TOOLBAR_PRIMARY_BTN = `${TOOLBAR_CONTROL_BASE} border sf-btn-primary active:scale-[0.98] px-3`;
+
+const TOOLBAR_SELECT_CLS =
+  'h-8 max-lg:h-11 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 text-xs max-lg:text-base leading-none text-ink-primary focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150 shrink-0';
 
 export function DashboardEditToolbar({
   isEditing,
@@ -59,6 +63,27 @@ export function DashboardEditToolbar({
   const [jsonText, setJsonText] = useState('');
   const [importError, setImportError] = useState('');
   const [selectedPreset, setSelectedPreset] = useState<string>('');
+  const profileBtnRefs = useRef<Partial<Record<DashboardDeviceProfile, HTMLButtonElement | null>>>(
+    {}
+  );
+  const [profileIndicator, setProfileIndicator] = useState<{ left: number; width: number } | null>(
+    null
+  );
+
+  useLayoutEffect(() => {
+    if (!isEditing) return;
+    const activeBtn = profileBtnRefs.current[activeProfile];
+    if (!activeBtn) return;
+    const nextLeft = activeBtn.offsetLeft;
+    const nextWidth = activeBtn.offsetWidth;
+    if (nextWidth > 0) {
+      setProfileIndicator((prev) =>
+        prev && prev.left === nextLeft && prev.width === nextWidth
+          ? prev
+          : { left: nextLeft, width: nextWidth }
+      );
+    }
+  }, [activeProfile, isEditing]);
 
   const openIoModal = () => {
     setJsonText(getExportJson());
@@ -81,7 +106,7 @@ export function DashboardEditToolbar({
   if (!isEditing) {
     return (
       <button type="button" onClick={onEnterEdit} className={btnSecondaryCls}>
-        <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>自定义布局</span>
       </button>
     );
@@ -90,32 +115,51 @@ export function DashboardEditToolbar({
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <SegmentedControl
-          size="xs"
-          ariaLabel="选择正在编排的终端视图"
-          value={activeProfile}
-          onChange={onChangeProfile}
-          options={[
-            {
-              value: 'desktop',
-              label: (
-                <span className="inline-flex items-center gap-1">
-                  <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>桌面端</span>
-                </span>
-              ),
-            },
-            {
-              value: 'mobile',
-              label: (
-                <span className="inline-flex items-center gap-1">
-                  <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>手机端</span>
-                </span>
-              ),
-            },
-          ]}
-        />
+        <div
+          role="group"
+          aria-label="选择正在编排的终端视图"
+          className="relative inline-flex items-center h-8 max-lg:h-11 rounded-lg border border-border-default bg-surface-subtle p-[3px] shrink-0"
+        >
+          {profileIndicator && (
+            <span
+              aria-hidden="true"
+              style={{
+                width: `${profileIndicator.width}px`,
+                transform: `translate3d(${profileIndicator.left}px, 0, 0)`,
+              }}
+              className="pointer-events-none absolute top-[3px] bottom-[3px] left-0 rounded-[5px] bg-surface-card dark:bg-surface-elevated shadow-card transition-[transform,width] duration-200 ease-[var(--ease-spring)]"
+            />
+          )}
+          {(
+            [
+              { value: 'desktop', label: '桌面端', Icon: Monitor },
+              { value: 'mobile', label: '手机端', Icon: Smartphone },
+            ] as const
+          ).map(({ value, label, Icon }) => {
+            const active = activeProfile === value;
+            return (
+              <button
+                key={value}
+                ref={(el) => {
+                  profileBtnRefs.current[value] = el;
+                }}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onChangeProfile(value)}
+                className={`relative z-10 inline-flex items-center justify-center gap-1.5 h-full rounded-[5px] px-2.5 text-xs leading-none font-medium whitespace-nowrap transition-colors duration-150 ${
+                  active
+                    ? profileIndicator
+                      ? 'text-ink-primary'
+                      : 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
 
         <select
           aria-label="套用布局预设"
@@ -127,7 +171,7 @@ export function DashboardEditToolbar({
               setSelectedPreset('');
             }
           }}
-          className={selectCompactCls}
+          className={TOOLBAR_SELECT_CLS}
         >
           <option value="">套用预设…</option>
           {DASHBOARD_PRESET_LIST.map((preset) => (
@@ -137,23 +181,23 @@ export function DashboardEditToolbar({
           ))}
         </select>
 
-        <button type="button" onClick={onSyncMobileFromDesktop} className={btnGhostCls}>
-          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+        <button type="button" onClick={onSyncMobileFromDesktop} className={TOOLBAR_GHOST_BTN}>
+          <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>同步到手机端</span>
         </button>
 
-        <button type="button" onClick={openIoModal} className={btnGhostCls}>
-          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+        <button type="button" onClick={openIoModal} className={TOOLBAR_GHOST_BTN}>
+          <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>导入/导出</span>
         </button>
 
-        <button type="button" onClick={onClearActiveProfile} className={btnDangerCls}>
-          <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+        <button type="button" onClick={onClearActiveProfile} className={TOOLBAR_DANGER_BTN}>
+          <Eraser className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>清空画布</span>
         </button>
 
-        <button type="button" onClick={onSaveAndExit} className={btnPrimaryCls}>
-          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+        <button type="button" onClick={onSaveAndExit} className={TOOLBAR_PRIMARY_BTN}>
+          <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{isDirty ? '保存布局' : '完成编排'}</span>
         </button>
       </div>
