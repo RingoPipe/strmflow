@@ -893,3 +893,82 @@ async fn test_download_batch_pauses_and_resumes_via_job_control() {
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert_eq!(std::fs::read_to_string(&dst).unwrap(), "<nfo>paused</nfo>");
 }
+
+#[tokio::test]
+async fn test_download_batch_bounded_concurrency_and_ordered_results_with_many_items() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("meta_many.db")).unwrap();
+    let hub = GoogleDriveHub::new("", 20.0).unwrap();
+    let pipeline = MetadataTransferPipeline::new(hub, db);
+
+    let mount_root = tmp.path().join("mount");
+    let dst_root = tmp.path().join("dst");
+    std::fs::create_dir_all(&mount_root).unwrap();
+
+    let total_items = 24usize;
+    let max_conc = 3usize;
+    let mut items = Vec::with_capacity(total_items);
+    for i in 0..total_items {
+        let name = format!("ep_{i:02}.nfo");
+        std::fs::write(mount_root.join(&name), format!("<nfo>{i}</nfo>")).unwrap();
+        let dst = dst_root.join(&name);
+        items.push(MetaDownloadItem {
+            node: sample_node(&format!("id_{i}"), &name),
+            full_cp: format!("/Drive/{name}"),
+            rel_path: name,
+            dst: dst.clone(),
+            dst_display: dst.to_string_lossy().to_string(),
+            local_mount_root: mount_root.to_string_lossy().to_string(),
+            use_local_mount: true,
+            is_overwrite: false,
+        });
+    }
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let active_r = Arc::clone(&active);
+    let peak_r = Arc::clone(&peak);
+    let resolver = Arc::new(move |p: &Path| {
+        let cur = active_r.fetch_add(1, Ordering::SeqCst) + 1;
+        peak_r.fetch_max(cur, Ordering::SeqCst);
+        let res = Ok(p.to_path_buf());
+        active_r.fetch_sub(1, Ordering::SeqCst);
+        res
+    });
+
+    let read_pool = MetaReadPool {
+        accounts: Arc::new(Vec::new()),
+        pool_key: "pool_many".into(),
+        strategy: PoolScheduleStrategy::RoundRobin,
+        cooldown_base_secs: 5,
+    };
+
+    let outcome = pipeline
+        .download_batch(
+            items,
+            &read_pool,
+            MetaDownloadOptions {
+                drive_id: "drv_test".into(),
+                concurrency: max_conc,
+                control: None,
+                stream_to_path: false,
+                local_mount_resolver: Some(resolver),
+                on_rate_limit_backoff: None,
+                on_progress: None,
+            },
+        )
+        .await;
+
+    assert!(!outcome.was_cancelled);
+    assert_eq!(outcome.downloaded, total_items);
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert!(peak.load(Ordering::SeqCst) <= max_conc);
+    assert_eq!(outcome.succeeded_items.len(), total_items);
+    for (expected_idx, (idx, item)) in outcome.succeeded_items.iter().enumerate() {
+        assert_eq!(*idx, expected_idx);
+        assert_eq!(
+            std::fs::read_to_string(&item.dst).unwrap(),
+            format!("<nfo>{expected_idx}</nfo>")
+        );
+    }
+}

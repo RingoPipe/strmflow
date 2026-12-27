@@ -30,56 +30,62 @@ fn re_uniqueid_tmdb() -> &'static Regex {
 fn re_tmdbid_tag() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?is)<tmdbid>\s*(\d+)\s*</tmdbid>").expect("valid tmdbid tag regex")
+        Regex::new(r"(?is)<tmdbid\b[^>]*>\s*(\d+)\s*</tmdbid>").expect("valid tmdbid tag regex")
     })
 }
 
 fn re_title_tag() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?is)<title>(.*?)</title>").expect("valid title tag regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?is)<title\b[^>]*>(.*?)</title>").expect("valid title tag regex")
+    })
 }
 
 fn re_original_title_tag() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?is)<originaltitle>(.*?)</originaltitle>")
+        Regex::new(r"(?is)<originaltitle\b[^>]*>(.*?)</originaltitle>")
             .expect("valid originaltitle tag regex")
     })
 }
 
 fn re_year_tag() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?is)<year>(.*?)</year>").expect("valid year tag regex"))
+    RE.get_or_init(|| Regex::new(r"(?is)<year\b[^>]*>(.*?)</year>").expect("valid year tag regex"))
 }
 
 fn re_premiered_tag() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?is)<premiered>(.*?)</premiered>").expect("valid premiered tag regex")
+        Regex::new(r"(?is)<premiered\b[^>]*>(.*?)</premiered>").expect("valid premiered tag regex")
     })
 }
 
 fn re_status_tag() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?is)<status>(.*?)</status>").expect("valid status tag regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?is)<status\b[^>]*>(.*?)</status>").expect("valid status tag regex")
+    })
 }
 
 fn re_plot_tag() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?is)<plot>(.*?)</plot>").expect("valid plot tag regex"))
+    RE.get_or_init(|| Regex::new(r"(?is)<plot\b[^>]*>(.*?)</plot>").expect("valid plot tag regex"))
 }
 
 fn re_season_number_tag() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?is)<seasonnumber>(.*?)</seasonnumber>")
+        Regex::new(r"(?is)<seasonnumber\b[^>]*>(.*?)</seasonnumber>")
             .expect("valid seasonnumber tag regex")
     })
 }
 
 fn re_genre_tag() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?is)<genre>(.*?)</genre>").expect("valid genre tag regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?is)<genre\b[^>]*>(.*?)</genre>").expect("valid genre tag regex")
+    })
 }
 
 fn extract_tag_value(xml: &str, re: &Regex) -> String {
@@ -98,10 +104,16 @@ fn unescape_xml_entities(raw: &str) -> String {
     // Decode `&amp;` last so double-escaped entities like `&amp;lt;` become `&lt;` rather than `<`.
     trimmed
         .replace("&lt;", "<")
+        .replace("&#60;", "<")
         .replace("&gt;", ">")
+        .replace("&#62;", ">")
         .replace("&quot;", "\"")
+        .replace("&#34;", "\"")
         .replace("&apos;", "'")
         .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&#X27;", "'")
+        .replace("&#38;", "&")
         .replace("&amp;", "&")
 }
 
@@ -173,6 +185,9 @@ pub fn parse_nfo_str(xml: &str) -> ParsedNfoMetadata {
 pub fn parse_nfo_file(path: &Path) -> Option<ParsedNfoMetadata> {
     let io_path = to_windows_io_path(path);
     let file = std::fs::File::open(io_path.as_ref()).ok()?;
+    if !file.metadata().ok().is_some_and(|m| m.is_file()) {
+        return None;
+    }
     let mut buf = Vec::new();
     file.take(MAX_NFO_READ_BYTES as u64)
         .read_to_end(&mut buf)

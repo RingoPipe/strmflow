@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub fn parse_ext_set(raw: &str) -> HashSet<String> {
-    raw.split([';', '；', ',', ' '])
+    raw.split(|c: char| matches!(c, ';' | '；' | ',' | '，') || c.is_whitespace())
         .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim_start_matches('.').is_empty())
         .map(|s| {
             if s.starts_with('.') {
                 s
@@ -33,12 +33,20 @@ pub fn file_ext_lower(name: &str) -> String {
 /// Checks if a relative path belongs to a Blu-ray BDMV/VIDEO_TS raw disc fragment folder
 pub fn is_bdmv_or_dvd_fragment(rel_path: &str) -> bool {
     let norm = rel_path.replace('\\', "/").to_uppercase();
-    norm.contains("/BDMV/STREAM/")
-        || norm.contains("/BDMV/CLIPINF/")
-        || norm.contains("/BDMV/PLAYLIST/")
-        || norm.contains("/BDMV/BACKUP/")
-        || norm.starts_with("BDMV/STREAM/")
-        || norm.contains("/VIDEO_TS/")
+    const FRAGMENT_SEGMENTS: &[&str] = &[
+        "BDMV/STREAM/",
+        "BDMV/CLIPINF/",
+        "BDMV/PLAYLIST/",
+        "BDMV/BACKUP/",
+        "VIDEO_TS/",
+    ];
+    FRAGMENT_SEGMENTS.iter().any(|seg| {
+        norm.starts_with(seg)
+            || norm
+                .strip_prefix('/')
+                .is_some_and(|rest| rest.starts_with(seg))
+            || norm.contains(&format!("/{seg}"))
+    })
 }
 
 pub fn is_excluded_by_keywords(rel_path: &str, keywords: &[String]) -> bool {
@@ -46,5 +54,14 @@ pub fn is_excluded_by_keywords(rel_path: &str, keywords: &[String]) -> bool {
         return false;
     }
     let lower = rel_path.to_lowercase();
-    keywords.iter().any(|kw| lower.contains(kw))
+    keywords.iter().any(|kw| {
+        if kw.is_empty() {
+            return false;
+        }
+        if kw.chars().any(|c| c.is_uppercase()) {
+            lower.contains(&kw.to_lowercase())
+        } else {
+            lower.contains(kw)
+        }
+    })
 }

@@ -73,6 +73,9 @@ pub fn write_strm_if_changed(
             if meta.file_type().is_symlink() {
                 anyhow::bail!("拒绝写入符号链接目标 '{}'", strm_path.display());
             }
+            if !meta.file_type().is_file() {
+                anyhow::bail!("拒绝写入非常规文件目标 '{}'", strm_path.display());
+            }
             Some(meta)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

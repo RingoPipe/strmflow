@@ -1742,3 +1742,93 @@ async fn test_sync_hash_and_reconcile_error_paths() {
         AliveMetaDecision::OverwriteLocalFromCloud
     );
 }
+
+#[test]
+fn test_nfo_numeric_entities_attributes_and_directory_rejection() {
+    let xml = r#"<tvshow>
+        <uniqueid type="tmdb" default="true">98765</uniqueid>
+        <title lang="zh-CN"><![CDATA[孤独摇滚 &amp; 乐队]]></title>
+        <originaltitle lang="ja">ぼっち&#x27;ざ&#38;ろっく</originaltitle>
+        <year type="release">2022</year>
+        <plot><![CDATA[A &lt; B &amp; C]]></plot>
+        <genre id="1">动画 &amp; 音乐</genre>
+        <genre id="2">动画 &amp; 音乐</genre>
+    </tvshow>"#;
+    let parsed = parse_nfo_str(xml);
+    assert_eq!(parsed.tmdb_id, Some(98765));
+    assert_eq!(parsed.title, "孤独摇滚 & 乐队");
+    assert_eq!(parsed.plot, "A < B & C");
+    // Numeric character references decode properly alongside attributes.
+    assert_eq!(parsed.original_title, "ぼっち'ざ&ろっく");
+    assert_eq!(parsed.year, Some(2022));
+    assert_eq!(parsed.genres, vec!["动画 & 音乐"]);
+
+    // Directory path must return None without failing awkwardly.
+    let tmp = tempdir().unwrap();
+    assert!(parse_nfo_file(tmp.path()).is_none());
+}
+
+#[test]
+fn test_gc_tier5_preserves_season_prefixed_subdirectories() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let show = root.join("ShowSubdir");
+    let s1 = show.join("Season 1");
+    let s1_extras = show.join("season01-extras");
+    std::fs::create_dir_all(&s1).unwrap();
+    std::fs::create_dir_all(&s1_extras).unwrap();
+
+    let ep1 = s1.join("S01E01.strm");
+    let keep_s2 = show.join("Season 2");
+    std::fs::create_dir_all(&keep_s2).unwrap();
+    std::fs::write(keep_s2.join("S02E01.strm"), b"keep").unwrap();
+    std::fs::write(show.join("season01-poster.jpg"), b"poster").unwrap();
+    std::fs::write(s1_extras.join("bonus.mkv"), b"local-bonus").unwrap();
+    std::fs::write(&ep1, b"ep1").unwrap();
+    std::fs::remove_file(&ep1).unwrap();
+
+    gc_after_strm_deleted(root, &ep1, false, true, false).unwrap();
+    assert!(!show.join("season01-poster.jpg").exists());
+    assert!(s1_extras.exists());
+    assert!(s1_extras.join("bonus.mkv").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn test_folder_delete_and_gc_refuse_symlink_ancestor_escape() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("strm_root");
+    let outside = tmp.path().join("outside_secret");
+    let outside_sub = outside.join("Season 1");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside_sub).unwrap();
+    std::fs::write(outside_sub.join("E01.strm"), b"u").unwrap();
+    std::fs::write(outside_sub.join("poster.jpg"), b"keep").unwrap();
+    std::fs::write(outside.join("tvshow.nfo"), b"keep").unwrap();
+
+    let escape_link = root.join("linked_show");
+    symlink(&outside, &escape_link).unwrap();
+
+    // smart_delete_local_folder_subtree must refuse intermediate symlink ancestor.
+    let target_via_link = escape_link.join("Season 1");
+    let exts: HashSet<String> = [".nfo", ".jpg"].into_iter().map(String::from).collect();
+    let res = smart_delete_local_folder_subtree(&root, &target_via_link, &exts, false, true, false)
+        .unwrap();
+    assert!(!res.used_direct_fastpath);
+    assert_eq!(res.deleted_strm_count, 0);
+    assert!(outside_sub.join("E01.strm").exists());
+    assert!(outside_sub.join("poster.jpg").exists());
+
+    // gc_after_strm_deleted must refuse Tier 4/5 public asset cleanup via symlink ancestor.
+    let deleted_via_link = target_via_link.join("E01.strm");
+    std::fs::remove_file(&deleted_via_link).unwrap();
+    gc_after_strm_deleted(&root, &deleted_via_link, false, true, false).unwrap();
+    assert!(outside_sub.join("poster.jpg").exists());
+    assert!(outside.join("tvshow.nfo").exists());
+
+    // has_surviving_main_strm must not follow a symlinked root directory.
+    std::fs::write(outside_sub.join("E02.strm"), b"u").unwrap();
+    assert!(!has_surviving_main_strm(&escape_link));
+}

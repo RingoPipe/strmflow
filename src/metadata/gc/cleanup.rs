@@ -1,11 +1,53 @@
 use super::super::matcher::{
     is_subtitle_file, tracked_read_dir, FOLDER_PUBLIC_FILES, FOLDER_PUBLIC_SUBDIRS,
 };
+use crate::path_utils::{canonicalize_clean, path_strictly_within, to_windows_io_path};
 use anyhow::Result;
 use regex::Regex;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
+
+pub(super) fn is_safely_within_root(dir: &Path, strm_root: &Path) -> bool {
+    if dir.components().any(|c| matches!(c, Component::ParentDir))
+        || !path_strictly_within(dir, strm_root)
+    {
+        return false;
+    }
+    let Ok(rel) = dir.strip_prefix(strm_root) else {
+        return false;
+    };
+    let mut cur = strm_root.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(seg) => {
+                cur.push(seg);
+                let io_cur = to_windows_io_path(&cur);
+                match std::fs::symlink_metadata(io_cur.as_ref()) {
+                    Ok(meta) if meta.file_type().is_symlink() => return false,
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(_) => return false,
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    let Ok(canon_root) = canonicalize_clean(strm_root) else {
+        return false;
+    };
+    let io_dir = to_windows_io_path(dir);
+    if std::fs::symlink_metadata(io_dir.as_ref()).is_ok() {
+        let Ok(canon_dir) = canonicalize_clean(dir) else {
+            return false;
+        };
+        if !path_strictly_within(&canon_dir, &canon_root) {
+            return false;
+        }
+    }
+    true
+}
 
 pub(super) fn clean_folder_public_assets_from_entries(
     folder: &Path,
@@ -17,7 +59,9 @@ pub(super) fn clean_folder_public_assets_from_entries(
     removed_set: &mut HashSet<PathBuf>,
 ) -> Result<()> {
     for (p, fname, is_dir) in entries {
-        if removed_set.contains(p) || (!dry_run && !p.exists()) {
+        if removed_set.contains(p)
+            || (!dry_run && std::fs::symlink_metadata(to_windows_io_path(p).as_ref()).is_err())
+        {
             continue;
         }
         let name_lower = fname.to_lowercase();
@@ -46,7 +90,10 @@ pub(super) fn clean_folder_public_assets_from_entries(
         }
     }
 
-    if clean_empty_folder && !dry_run && std::fs::remove_dir(folder).is_ok() {
+    if clean_empty_folder
+        && !dry_run
+        && std::fs::remove_dir(to_windows_io_path(folder).as_ref()).is_ok()
+    {
         let folder_buf = folder.to_path_buf();
         if removed_set.insert(folder_buf.clone()) {
             removed.push(folder_buf);
@@ -63,7 +110,11 @@ pub(super) fn clean_folder_public_assets_dedup(
     removed: &mut Vec<PathBuf>,
     removed_set: &mut HashSet<PathBuf>,
 ) -> Result<()> {
-    if !folder.exists() {
+    let io_folder = to_windows_io_path(folder);
+    let Ok(meta) = std::fs::symlink_metadata(io_folder.as_ref()) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
         return Ok(());
     }
     let mut entries: Vec<(PathBuf, String, bool)> = Vec::new();

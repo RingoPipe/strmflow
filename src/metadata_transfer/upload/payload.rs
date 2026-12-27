@@ -11,11 +11,11 @@ pub(super) async fn load_upload_bytes(
     item: &mut MetaUploadItem,
     ctrl: &JobControl,
 ) -> UploadBytesOutcome {
-    if let Some(bytes) = item.preloaded_bytes.take() {
-        return UploadBytesOutcome::Bytes(bytes);
-    }
     if ctrl.is_cancelled() {
         return UploadBytesOutcome::Cancelled;
+    }
+    if let Some(bytes) = item.preloaded_bytes.take() {
+        return UploadBytesOutcome::Bytes(bytes);
     }
     let src_path = item.src.clone();
     match tokio::task::spawn_blocking(move || {
@@ -104,5 +104,15 @@ mod tests {
             load_upload_bytes(&mut cancelled_item, &ctrl).await,
             UploadBytesOutcome::Cancelled
         ));
+
+        let mut cancelled_preloaded = make_item(
+            PathBuf::from("/nonexistent/ignored.nfo"),
+            Some(b"<nfo>cached</nfo>".to_vec()),
+        );
+        assert!(matches!(
+            load_upload_bytes(&mut cancelled_preloaded, &ctrl).await,
+            UploadBytesOutcome::Cancelled
+        ));
+        assert!(cancelled_preloaded.preloaded_bytes.is_some());
     }
 }
