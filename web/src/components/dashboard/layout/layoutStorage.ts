@@ -110,6 +110,17 @@ export function saveDashboardLayout(layout: DashboardLayoutConfig): boolean {
   }
 }
 
+export function clearDashboardLayoutStorage(): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.removeItem(DASHBOARD_LAYOUT_STORAGE_KEY);
+  } catch {
+    // Ignore storage cleanup errors in restricted browser contexts.
+  }
+}
+
 export function exportDashboardLayoutJson(layout: DashboardLayoutConfig): string {
   return JSON.stringify(sanitizeDashboardLayout(layout), null, 2);
 }

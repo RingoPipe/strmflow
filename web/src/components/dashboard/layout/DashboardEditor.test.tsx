@@ -1,9 +1,10 @@
 import { useRef } from 'react';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setAppDomainsStateForTest } from '../../../stores/appDomainsStore';
 import {
   installFetchRouter,
+  jsonResponse,
   makeConfig,
   makeDrive,
   makeOverview,
@@ -11,9 +12,15 @@ import {
 } from '../../../test/fixtures';
 import { DashboardPanel } from '../../DashboardPanel';
 import { DASHBOARD_LAYOUT_STORAGE_KEY } from './layoutStorage';
+import { resetDashboardLayoutCache } from './useDashboardLayout';
 import { useFluidCanvasWidth } from './useFluidCanvasWidth';
 
-function setupDashboardFixtures() {
+function setupDashboardFixtures(options?: {
+  serverLayout?: unknown;
+  failSave?: boolean;
+  onPutLayout?: (body: unknown) => void;
+}) {
+  let storedServerLayout = options?.serverLayout ?? null;
   installFetchRouter({
     'GET /api/dashboard/media': () => ({
       emby_connected: true,
@@ -24,6 +31,17 @@ function setupDashboardFixtures() {
       today_added_count: 1,
       today_deleted_count: 0,
     }),
+    'GET /api/dashboard/layout': () => ({
+      layout: storedServerLayout,
+    }),
+    'PUT /api/dashboard/layout': (req) => {
+      if (options?.failSave) {
+        return jsonResponse({ error: '服务端写入失败' }, 500);
+      }
+      options?.onPutLayout?.(req.body);
+      storedServerLayout = req.body;
+      return { layout: req.body };
+    },
   });
   setAppDomainsStateForTest({
     config: makeConfig(),
@@ -85,10 +103,14 @@ describe('useFluidCanvasWidth', () => {
 describe('DashboardPanel modular editor & widget warehouse', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    resetDashboardLayoutCache();
     setupDashboardFixtures();
   });
 
-  it('edits widgets via warehouse add, variant/size switch, keyboard reorder, remove, and saves to localStorage', () => {
+  it('edits widgets via warehouse add, variant/size switch, keyboard reorder, remove, and persists to server + localStorage', async () => {
+    const putSpy = vi.fn();
+    setupDashboardFixtures({ onPutLayout: putSpy });
+
     render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
 
     fireEvent.click(screen.getByRole('button', { name: '自定义布局' }));
@@ -113,12 +135,109 @@ describe('DashboardPanel modular editor & widget warehouse', () => {
     expect(dock).toBeInTheDocument();
     fireEvent.click(within(dock).getByRole('button', { name: '保存布局' }));
 
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledTimes(1);
+    });
+
     const stored = window.localStorage.getItem(DASHBOARD_LAYOUT_STORAGE_KEY);
     expect(stored).toBeTruthy();
     const parsed = JSON.parse(stored || '{}');
     expect(parsed.desktop.some((w: { type: string }) => w.type === 'active-jobs')).toBe(true);
     expect(parsed.desktop.some((w: { type: string }) => w.type === 'attention')).toBe(false);
     expect(parsed.desktop.find((w: { type: string }) => w.type === 'hero')?.variant).toBe('strip');
+  });
+
+  it('hydrates authoritative server layout over stale localStorage and keeps draft on save error', async () => {
+    window.localStorage.setItem(
+      DASHBOARD_LAYOUT_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        desktop: [{ uid: 'stale-1', type: 'attention', size: 'S', variant: 'standard' }],
+        mobile: [],
+      })
+    );
+    setupDashboardFixtures({
+      serverLayout: {
+        version: 1,
+        desktop: [{ uid: 'srv-1', type: 'pool-health', size: 'S', variant: 'summary' }],
+        mobile: [{ uid: 'srv-m1', type: 'quick-actions', size: 'full', variant: 'grid' }],
+      },
+      failSave: true,
+    });
+
+    render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
+
+    const canvas = screen.getByTestId('dashboard-fluid-canvas');
+    expect(
+      await within(canvas).findByRole('heading', { name: '号池与凭据健康' })
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '自定义布局' }));
+    fireEvent.click(screen.getByRole('button', { name: '清空画布' }));
+
+    const dock = screen.getByRole('region', { name: '仪表盘布局未保存操作' });
+    fireEvent.click(within(dock).getByRole('button', { name: '保存布局' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('complementary', { name: '组件仓库' })).toBeInTheDocument();
+    });
+    expect(within(canvas).getByText('当前画布暂无组件')).toBeInTheDocument();
+  });
+
+  it('reconciles stale localStorage when server layout is null, syncs on visibilitychange, and supports clean exit', async () => {
+    window.localStorage.setItem(
+      DASHBOARD_LAYOUT_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        desktop: [{ uid: 'stale-only', type: 'pool-health', size: 'S', variant: 'summary' }],
+        mobile: [],
+      })
+    );
+
+    let serverLayout: unknown = null;
+    installFetchRouter({
+      'GET /api/dashboard/media': () => ({
+        emby_connected: true,
+        emby_summaries: [],
+        latest_items: [],
+        recent_added: [],
+        recent_deleted: [],
+        today_added_count: 1,
+        today_deleted_count: 0,
+      }),
+      'GET /api/dashboard/layout': () => ({ layout: serverLayout }),
+      'PUT /api/dashboard/layout': (req) => ({ layout: req.body }),
+    });
+
+    render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
+
+    const canvas = screen.getByTestId('dashboard-fluid-canvas');
+    await waitFor(() => {
+      expect(window.localStorage.getItem(DASHBOARD_LAYOUT_STORAGE_KEY)).toBeNull();
+    });
+    expect(within(canvas).getByRole('heading', { name: '最近新增与洗版' })).toBeInTheDocument();
+
+    // Clean enter + exit ("完成编排") without PUT
+    fireEvent.click(screen.getByRole('button', { name: '自定义布局' }));
+    const profileGroup = screen.getByRole('group', { name: '选择正在编排的终端视图' });
+    fireEvent.click(within(profileGroup).getByRole('button', { name: '手机端' }));
+    fireEvent.click(within(profileGroup).getByRole('button', { name: '桌面端' }));
+    fireEvent.click(screen.getByRole('button', { name: '完成编排' }));
+    expect(screen.queryByRole('complementary', { name: '组件仓库' })).not.toBeInTheDocument();
+
+    // Remote device updates server layout; returning to tab hydrates it automatically
+    serverLayout = {
+      version: 1,
+      desktop: [{ uid: 'remote-1', type: 'quick-actions', size: 'M', variant: 'inline' }],
+      mobile: [],
+    };
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(
+      await within(canvas).findByRole('heading', { name: '快捷运维入口' })
+    ).toBeInTheDocument();
   });
 
   it('supports profile switching, preset application, clearing canvas, sync to mobile, and discard', () => {

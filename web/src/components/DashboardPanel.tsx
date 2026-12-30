@@ -221,6 +221,7 @@ export function DashboardPanel({
         actions={
           <DashboardEditToolbar
             isEditing={layout.isEditing}
+            saving={layout.saving}
             activeProfile={layout.activeProfile}
             isDirty={layout.isDirty}
             onEnterEdit={layout.enterEdit}
@@ -410,13 +411,24 @@ export function DashboardPanel({
 
       <FloatingActionDock visible={layout.isEditing && layout.isDirty} label="仪表盘布局未保存操作">
         <span className="text-ink-secondary font-medium px-1">仪表盘布局有未保存的改动</span>
-        <button type="button" onClick={layout.discardAndExit} className={btnSecondaryCls}>
+        <button
+          type="button"
+          disabled={layout.saving}
+          onClick={layout.discardAndExit}
+          className={btnSecondaryCls}
+        >
           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           <span>放弃修改</span>
         </button>
-        <button type="button" onClick={layout.saveAndExit} className={btnPrimaryCls}>
+        <button
+          type="button"
+          disabled={layout.saving}
+          aria-busy={layout.saving || undefined}
+          onClick={() => void layout.saveAndExit()}
+          className={btnPrimaryCls}
+        >
           <Save className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>保存布局</span>
+          <span>{layout.saving ? '保存中...' : '保存布局'}</span>
         </button>
       </FloatingActionDock>
     </div>

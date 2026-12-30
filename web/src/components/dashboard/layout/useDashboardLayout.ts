@@ -1,6 +1,9 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { authApi } from '../../../api/auth';
+import { isAbortError } from '../../../api/client';
 import { useIsMobile } from '../../../hooks/useMediaQuery';
 import { useUnsavedChangesGuard } from '../../../hooks/useUnsavedChangesGuard';
+import { registerSessionResetHandler } from '../../../stores/sessionResetRegistry';
 import { notify } from '../../../stores/toastStore';
 import type {
   DashboardDeviceProfile,
@@ -10,6 +13,7 @@ import type {
   DashboardWidgetSize,
   DashboardWidgetType,
 } from '../../../types/dashboardLayout';
+import { getErrorMessage } from '../../../utils/error';
 import {
   deriveMobileFromDesktop,
   insertWidgetAt,
@@ -19,17 +23,31 @@ import {
   updateWidgetSize,
   updateWidgetVariant,
 } from './layoutPacker';
-import { getPresetWidgetsForProfile } from './layoutPresets';
+import { getDefaultDashboardLayout, getPresetWidgetsForProfile } from './layoutPresets';
 import {
   areDashboardLayoutsEqual,
+  clearDashboardLayoutStorage,
   exportDashboardLayoutJson,
   loadDashboardLayout,
+  sanitizeDashboardLayout,
   saveDashboardLayout,
 } from './layoutStorage';
 import { createWidgetInstance, getWidgetMeta } from './widgetRegistry';
 
+let cachedServerLayout: DashboardLayoutConfig | null = null;
+let layoutCacheEpoch = 0;
+
+export function resetDashboardLayoutCache() {
+  cachedServerLayout = null;
+  layoutCacheEpoch += 1;
+  clearDashboardLayoutStorage();
+}
+
+registerSessionResetHandler(resetDashboardLayoutCache);
+
 export interface DashboardLayoutController {
   isEditing: boolean;
+  saving: boolean;
   isMobileViewport: boolean;
   activeProfile: DashboardDeviceProfile;
   activeWidgets: DashboardWidgetInstance[];
@@ -38,7 +56,7 @@ export interface DashboardLayoutController {
   isDirty: boolean;
   announcement: string;
   enterEdit: () => void;
-  saveAndExit: () => void;
+  saveAndExit: () => Promise<void>;
   discardAndExit: () => void;
   setEditingProfile: (profile: DashboardDeviceProfile) => void;
   applyPreset: (presetId: DashboardPresetId) => void;
@@ -58,14 +76,75 @@ export function useDashboardLayout(): DashboardLayoutController {
   const isMobileViewport = useIsMobile();
   const viewportProfile: DashboardDeviceProfile = isMobileViewport ? 'mobile' : 'desktop';
 
-  const [savedLayout, setSavedLayout] = useState<DashboardLayoutConfig>(() =>
-    loadDashboardLayout()
+  const [savedLayout, setSavedLayout] = useState<DashboardLayoutConfig>(
+    () => cachedServerLayout ?? loadDashboardLayout()
   );
   const [draftLayout, setDraftLayout] = useState<DashboardLayoutConfig>(() => savedLayout);
   const [isEditing, setIsEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [editingProfile, setEditingProfileState] =
     useState<DashboardDeviceProfile>(viewportProfile);
   const [announcement, setAnnouncement] = useState('');
+
+  const isEditingRef = useRef(isEditing);
+  isEditingRef.current = isEditing;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+  const mountedRef = useRef(true);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+
+  const syncFromServer = useCallback(async () => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+    const epoch = layoutCacheEpoch;
+
+    try {
+      const res = await authApi.getDashboardLayout({
+        signal: controller.signal,
+      });
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        epoch !== layoutCacheEpoch ||
+        isEditingRef.current
+      ) {
+        return;
+      }
+      const normalized = res?.layout
+        ? sanitizeDashboardLayout(res.layout)
+        : getDefaultDashboardLayout();
+      cachedServerLayout = normalized;
+      if (res?.layout) {
+        saveDashboardLayout(normalized);
+      } else {
+        clearDashboardLayoutStorage();
+      }
+      setSavedLayout((prev) => (areDashboardLayoutsEqual(prev, normalized) ? prev : normalized));
+      setDraftLayout((prev) => (areDashboardLayoutsEqual(prev, normalized) ? prev : normalized));
+    } catch (err: unknown) {
+      if (isAbortError(err)) return;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void syncFromServer();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && !isEditingRef.current) {
+        void syncFromServer();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      mountedRef.current = false;
+      fetchAbortRef.current?.abort();
+      fetchAbortRef.current = null;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [syncFromServer]);
 
   const activeProfile: DashboardDeviceProfile = isEditing ? editingProfile : viewportProfile;
   const currentLayout = isEditing ? draftLayout : savedLayout;
@@ -91,26 +170,55 @@ export function useDashboardLayout(): DashboardLayoutController {
   );
 
   const enterEdit = useCallback(() => {
+    fetchAbortRef.current?.abort();
+    fetchAbortRef.current = null;
     setDraftLayout(savedLayout);
     setEditingProfileState(viewportProfile);
     setIsEditing(true);
     setAnnouncement('已进入仪表盘自定义编排模式');
   }, [savedLayout, viewportProfile]);
 
-  const saveAndExit = useCallback(() => {
+  const saveAndExit = useCallback(async () => {
+    if (savingRef.current) return;
     if (areDashboardLayoutsEqual(draftLayout, savedLayout)) {
       setIsEditing(false);
       setAnnouncement('已退出编排模式');
       return;
     }
-    saveDashboardLayout(draftLayout);
-    setSavedLayout(draftLayout);
-    setIsEditing(false);
-    setAnnouncement('已保存仪表盘布局配置');
-    notify('success', '仪表盘布局已保存');
+
+    fetchAbortRef.current?.abort();
+    fetchAbortRef.current = null;
+    const saveEpoch = (layoutCacheEpoch += 1);
+    const sanitizedDraft = sanitizeDashboardLayout(draftLayout);
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const res = await authApi.saveDashboardLayout(sanitizedDraft);
+      if (!mountedRef.current || saveEpoch !== layoutCacheEpoch) {
+        return;
+      }
+      const persisted = res?.layout ? sanitizeDashboardLayout(res.layout) : sanitizedDraft;
+      cachedServerLayout = persisted;
+      saveDashboardLayout(persisted);
+      setSavedLayout(persisted);
+      setDraftLayout(persisted);
+      setIsEditing(false);
+      setAnnouncement('已将仪表盘布局同步保存至服务端');
+      notify('success', '仪表盘布局已保存并同步至所有设备');
+    } catch (err: unknown) {
+      if (mountedRef.current && saveEpoch === layoutCacheEpoch) {
+        notify('error', `保存仪表盘布局失败：${getErrorMessage(err)}`);
+      }
+    } finally {
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
+    }
   }, [draftLayout, savedLayout]);
 
   const discardAndExit = useCallback(() => {
+    if (savingRef.current) return;
     setDraftLayout(savedLayout);
     setIsEditing(false);
     setAnnouncement('已放弃未保存的布局修改');
@@ -215,6 +323,7 @@ export function useDashboardLayout(): DashboardLayoutController {
 
   return {
     isEditing,
+    saving,
     isMobileViewport,
     activeProfile,
     activeWidgets,

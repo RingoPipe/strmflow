@@ -22,10 +22,11 @@ import { parseDashboardLayoutJson } from './layoutStorage';
 
 export interface DashboardEditToolbarProps {
   isEditing: boolean;
+  saving?: boolean;
   activeProfile: DashboardDeviceProfile;
   isDirty: boolean;
   onEnterEdit: () => void;
-  onSaveAndExit: () => void;
+  onSaveAndExit: () => void | Promise<void>;
   onChangeProfile: (profile: DashboardDeviceProfile) => void;
   onApplyPreset: (presetId: DashboardPresetId) => void;
   onSyncMobileFromDesktop: () => void;
@@ -35,7 +36,7 @@ export interface DashboardEditToolbarProps {
 }
 
 const TOOLBAR_CONTROL_BASE =
-  'inline-flex items-center justify-center gap-1.5 h-8 max-lg:h-11 rounded-lg text-xs leading-none font-medium transition-[color,background-color,border-color,transform] duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1.5 h-8 max-lg:h-11 rounded-lg text-xs leading-none font-medium transition-[color,background-color,border-color,transform] duration-150 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed';
 
 const TOOLBAR_GHOST_BTN = `${TOOLBAR_CONTROL_BASE} border border-control-border bg-surface-card hover:bg-surface-subtle hover:border-control-border-hover text-ink-secondary hover:text-ink-primary active:scale-[0.98] px-2.5`;
 
@@ -44,10 +45,11 @@ const TOOLBAR_DANGER_BTN = `${TOOLBAR_CONTROL_BASE} border border-border-danger 
 const TOOLBAR_PRIMARY_BTN = `${TOOLBAR_CONTROL_BASE} border sf-btn-primary active:scale-[0.98] px-3`;
 
 const TOOLBAR_SELECT_CLS =
-  'h-8 max-lg:h-11 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 text-xs max-lg:text-base leading-none text-ink-primary focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150 shrink-0';
+  'h-8 max-lg:h-11 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 text-xs max-lg:text-base leading-none text-ink-primary focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed';
 
 export function DashboardEditToolbar({
   isEditing,
+  saving = false,
   activeProfile,
   isDirty,
   onEnterEdit,
@@ -144,9 +146,10 @@ export function DashboardEditToolbar({
                   profileBtnRefs.current[value] = el;
                 }}
                 type="button"
+                disabled={saving}
                 aria-pressed={active}
                 onClick={() => onChangeProfile(value)}
-                className={`relative z-10 inline-flex items-center justify-center gap-1.5 h-full rounded-[5px] px-2.5 text-xs leading-none font-medium whitespace-nowrap transition-colors duration-150 ${
+                className={`relative z-10 inline-flex items-center justify-center gap-1.5 h-full rounded-[5px] px-2.5 text-xs leading-none font-medium whitespace-nowrap transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed ${
                   active
                     ? profileIndicator
                       ? 'text-ink-primary'
@@ -163,6 +166,7 @@ export function DashboardEditToolbar({
 
         <select
           aria-label="套用布局预设"
+          disabled={saving}
           value={selectedPreset}
           onChange={(e) => {
             const val = e.target.value as DashboardPresetId | '';
@@ -181,24 +185,40 @@ export function DashboardEditToolbar({
           ))}
         </select>
 
-        <button type="button" onClick={onSyncMobileFromDesktop} className={TOOLBAR_GHOST_BTN}>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={onSyncMobileFromDesktop}
+          className={TOOLBAR_GHOST_BTN}
+        >
           <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>同步到手机端</span>
         </button>
 
-        <button type="button" onClick={openIoModal} className={TOOLBAR_GHOST_BTN}>
+        <button type="button" disabled={saving} onClick={openIoModal} className={TOOLBAR_GHOST_BTN}>
           <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>导入/导出</span>
         </button>
 
-        <button type="button" onClick={onClearActiveProfile} className={TOOLBAR_DANGER_BTN}>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={onClearActiveProfile}
+          className={TOOLBAR_DANGER_BTN}
+        >
           <Eraser className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>清空画布</span>
         </button>
 
-        <button type="button" onClick={onSaveAndExit} className={TOOLBAR_PRIMARY_BTN}>
+        <button
+          type="button"
+          disabled={saving}
+          aria-busy={saving || undefined}
+          onClick={() => void onSaveAndExit()}
+          className={TOOLBAR_PRIMARY_BTN}
+        >
           <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{isDirty ? '保存布局' : '完成编排'}</span>
+          <span>{saving ? '保存中...' : isDirty ? '保存布局' : '完成编排'}</span>
         </button>
       </div>
 

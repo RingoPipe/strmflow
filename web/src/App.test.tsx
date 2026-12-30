@@ -45,6 +45,7 @@ function buildBootstrapRoutes(overrides: Record<string, MockRouteHandler> = {}) 
       recent_deleted: [],
       generated_at: '2026-01-01T00:00:00Z',
     }),
+    'GET /api/dashboard/layout': () => ({ layout: null }),
     ...overrides,
   };
 }

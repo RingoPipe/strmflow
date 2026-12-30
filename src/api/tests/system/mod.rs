@@ -1,3 +1,4 @@
+mod dashboard_layout;
 mod dashboard_overview;
 mod error_logging;
 mod metrics;

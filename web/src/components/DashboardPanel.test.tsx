@@ -91,9 +91,15 @@ describe('DashboardPanel visibility-aware media polling', () => {
   });
 
   it('aborts in-flight getDashboardMedia requests on unmount', () => {
-    const signals: (AbortSignal | null | undefined)[] = [];
-    fetchMock.mockImplementation((_input, init) => {
-      signals.push(init?.signal);
+    const mediaSignals: (AbortSignal | null | undefined)[] = [];
+    const layoutSignals: (AbortSignal | null | undefined)[] = [];
+    fetchMock.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      if (url.includes('/api/dashboard/layout')) {
+        layoutSignals.push(init?.signal);
+      } else {
+        mediaSignals.push(init?.signal);
+      }
       return new Promise<Response>(() => {});
     });
 
@@ -104,24 +110,31 @@ describe('DashboardPanel visibility-aware media polling', () => {
     });
     const { unmount } = render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(signals[0]).toBeInstanceOf(AbortSignal);
-    expect(signals[0]?.aborted).toBe(false);
+    expect(mediaSignals).toHaveLength(1);
+    expect(mediaSignals[0]).toBeInstanceOf(AbortSignal);
+    expect(mediaSignals[0]?.aborted).toBe(false);
+    expect(layoutSignals).toHaveLength(1);
+    expect(layoutSignals[0]?.aborted).toBe(false);
 
     unmount();
 
-    expect(signals[0]?.aborted).toBe(true);
+    expect(mediaSignals[0]?.aborted).toBe(true);
+    expect(layoutSignals[0]?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('aborts in-flight requests on tab hide, skips 30s ticks while hidden, and refreshes on restore', async () => {
     const signals: (AbortSignal | null | undefined)[] = [];
-    let callCount = 0;
+    let mediaCallCount = 0;
 
-    fetchMock.mockImplementation((_input, init) => {
-      callCount++;
+    fetchMock.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      if (url.includes('/api/dashboard/layout')) {
+        return Promise.resolve(jsonResponse({ layout: null }));
+      }
+      mediaCallCount++;
       signals.push(init?.signal);
-      if (callCount === 1) {
+      if (mediaCallCount === 1) {
         return new Promise<Response>(() => {});
       }
       return Promise.resolve(jsonResponse(makeMediaResp()));
@@ -134,7 +147,7 @@ describe('DashboardPanel visibility-aware media polling', () => {
     });
     render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mediaCallCount).toBe(1);
     expect(signals[0]?.aborted).toBe(false);
 
     // Tab hides: abort in-flight request and skip 30s ticks
@@ -146,20 +159,20 @@ describe('DashboardPanel visibility-aware media polling', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(90000);
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mediaCallCount).toBe(1);
 
     // Tab becomes visible again: refreshes immediately once
     await act(async () => {
       setVisibilityState('visible');
       await Promise.resolve();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mediaCallCount).toBe(2);
 
     // Next 30s tick fires normally while visible
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30000);
     });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(mediaCallCount).toBe(3);
   });
 
   it('triggers centralized unauthorized listener on HTTP 401 from getDashboardMedia', async () => {
@@ -237,10 +250,14 @@ describe('DashboardPanel accessibility', () => {
   });
 
   it('announces media load failures in a role="alert" banner and recovers via retry button', async () => {
-    let attempt = 0;
-    fetchMock.mockImplementation(() => {
-      attempt += 1;
-      if (attempt === 1) {
+    let mediaAttempt = 0;
+    fetchMock.mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      if (url.includes('/api/dashboard/layout')) {
+        return Promise.resolve(jsonResponse({ layout: null }));
+      }
+      mediaAttempt += 1;
+      if (mediaAttempt === 1) {
         return Promise.reject(new Error('Emby gateway timeout'));
       }
       return Promise.resolve(jsonResponse(makeMediaResp()));
