@@ -547,3 +547,56 @@ fn test_strm_hardening_cloud_url_traversal_strip_prefix_boundary_and_oversized_f
         assert_eq!(std::fs::read_to_string(&real_target).unwrap(), "keep");
     }
 }
+
+#[test]
+fn test_strm_filter_and_io_hardening_edge_cases() {
+    // Bare dots and fullwidth commas/whitespace in extension sets.
+    let exts = parse_ext_set(" . ; ... ; .MKV，mp4\t\n.ts ");
+    assert_eq!(exts.len(), 3);
+    assert!(exts.contains(".mkv"));
+    assert!(exts.contains(".mp4"));
+    assert!(exts.contains(".ts"));
+    assert!(!exts.contains("."));
+
+    // Root-level BDMV and VIDEO_TS disc fragments without a parent folder.
+    for root_frag in [
+        "BDMV/CLIPINF/00001.clpi",
+        "BDMV/PLAYLIST/00000.mpls",
+        "BDMV/BACKUP/index.bdmv",
+        "VIDEO_TS/VTS_01_1.VOB",
+        r"video_ts\vts_01_0.vob",
+    ] {
+        assert!(
+            is_bdmv_or_dvd_fragment(root_frag),
+            "expected root-level disc fragment match for {:?}",
+            root_frag
+        );
+    }
+
+    // Empty keywords must never exclude all files; mixed-case direct keywords match case-insensitively.
+    assert!(!is_excluded_by_keywords(
+        "Show/S01E01.mkv",
+        &[String::new()]
+    ));
+    assert!(is_excluded_by_keywords(
+        "Show/sample_clip.mkv",
+        &[String::new(), "SAMPLE".to_string()]
+    ));
+
+    // Directory target is rejected even on dry_run and leaves no temp files in parent.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir_target = tmp.path().join("existing_dir.strm");
+    std::fs::create_dir(&dir_target).unwrap();
+    assert!(
+        write_strm_if_changed(&dir_target, "https://cdn.example.com/a.mkv", false, true).is_err()
+    );
+    assert!(
+        write_strm_if_changed(&dir_target, "https://cdn.example.com/a.mkv", false, false).is_err()
+    );
+    let entries: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec!["existing_dir.strm"]);
+}

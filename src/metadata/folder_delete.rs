@@ -4,7 +4,7 @@ use super::matcher::{
     FOLDER_PUBLIC_SUBDIRS,
 };
 use crate::path_utils::{
-    path_eq, path_eq_or_starts_with, path_strictly_within, to_windows_io_path,
+    canonicalize_clean, path_eq, path_eq_or_starts_with, path_strictly_within, to_windows_io_path,
 };
 use crate::strm::file_ext_lower;
 use anyhow::Result;
@@ -12,8 +12,51 @@ use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 
+const MAX_SUBTREE_WALK_DEPTH: usize = 64;
+
 fn has_parent_dir_component(path: &Path) -> bool {
     path.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+fn has_symlink_component_under_root(target: &Path, strm_root: &Path) -> bool {
+    let Ok(rel) = target.strip_prefix(strm_root) else {
+        return true;
+    };
+    let mut cur = strm_root.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(seg) => {
+                cur.push(seg);
+                let io_cur = to_windows_io_path(&cur);
+                match std::fs::symlink_metadata(io_cur.as_ref()) {
+                    Ok(meta) if meta.file_type().is_symlink() => return true,
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(_) => return true,
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    false
+}
+
+fn is_confined_dir_under_root(target_folder: &Path, strm_root: &Path) -> bool {
+    if has_parent_dir_component(target_folder) || !path_eq_or_starts_with(target_folder, strm_root)
+    {
+        return false;
+    }
+    if has_symlink_component_under_root(target_folder, strm_root) {
+        return false;
+    }
+    let Ok(canon_root) = canonicalize_clean(strm_root) else {
+        return false;
+    };
+    let Ok(canon_target) = canonicalize_clean(target_folder) else {
+        return false;
+    };
+    path_eq_or_starts_with(&canon_target, &canon_root)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -38,8 +81,7 @@ pub fn smart_delete_local_folder_subtree(
     dry_run: bool,
 ) -> Result<SmartFolderDeleteResult> {
     let mut res = SmartFolderDeleteResult::default();
-    if has_parent_dir_component(target_folder) || !path_eq_or_starts_with(target_folder, strm_root)
-    {
+    if !is_confined_dir_under_root(target_folder, strm_root) {
         return Ok(res);
     }
     let io_target = to_windows_io_path(target_folder);
@@ -56,7 +98,7 @@ pub fn smart_delete_local_folder_subtree(
     let mut unmanaged_files = Vec::new();
     let mut saw_walk_error = false;
 
-    for entry_res in WalkDir::new(io_target.as_ref()) {
+    for entry_res in WalkDir::new(io_target.as_ref()).max_depth(MAX_SUBTREE_WALK_DEPTH) {
         let Ok(entry) = entry_res else {
             saw_walk_error = true;
             continue;
@@ -66,6 +108,11 @@ pub fn smart_delete_local_folder_subtree(
         if ft.is_symlink() {
             // Treat symlinks as unmanaged so fastpath remove_dir_all never silently deletes them.
             unmanaged_files.push(p.to_path_buf());
+            continue;
+        }
+        if ft.is_dir() && entry.depth() >= MAX_SUBTREE_WALK_DEPTH {
+            // Depth ceiling reached; disable fastpath so uninspected deeper subtrees are never wiped.
+            saw_walk_error = true;
             continue;
         }
         if !ft.is_file() {
@@ -131,6 +178,7 @@ pub fn smart_delete_local_folder_subtree(
         }
         // Prune empty subdirectories bottom-up
         let mut dirs: Vec<PathBuf> = WalkDir::new(io_target.as_ref())
+            .max_depth(MAX_SUBTREE_WALK_DEPTH)
             .into_iter()
             .flatten()
             .filter(|e| e.file_type().is_dir() && !path_eq(e.path(), strm_root))

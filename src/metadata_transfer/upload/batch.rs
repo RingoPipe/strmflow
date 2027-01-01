@@ -11,15 +11,32 @@ use tokio::sync::Semaphore;
 
 type UploadItemResult = Option<(String, std::result::Result<CloudNode, String>)>;
 
+fn handle_upload_join_result(
+    join_res: std::result::Result<UploadItemResult, tokio::task::JoinError>,
+    uploaded_items: &mut Vec<(String, CloudNode)>,
+    errors: &mut Vec<(String, String)>,
+) {
+    match join_res {
+        Ok(Some((rel_path, res))) => match res {
+            Ok(node) => uploaded_items.push((rel_path, node)),
+            Err(err) => errors.push((rel_path, err)),
+        },
+        Ok(None) => {}
+        Err(join_err) if join_err.is_cancelled() => {}
+        Err(join_err) => {
+            crate::metrics::record_join_error("metadata_upload", join_err, None);
+        }
+    }
+}
+
 async fn drain_upload_results(
     join_set: &mut tokio::task::JoinSet<UploadItemResult>,
     effective_ctrl: &JobControl,
     batch_ctrl: &JobControl,
     was_cancelled: &mut bool,
-) -> (Vec<(String, CloudNode)>, Vec<(String, String)>) {
-    let mut uploaded_items = Vec::new();
-    let mut errors = Vec::new();
-
+    uploaded_items: &mut Vec<(String, CloudNode)>,
+    errors: &mut Vec<(String, String)>,
+) {
     while !join_set.is_empty() {
         let join_res = if *was_cancelled {
             join_set.join_next().await
@@ -38,20 +55,8 @@ async fn drain_upload_results(
         let Some(join_res) = join_res else {
             break;
         };
-        match join_res {
-            Ok(Some((rel_path, res))) => match res {
-                Ok(node) => uploaded_items.push((rel_path, node)),
-                Err(err) => errors.push((rel_path, err)),
-            },
-            Ok(None) => {}
-            Err(join_err) if join_err.is_cancelled() => {}
-            Err(join_err) => {
-                crate::metrics::record_join_error("metadata_upload", join_err, None);
-            }
-        }
+        handle_upload_join_result(join_res, uploaded_items, errors);
     }
-
-    (uploaded_items, errors)
 }
 
 impl MetadataTransferPipeline {
@@ -112,12 +117,17 @@ impl MetadataTransferPipeline {
             use_resumable: opts.use_resumable,
             ctrl: Arc::clone(&batch_ctrl),
         };
+        let mut uploaded_items = Vec::new();
+        let mut errors = Vec::new();
         let mut join_set = tokio::task::JoinSet::new();
         // Declare cancel_guard after join_set so dropping upload_batch cancels
         // batch_ctrl before JoinSet aborts spawned tasks.
         let mut cancel_guard = CancelOnDrop::new(Arc::clone(&batch_ctrl));
 
         for item in items {
+            while let Some(join_res) = join_set.try_join_next() {
+                handle_upload_join_result(join_res, &mut uploaded_items, &mut errors);
+            }
             if effective_ctrl.wait_if_paused_or_cancelled().await {
                 was_cancelled = true;
                 break;
@@ -150,11 +160,13 @@ impl MetadataTransferPipeline {
             join_set.abort_all();
         }
 
-        let (uploaded_items, errors) = drain_upload_results(
+        drain_upload_results(
             &mut join_set,
             effective_ctrl,
             &batch_ctrl,
             &mut was_cancelled,
+            &mut uploaded_items,
+            &mut errors,
         )
         .await;
         cancel_guard.disarm();

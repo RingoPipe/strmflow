@@ -4,6 +4,12 @@ use std::collections::HashSet;
 use std::path::Path;
 use walkdir::WalkDir;
 
+const MAX_SURVIVING_WALK_DEPTH: usize = 64;
+
+fn is_real_directory(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
 pub(in crate::metadata) fn is_ignored_aux_dirname(name: &str) -> bool {
     name.eq_ignore_ascii_case("trailers")
         || name.eq_ignore_ascii_case("extras")
@@ -36,11 +42,12 @@ fn is_strm_file_entry(entry: &walkdir::DirEntry) -> bool {
 pub fn count_surviving_main_strms_up_to(dir: &Path, limit: Option<usize>) -> usize {
     #[cfg(test)]
     record_count_surviving_call(dir);
-    if limit == Some(0) || !dir.exists() {
+    if limit == Some(0) || !is_real_directory(dir) {
         return 0;
     }
     let mut count = 0usize;
     for entry in WalkDir::new(dir)
+        .max_depth(MAX_SURVIVING_WALK_DEPTH)
         .into_iter()
         .filter_entry(|e| !is_ignored_auxiliary_subdir(dir, e))
         .flatten()
@@ -81,10 +88,11 @@ pub(in crate::metadata) fn has_surviving_main_strm_excluding(
     dir: &Path,
     exclude_path: Option<&Path>,
 ) -> bool {
-    if !dir.exists() {
+    if !is_real_directory(dir) {
         return false;
     }
     for entry in WalkDir::new(dir)
+        .max_depth(MAX_SURVIVING_WALK_DEPTH)
         .into_iter()
         .filter_entry(|e| !is_ignored_auxiliary_subdir(dir, e))
         .flatten()
@@ -105,10 +113,11 @@ pub(in crate::metadata) fn has_surviving_main_strm_excluding_set(
     dir: &Path,
     excluded: &HashSet<&Path>,
 ) -> bool {
-    if !dir.exists() {
+    if !is_real_directory(dir) {
         return false;
     }
     for entry in WalkDir::new(dir)
+        .max_depth(MAX_SURVIVING_WALK_DEPTH)
         .into_iter()
         .filter_entry(|e| !is_ignored_auxiliary_subdir(dir, e))
         .flatten()

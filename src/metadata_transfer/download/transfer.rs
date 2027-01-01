@@ -18,11 +18,17 @@ async fn copy_from_local_mount(
     let rel_path = item.rel_path.clone();
     let dst = item.dst.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
+        if ctrl.is_cancelled() {
+            return Err(anyhow!("任务已取消"));
+        }
         let raw_src = join_rel_path(Path::new(&local_mount_root), &rel_path)?;
         let src = match local_mount_resolver {
             Some(ref resolver) => resolver(&raw_src)?,
             None => raw_src,
         };
+        if ctrl.is_cancelled() {
+            return Err(anyhow!("任务已取消"));
+        }
         atomic_copy_file(&src, &dst, Some(ctrl.as_ref()))
     })
     .await

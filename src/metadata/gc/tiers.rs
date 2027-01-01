@@ -3,19 +3,13 @@ use super::super::matcher::{
     matches_any_paired_stem, tracked_read_dir,
 };
 use super::cleanup::{
-    clean_folder_public_assets_dedup, clean_folder_public_assets_from_entries, parse_season_number,
-    remove_path,
+    clean_folder_public_assets_dedup, clean_folder_public_assets_from_entries,
+    is_safely_within_root, parse_season_number, remove_path,
 };
 use super::scan::BatchDirScan;
-use crate::path_utils::path_strictly_within;
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::{Component, Path, PathBuf};
-
-fn is_safely_within_root(dir: &Path, strm_root: &Path) -> bool {
-    !dir.components().any(|c| matches!(c, Component::ParentDir))
-        && path_strictly_within(dir, strm_root)
-}
+use std::path::{Path, PathBuf};
 
 pub(super) struct Tier4GcState<'a> {
     pub(super) strm_root: &'a Path,
@@ -152,11 +146,17 @@ pub(super) fn gc_batch_tier5_show_roots(
                 .collect();
             if let Ok(rd) = tracked_read_dir(&show_root) {
                 for e in rd.flatten() {
+                    if e.file_type().is_ok_and(|ft| ft.is_dir()) {
+                        continue;
+                    }
                     let sp = e.path();
                     if removed_set.contains(&sp) {
                         continue;
                     }
                     let sn = e.file_name().to_string_lossy().to_lowercase();
+                    if protect_subtitles && is_subtitle_file(&sn) {
+                        continue;
+                    }
                     if prefixes.iter().any(|pref| sn.starts_with(pref)) {
                         remove_path(&sp, dry_run)?;
                         if removed_set.insert(sp.clone()) {
