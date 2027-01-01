@@ -38,11 +38,17 @@ pub(super) fn normalized_base_url(raw: &str) -> Result<String> {
     if trimmed.is_empty() {
         bail!("请先填写 MoviePilot / NEO 服务地址");
     }
+    if trimmed.chars().any(|c| c.is_control()) {
+        bail!("MoviePilot 服务地址包含非法控制字符");
+    }
     let mut parsed = url::Url::parse(trimmed)
         .map_err(|_| anyhow!("MoviePilot 服务地址必须为有效的 http:// 或 https:// URL"))?;
     match parsed.scheme() {
         "http" | "https" => {}
         _ => bail!("MoviePilot 服务地址必须以 http:// 或 https:// 开头"),
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("MoviePilot 服务地址不允许包含内嵌凭据");
     }
     if parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
         bail!("MoviePilot 服务地址缺少有效主机名");
@@ -67,6 +73,9 @@ pub(in crate::integrations) async fn fetch_rename_formats(
 
     let timeout = Duration::from_secs(cfg.timeout_seconds.clamp(3, 15));
     let api_key = cfg.api_key.trim();
+    if api_key.chars().any(|c| c.is_control()) {
+        bail!("MoviePilot API Key 包含非法控制字符");
+    }
     let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
 
     let (resp, mut pending_metric) = send_measured_with_retry(
@@ -90,7 +99,7 @@ pub(in crate::integrations) async fn fetch_rename_formats(
     .await
     .map_err(|e| match e {
         RetrySendError::Transport(err) => {
-            let sanitized = err.without_url();
+            let sanitized = redact_api_key(&err.without_url().to_string(), api_key);
             tracing::warn!(
                 error = %sanitized,
                 "MoviePilot rename formats request failed"
@@ -107,6 +116,16 @@ pub(in crate::integrations) async fn fetch_rename_formats(
         }
         RetrySendError::Cancelled => anyhow!("MoviePilot 请求已取消"),
     })?;
+    if let Err(err) = dispatcher.validate_outbound_url(resp.url().as_str()) {
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::PolicyBlocked);
+        }
+        tracing::warn!(
+            error = %err,
+            "MoviePilot rename formats final URL blocked by outbound policy after redirect"
+        );
+        return Err(err);
+    }
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         tokio::select! {
@@ -166,7 +185,7 @@ pub(in crate::integrations) async fn fetch_rename_formats(
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("接口返回失败");
-        let safe_msg = redact_api_key(msg, api_key);
+        let safe_msg = crate::outbound::truncate_body_for_log(&redact_api_key(msg, api_key), 256);
         tracing::warn!(
             status = status.as_u16(),
             reason = %safe_msg,

@@ -641,3 +641,85 @@ async fn tmdb_rejects_path_injection_handles_u64_overflow_and_does_not_cache_tra
 
     server.abort();
 }
+
+#[tokio::test]
+async fn tmdb_hardening_rejects_control_char_keys_oversized_payloads_and_bounds_miss_ttl() {
+    use super::client::{SEARCH_MISS_TTL_SECS, SEARCH_TTL_SECS, TMDB_MAX_RESPONSE_BYTES};
+    use chrono::Utc;
+
+    let (_dir, db) = open_temp_db();
+    let http = reqwest::Client::new();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let app = Router::new().route(
+        "/3/search/tv",
+        get(move |Query(q): Query<HashMap<String, String>>| {
+            let hits = Arc::clone(&hits_srv);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                match q.get("query").map(String::as_str) {
+                    Some("OversizedShow") => (
+                        StatusCode::OK,
+                        format!(
+                            "{{\"results\":[{{\"id\":1,\"name\":\"{}\"}}]}}",
+                            "a".repeat(TMDB_MAX_RESPONSE_BYTES + 1024)
+                        ),
+                    ),
+                    Some("MissShow") => (StatusCode::OK, json!({ "results": [] }).to_string()),
+                    _ => (
+                        StatusCode::OK,
+                        json!({ "results": [{ "id": 555 }] }).to_string(),
+                    ),
+                }
+            }
+        }),
+    );
+    let (base, server) = spawn_mock_server(app).await;
+
+    // API keys containing control characters must be rejected before issuing HTTP requests.
+    assert!(
+        tmdb_get_json_with_base(&http, &base, "bad\r\nkey", "/3/search/tv", &[])
+            .await
+            .is_none()
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // Oversized group_id (> 128 bytes) must be rejected without HTTP calls.
+    let huge_gid = "g".repeat(129);
+    assert_eq!(
+        fetch_episode_group_detail_cached_with_base(
+            &db, &http, &base, "k", &huge_gid, false, false
+        )
+        .await
+        .expect("ok"),
+        None
+    );
+
+    // Oversized JSON response (> TMDB_MAX_RESPONSE_BYTES) must degrade cleanly to None.
+    assert_eq!(
+        search_tv_cached_with_base(&db, &http, &base, "k", "OversizedShow", None, false)
+            .await
+            .expect("ok"),
+        None
+    );
+
+    // Negative search miss must be cached with SEARCH_MISS_TTL_SECS (< SEARCH_TTL_SECS).
+    assert_eq!(
+        search_tv_cached_with_base(&db, &http, &base, "k", "MissShow", None, false)
+            .await
+            .expect("ok"),
+        None
+    );
+    let now = Utc::now().timestamp();
+    let miss_rec = db
+        .get_media_meta_cache("tmdb:search:tv:missshow:", now)
+        .await
+        .expect("db query")
+        .expect("miss cache record");
+    let miss_ttl = miss_rec.expires_at - miss_rec.fetched_at;
+    assert_eq!(miss_ttl, SEARCH_MISS_TTL_SECS);
+    assert!(miss_ttl < SEARCH_TTL_SECS);
+
+    server.abort();
+}

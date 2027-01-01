@@ -3,11 +3,13 @@ use super::client::fetch_single_server_snapshot;
 use super::mapping::dedup_poster_wall_items;
 use super::types::SingleServerSnapshot;
 use crate::integrations::emby::MAX_CONCURRENT_EMBY_SERVERS;
-use crate::integrations::http::normalize_base_url;
+use crate::integrations::http::{normalize_base_url, CancelSignal};
 use crate::integrations::IntegrationDispatcher;
 use crate::models::{EmbyLibrarySummary, EmbyPosterItem, EmbyServerConfig};
 use futures::stream::{self, StreamExt};
 use std::collections::HashMap;
+
+pub(super) const MAX_TITLE_POSTER_ENTRIES: usize = 2048;
 
 pub(super) fn build_snapshot_cache_key(
     servers: &[EmbyServerConfig],
@@ -60,11 +62,30 @@ pub(in crate::integrations) async fn fetch_emby_dashboard_snapshot_cached(
         }
     }
 
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
+    if cancel.is_cancelled() {
+        return dispatcher
+            .dashboard_snapshot_cache
+            .lock()
+            .get_stale(&cache_key)
+            .unwrap_or_default();
+    }
+
     let flight_lock = dispatcher
         .dashboard_snapshot_cache
         .lock()
         .get_fetch_lock(&cache_key);
-    let _flight_guard = flight_lock.lock().await;
+    let _flight_guard = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            return dispatcher
+                .dashboard_snapshot_cache
+                .lock()
+                .get_stale(&cache_key)
+                .unwrap_or_default();
+        }
+        guard = flight_lock.lock() => guard,
+    };
 
     if !force_refresh {
         if let Some(hit) = dispatcher
@@ -76,8 +97,17 @@ pub(in crate::integrations) async fn fetch_emby_dashboard_snapshot_cached(
         }
     }
 
-    let (fresh, complete) =
-        fetch_emby_dashboard_snapshot_with_status(dispatcher, servers, limit_per_server).await;
+    let (fresh, complete) = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            return dispatcher
+                .dashboard_snapshot_cache
+                .lock()
+                .get_stale(&cache_key)
+                .unwrap_or_default();
+        }
+        res = fetch_emby_dashboard_snapshot_with_status(dispatcher, servers, limit_per_server) => res,
+    };
     if complete && !fresh.0.is_empty() {
         dispatcher
             .dashboard_snapshot_cache
@@ -107,6 +137,11 @@ async fn fetch_emby_dashboard_snapshot_with_status(
     servers: &[EmbyServerConfig],
     limit_per_server: usize,
 ) -> (DashboardSnapshotValue, bool) {
+    let mut cancel = CancelSignal::from_dispatcher(dispatcher, None);
+    if cancel.is_cancelled() {
+        return (DashboardSnapshotValue::default(), false);
+    }
+
     let enabled_servers: Vec<EmbyServerConfig> = servers
         .iter()
         .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
@@ -114,11 +149,14 @@ async fn fetch_emby_dashboard_snapshot_with_status(
         .collect();
     let expected_servers = enabled_servers.len();
 
-    let per_server_results: Vec<Option<SingleServerSnapshot>> = stream::iter(enabled_servers)
-        .map(|srv| fetch_single_server_snapshot(dispatcher, srv, limit_per_server))
-        .buffered(MAX_CONCURRENT_EMBY_SERVERS)
-        .collect()
-        .await;
+    let per_server_results: Vec<Option<SingleServerSnapshot>> = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return (DashboardSnapshotValue::default(), false),
+        results = stream::iter(enabled_servers)
+            .map(|srv| fetch_single_server_snapshot(dispatcher, srv, limit_per_server))
+            .buffered(MAX_CONCURRENT_EMBY_SERVERS)
+            .collect::<Vec<_>>() => results,
+    };
 
     let mut summaries = Vec::new();
     let mut latest_items = Vec::new();
@@ -132,6 +170,11 @@ async fn fetch_emby_dashboard_snapshot_with_status(
         summaries.push(summary);
         latest_items.extend(server_wall);
         for (k, v) in server_title_posters {
+            if title_poster_map.len() >= MAX_TITLE_POSTER_ENTRIES
+                && !title_poster_map.contains_key(&k)
+            {
+                break;
+            }
             title_poster_map.entry(k).or_insert(v);
         }
     }

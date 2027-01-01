@@ -70,20 +70,28 @@ pub(in crate::integrations) fn validate_poster_content_type(
         "image/webp" => Ok("image/webp"),
         "image/gif" => Ok("image/gif"),
         "image/avif" => Ok("image/avif"),
-        _ => bail!(
-            "不支持的 Emby 海报 Content-Type: {}",
-            crate::outbound::truncate_body_for_log(value, 64)
-        ),
+        _ => {
+            let cleaned: String = value
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            bail!(
+                "不支持的 Emby 海报 Content-Type: {}",
+                crate::outbound::truncate_body_for_log(&cleaned, 64)
+            )
+        }
     }
 }
 
 pub(in crate::integrations) fn normalize_media_title_key(raw: &str) -> String {
     let mut s = raw.trim().to_string();
-    if s.ends_with(')') && s.len() > 7 {
+    if s.ends_with(')') && s.len() >= 7 {
         if let Some(pos) = s.rfind('(') {
-            let inside = &s[pos + 1..s.len() - 1];
-            if inside.len() == 4 && inside.chars().all(|c| c.is_ascii_digit()) {
-                s = s[..pos].trim().to_string();
+            if pos > 0 {
+                let inside = &s[pos + 1..s.len() - 1];
+                if inside.len() == 4 && inside.chars().all(|c| c.is_ascii_digit()) {
+                    s = s[..pos].trim().to_string();
+                }
             }
         }
     }

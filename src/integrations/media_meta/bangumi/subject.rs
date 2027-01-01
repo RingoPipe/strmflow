@@ -1,21 +1,33 @@
 use super::super::types::{BangumiEpisodeInfo, BangumiSubjectDetail};
 use super::client::{
     build_bangumi_rel_cache_key, build_bangumi_subject_cache_key, read_cached_json,
-    write_cached_json, BGM_API_BASE, BGM_ERROR_COOLDOWN_SECS, BGM_RELATIONS_TTL_SECS,
-    BGM_SEARCH_MISS_TTL_SECS, BGM_SUBJECT_TTL_SECS, BGM_USER_AGENT,
+    write_cached_json, BGM_API_BASE, BGM_ERROR_COOLDOWN_SECS, BGM_MAX_RESPONSE_BYTES,
+    BGM_RELATIONS_TTL_SECS, BGM_SEARCH_MISS_TTL_SECS, BGM_SUBJECT_TTL_SECS, BGM_USER_AGENT,
 };
 use super::seasons::{
     count_mapped_seasons_reached, is_non_tv_spin_off_title, map_bangumi_chain_to_seasons,
 };
 use crate::db::Database;
-use crate::integrations::http::{
-    drain_and_discard, read_bounded_json, MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
-};
+use crate::integrations::http::{drain_and_discard, read_bounded_json, MAX_DRAIN_BYTES};
 use anyhow::Result;
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 pub(crate) const MAX_BANGUMI_SEQUEL_HOPS: usize = 16;
+const MAX_BGM_EPISODES: usize = 1000;
+
+fn is_valid_http_poster_url(raw: &str) -> bool {
+    if raw.is_empty() || raw.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some_and(|h| !h.trim().is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
 
 async fn fetch_subject_episodes(
     http: &reqwest::Client,
@@ -37,7 +49,7 @@ async fn fetch_subject_episodes(
     {
         if ep_resp.status().is_success() {
             if let Ok(ep_val) =
-                read_bounded_json::<serde_json::Value>(ep_resp, MAX_JSON_RESPONSE_BYTES).await
+                read_bounded_json::<serde_json::Value>(ep_resp, BGM_MAX_RESPONSE_BYTES).await
             {
                 type0_total = ep_val
                     .get("total")
@@ -45,7 +57,7 @@ async fn fetch_subject_episodes(
                     .and_then(|n| u32::try_from(n).ok())
                     .filter(|&n| n > 0);
                 if let Some(arr) = ep_val.get("data").and_then(|v| v.as_array()) {
-                    for (idx, item) in arr.iter().enumerate() {
+                    for (idx, item) in arr.iter().take(MAX_BGM_EPISODES).enumerate() {
                         let ep_num = item
                             .get("ep")
                             .and_then(|v| v.as_u64())
@@ -156,8 +168,7 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
         write_cached_json(db, cache_key, &Option::<BangumiSubjectDetail>::None, ttl).await;
         return Ok(None);
     }
-    let subj: serde_json::Value = match read_bounded_json(subj_resp, MAX_JSON_RESPONSE_BYTES).await
-    {
+    let subj: serde_json::Value = match read_bounded_json(subj_resp, BGM_MAX_RESPONSE_BYTES).await {
         Ok(v) => v,
         Err(_) => {
             write_cached_json(
@@ -202,7 +213,7 @@ pub(super) async fn fetch_subject_and_episodes_cached_with_base(
                 .and_then(|v| v.as_str())
         })
         .map(str::trim)
-        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .filter(|u| is_valid_http_poster_url(u))
         .unwrap_or("")
         .to_string();
 
@@ -334,7 +345,7 @@ pub(super) async fn fetch_subject_sequel_id_cached_with_base(
         write_cached_json(db, cache_key, &Option::<i64>::None, ttl).await;
         return Ok(None);
     }
-    let val: serde_json::Value = match read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await {
+    let val: serde_json::Value = match read_bounded_json(resp, BGM_MAX_RESPONSE_BYTES).await {
         Ok(v) => v,
         Err(_) => {
             write_cached_json(db, cache_key, &Option::<i64>::None, BGM_ERROR_COOLDOWN_SECS).await;

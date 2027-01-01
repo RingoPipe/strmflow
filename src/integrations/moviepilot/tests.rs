@@ -1048,3 +1048,115 @@ async fn test_moviepilot_redacts_api_key_in_error_messages() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn test_moviepilot_hardening_credentials_control_chars_long_cjk_and_unsafe_media_urls() {
+    use axum::{extract::Query, http::StatusCode, routing::get, Json, Router};
+    use std::collections::HashMap;
+
+    // Embedded credentials and control characters in host URL must be rejected.
+    assert!(normalized_base_url("http://user:pass@127.0.0.1:3000").is_err());
+    assert!(normalized_base_url("http://127.0.0.1:3000\r\nX-Test: 1").is_err());
+
+    // Unsafe image schemes and protocol-relative URLs must be stripped from recognize payloads.
+    let unsafe_payload = json!({
+        "media_info": {
+            "tmdb_id": 123,
+            "backdrop_image": "javascript:alert(1)",
+            "poster_image": "//evil.example/p.jpg"
+        }
+    });
+    let parsed = parse_recognize_payload(&unsafe_payload).expect("payload parses");
+    assert_eq!(parsed.tmdb_id, "123");
+    assert!(parsed.backdrop_url.is_empty());
+    assert!(parsed.poster_url.is_empty());
+
+    let cred_payload = json!({
+        "media_info": {
+            "backdrop_path": "https://user:secret@img.example/bg.jpg",
+            "poster_path": "/valid/relative/poster.jpg"
+        }
+    });
+    let parsed_cred = parse_recognize_payload(&cred_payload).expect("cred payload parses");
+    assert!(parsed_cred.backdrop_url.is_empty());
+    assert_eq!(parsed_cred.poster_url, "/valid/relative/poster.jpg");
+
+    let seen_len = Arc::new(parking_lot::Mutex::new(0usize));
+    let seen_len_srv = Arc::clone(&seen_len);
+    let app = Router::new()
+        .route(
+            "/api/v1/system/env",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "success": false,
+                        "message": format!("secret_key_999 {}", "m".repeat(1000))
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/api/v1/media/recognize",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let seen_len = Arc::clone(&seen_len_srv);
+                async move {
+                    let title = q.get("title").cloned().unwrap_or_default();
+                    *seen_len.lock() = title.chars().count();
+                    Json(json!({ "media_info": { "tmdb_id": 888 } }))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    // Control characters in API key must fail cleanly without leaking the key.
+    let ctrl_cfg = MoviePilotConfig {
+        enabled: true,
+        host: format!("http://{}", addr),
+        api_key: "secret_ctrl\r\nkey".into(),
+        enable_recognize_fallback: true,
+        timeout_seconds: 5,
+        ..Default::default()
+    };
+    let ctrl_err = fetch_rename_formats(&dispatcher, &ctrl_cfg)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!ctrl_err.contains("secret_ctrl"));
+    assert!(recognize_media_fallback(&dispatcher, &ctrl_cfg, "test.mkv")
+        .await
+        .is_none());
+
+    // Oversized success=false message must be both redacted and truncated.
+    let cfg = MoviePilotConfig {
+        enabled: true,
+        host: format!("http://{}", addr),
+        api_key: "secret_key_999".into(),
+        enable_recognize_fallback: true,
+        timeout_seconds: 5,
+        ..Default::default()
+    };
+    let trunc_err = fetch_rename_formats(&dispatcher, &cfg)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!trunc_err.contains("secret_key_999"));
+    assert!(trunc_err.contains("[REDACTED]"));
+    assert!(trunc_err.len() < 400);
+
+    // Long CJK filename is truncated at a valid UTF-8 char boundary (<= 512 chars).
+    let long_cjk = "葬送的芙莉莲".repeat(200);
+    let ok = recognize_media_fallback(&dispatcher, &cfg, &long_cjk)
+        .await
+        .expect("long CJK title should succeed");
+    assert_eq!(ok.tmdb_id, "888");
+    assert_eq!(*seen_len.lock(), 512);
+
+    server.abort();
+}

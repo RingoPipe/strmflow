@@ -675,3 +675,90 @@ async fn fetch_subject_prefers_main_eps_over_total_episodes_with_op_ed() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn bangumi_hardening_rejects_oversized_payloads_unsafe_posters_and_symbol_queries() {
+    use super::client::BGM_MAX_RESPONSE_BYTES;
+    use super::search::normalize_search_keyword;
+
+    assert_eq!(
+        normalize_search_keyword("葬送的芙莉莲 [2023]"),
+        "葬送的芙莉莲"
+    );
+    assert_eq!(normalize_search_keyword("(2024)"), "(2024)");
+    assert_eq!(normalize_search_keyword("[2024]"), "[2024]");
+
+    let (_dir, db) = open_temp_db();
+    let http = reqwest::Client::new();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let app = Router::new()
+        .route(
+            "/v0/search/subjects",
+            post(move || {
+                let hits = Arc::clone(&hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    format!(
+                        "{{\"data\":[{{\"id\":1,\"name\":\"{}\"}}]}}",
+                        "x".repeat(BGM_MAX_RESPONSE_BYTES + 1024)
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v0/subjects/:id",
+            get(|Path(id): Path<i64>| async move {
+                if id == 700 {
+                    Json(json!({
+                        "name": "CredPoster",
+                        "images": { "large": "https://user:secret@lain.bgm.tv/pic.jpg" }
+                    }))
+                } else {
+                    Json(json!({
+                        "name": "CtrlPoster",
+                        "images": { "large": "https://lain.bgm.tv/pic.jpg\r\nX-Inject: 1" }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/v0/episodes",
+            get(|| async { Json(json!({ "data": [] })) }),
+        );
+    let (base, server) = spawn_mock_server(app).await;
+
+    // Pure punctuation query must short-circuit without hitting upstream.
+    assert_eq!(
+        search_anime_cached_with_base(&db, &http, &base, "！？：【】", None, false)
+            .await
+            .expect("ok"),
+        None
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // Oversized search response (> BGM_MAX_RESPONSE_BYTES) must degrade cleanly to None.
+    assert_eq!(
+        search_anime_cached_with_base(&db, &http, &base, "OversizedAnime", None, false)
+            .await
+            .expect("ok"),
+        None
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Embedded credentials and control chars in Bangumi poster URLs must be stripped.
+    let d700 = fetch_subject_and_episodes_cached_with_base(&db, &http, &base, 700, false)
+        .await
+        .expect("ok")
+        .expect("detail 700");
+    assert!(d700.poster_url.is_empty());
+
+    let d701 = fetch_subject_and_episodes_cached_with_base(&db, &http, &base, 701, false)
+        .await
+        .expect("ok")
+        .expect("detail 701");
+    assert!(d701.poster_url.is_empty());
+
+    server.abort();
+}

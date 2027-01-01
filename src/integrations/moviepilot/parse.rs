@@ -48,6 +48,31 @@ fn json_str_field(obj: &Value, keys: &[&str]) -> String {
     String::new()
 }
 
+fn sanitize_media_image_ref(raw: String) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return String::new();
+    }
+    if trimmed.starts_with('/') {
+        if trimmed.starts_with("//") {
+            return String::new();
+        }
+        return trimmed.to_string();
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return String::new();
+    };
+    if matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some_and(|h| !h.trim().is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+    {
+        trimmed.to_string()
+    } else {
+        String::new()
+    }
+}
+
 pub(crate) fn parse_recognize_payload(json: &Value) -> Option<MoviePilotRecognizeFallback> {
     let root = json.get("data").filter(|v| v.is_object()).unwrap_or(json);
     let meta = root.get("meta_info").filter(|v| v.is_object());
@@ -92,8 +117,10 @@ pub(crate) fn parse_recognize_payload(json: &Value) -> Option<MoviePilotRecogniz
         out.tmdb_id = json_str_field(mi, &["tmdb_id", "tmdbid"]);
         out.imdb_id = json_str_field(mi, &["imdb_id", "imdbid"]);
         out.overview = json_str_field(mi, &["overview"]);
-        out.backdrop_url = json_str_field(mi, &["backdrop_path", "backdrop_image"]);
-        out.poster_url = json_str_field(mi, &["poster_path", "poster_image"]);
+        out.backdrop_url =
+            sanitize_media_image_ref(json_str_field(mi, &["backdrop_path", "backdrop_image"]));
+        out.poster_url =
+            sanitize_media_image_ref(json_str_field(mi, &["poster_path", "poster_image"]));
         let year_str = json_str_field(mi, &["year"]);
         if let Ok(y) = year_str.parse::<u32>() {
             if (1900..=2100).contains(&y) {
