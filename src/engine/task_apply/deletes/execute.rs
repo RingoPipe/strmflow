@@ -40,7 +40,7 @@ fn delete_pending_folders(
 ) -> Vec<PathBuf> {
     let mut covered_folders = Vec::new();
     for item in pending_folder_deletes {
-        if !item.local_path.exists() {
+        if !crate::path_utils::to_windows_io_path(&item.local_path).exists() {
             continue;
         }
         let f_res = match smart_delete_local_folder_subtree(
@@ -59,10 +59,12 @@ fn delete_pending_folders(
             }
         };
         if f_res.used_direct_fastpath {
-            out.folders_fast_deleted += 1;
+            out.folders_fast_deleted = out.folders_fast_deleted.saturating_add(1);
         }
-        out.strm_deleted += f_res.deleted_strm_count;
-        out.meta_deleted_or_gc += f_res.deleted_meta_count;
+        out.strm_deleted = out.strm_deleted.saturating_add(f_res.deleted_strm_count);
+        out.meta_deleted_or_gc = out
+            .meta_deleted_or_gc
+            .saturating_add(f_res.deleted_meta_count);
         covered_folders.push(item.local_path.clone());
         if out.sample_actions.len() < MAX_SAMPLE_ACTIONS {
             out.sample_actions.push(format!(
@@ -111,7 +113,7 @@ fn delete_pending_strms(
                 }
             }
         }
-        out.strm_deleted += 1;
+        out.strm_deleted = out.strm_deleted.saturating_add(1);
         if out.sample_actions.len() < MAX_SAMPLE_ACTIONS {
             out.sample_actions
                 .push(format!("[-STRM] {}", item.rel_label));
@@ -132,14 +134,23 @@ fn delete_pending_strms(
         }
     }
     for (m_strm_root, batch_paths) in gc_batches_by_root {
-        if let Ok(gc_paths) = gc_after_strms_deleted_batch(
+        match gc_after_strms_deleted_batch(
             &m_strm_root,
             &batch_paths,
             cfg.protect_subs,
             cfg.clean_empty,
             cfg.dry_run,
         ) {
-            out.meta_deleted_or_gc += gc_paths.len();
+            Ok(gc_paths) => {
+                out.meta_deleted_or_gc = out.meta_deleted_or_gc.saturating_add(gc_paths.len());
+            }
+            Err(err) => {
+                tracing::warn!(
+                    root = %m_strm_root.display(),
+                    error = %err,
+                    "Failed to GC paired metadata after batch STRM delete"
+                );
+            }
         }
     }
 }
@@ -172,7 +183,7 @@ fn delete_pending_metas(
                 }
             }
         }
-        out.meta_deleted_or_gc += 1;
+        out.meta_deleted_or_gc = out.meta_deleted_or_gc.saturating_add(1);
         if let Some(ref action) = item.sample_action {
             if out.sample_actions.len() < MAX_SAMPLE_ACTIONS {
                 out.sample_actions.push(action.clone());

@@ -72,10 +72,9 @@ pub(super) async fn count_existing_strms_for_breaker(
         CircuitBreakerScanRequirement::Unbounded => {
             let strm_roots = dedupe_and_prune_strm_roots(raw_roots);
             tokio::task::spawn_blocking(move || {
-                strm_roots
-                    .iter()
-                    .map(|r| count_surviving_main_strms(r))
-                    .sum::<usize>()
+                strm_roots.iter().fold(0usize, |acc, r| {
+                    acc.saturating_add(count_surviving_main_strms(r))
+                })
             })
             .await
             .map_err(|e| anyhow!("统计存量 STRM 数量任务异常: {}", e))
@@ -94,18 +93,21 @@ pub(super) async fn evaluate_planned_deletes_circuit_breaker(
     Option<PendingApprovalBatch>,
     Option<(CircuitBreakerReason, String)>,
 )> {
-    let planned_strm_deletes: usize = plan.pending_strm_deletes.len()
-        + plan
-            .pending_folder_deletes
-            .iter()
-            .map(|d| d.est_strm_count)
-            .sum::<usize>();
+    let planned_strm_deletes: usize = plan
+        .pending_folder_deletes
+        .iter()
+        .fold(plan.pending_strm_deletes.len(), |acc, d| {
+            acc.saturating_add(d.est_strm_count)
+        });
     let planned_strm_creates = stats.strm_created.saturating_add(verified_planned_creates);
     let current_net_deletes = planned_strm_deletes.saturating_sub(planned_strm_creates);
 
     let trigger_reason = if dry_run || current_net_deletes == 0 {
         None
     } else {
+        if coord.is_shutting_down() {
+            anyhow::bail!("任务已取消");
+        }
         let recent_net_deletes = coord.recent_task_delete_count(&task.id).await?;
         let effective_net_deletes = current_net_deletes.saturating_add(recent_net_deletes);
         let scan_req = SyncCoordinator::circuit_breaker_scan_requirement(
@@ -458,6 +460,77 @@ mod tests {
         .await
         .unwrap();
         assert!(batch.is_none() && log.is_none());
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn evaluate_planned_deletes_handles_overflow_non_finite_ratio_and_shutdown() {
+        let tmp = TempDir::new().unwrap();
+        let (_db, coord, shutdown_tx) = super::super::test_harness::make_test_coord_with_shutdown(
+            &tmp.path().join("cb_edge.db"),
+        );
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        for i in 0..25 {
+            std::fs::write(strm_root.join(format!("item{i}.strm")), "x").unwrap();
+        }
+
+        let mut task = make_test_task("t_edge", "EdgeTask", "drv_1", &strm_root);
+        task.circuit_breaker_enabled = true;
+        task.max_delete_count = 10;
+        task.max_delete_ratio = f64::NAN;
+
+        // Saturating fold must not panic when est_strm_count overflows usize::MAX.
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = TaskApplyPlan::default();
+        plan.strm_roots.push(strm_root.clone());
+        plan.pending_folder_deletes.push(PendingFolderDelete {
+            local_path: strm_root.join("BigA"),
+            rel_label: "BigA".into(),
+            est_strm_count: usize::MAX,
+            mapping_strm_root: strm_root.clone(),
+            cloud_full_path: "/Movies/BigA".into(),
+        });
+        plan.pending_folder_deletes.push(PendingFolderDelete {
+            local_path: strm_root.join("BigB"),
+            rel_label: "BigB".into(),
+            est_strm_count: 5,
+            mapping_strm_root: strm_root.clone(),
+            cloud_full_path: "/Movies/BigB".into(),
+        });
+
+        let (batch, log) = evaluate_planned_deletes_circuit_breaker(
+            &coord, &task, false, 0, &mut stats, &mut plan,
+        )
+        .await
+        .unwrap();
+        assert!(batch.is_some());
+        assert!(log.is_some());
+        assert!(stats.circuit_breaker_triggered);
+
+        // Shutdown must abort breaker evaluation before DB/disk work.
+        let _ = shutdown_tx.send(true);
+        let mut sd_stats = SyncExecutionStats::default();
+        let mut sd_plan = TaskApplyPlan::default();
+        sd_plan.strm_roots.push(strm_root.clone());
+        sd_plan.pending_strm_deletes.push(PendingStrmDelete {
+            local_path: strm_root.join("item0.strm"),
+            rel_label: "item0.strm".into(),
+            mapping_strm_root: strm_root,
+            cloud_full_path: "/Movies/item0.mkv".into(),
+        });
+        let err = evaluate_planned_deletes_circuit_breaker(
+            &coord,
+            &task,
+            false,
+            0,
+            &mut sd_stats,
+            &mut sd_plan,
+        )
+        .await
+        .expect_err("shutdown must cancel breaker evaluation");
+        assert!(err.to_string().contains("任务已取消"));
 
         coord.shutdown_log_writer().await;
     }

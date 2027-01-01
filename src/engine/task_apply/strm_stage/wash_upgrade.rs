@@ -31,30 +31,52 @@ pub(in super::super) async fn refresh_wash_upgrade_strm(
     let sp_bg = sp.clone();
     let (refreshed, remove_errors) = tokio::task::spawn_blocking(move || {
         let mut remove_errors = Vec::new();
-        if !sp_bg.exists() {
+        let sp_io = crate::path_utils::to_windows_io_path(&sp_bg);
+        if !sp_io.exists() {
             return (false, remove_errors);
         }
         if dry_run {
             return (true, remove_errors);
         }
-        if let Ok(c) = std::fs::read(&sp_bg) {
-            if let Err(err) = crate::path_utils::atomic_write_file(&sp_bg, &c) {
+        match std::fs::read(sp_io.as_ref()) {
+            Ok(c) => {
+                if let Err(err) = crate::path_utils::atomic_write_file(&sp_bg, &c) {
+                    tracing::warn!(
+                        path = %sp_bg.display(),
+                        error = %err,
+                        "Failed to atomically refresh wash-upgrade STRM file"
+                    );
+                    remove_errors.push(format!("刷新洗版 STRM 文件失败: {}", err));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return (false, remove_errors);
+            }
+            Err(err) => {
                 tracing::warn!(
                     path = %sp_bg.display(),
                     error = %err,
-                    "Failed to atomically refresh wash-upgrade STRM file"
+                    "Failed to read wash-upgrade STRM file"
                 );
+                remove_errors.push(format!("读取洗版 STRM 文件失败: {}", err));
             }
         }
         let (Some(pdir), Some(stem)) = (sp_bg.parent(), sp_bg.file_stem().and_then(|s| s.to_str()))
         else {
             return (true, remove_errors);
         };
-        if let Ok(rd) = std::fs::read_dir(pdir) {
+        let pdir_io = crate::path_utils::to_windows_io_path(pdir);
+        if let Ok(rd) = std::fs::read_dir(pdir_io.as_ref()) {
             for e in rd.flatten() {
                 let fnm = e.file_name().to_string_lossy().to_string();
                 if is_paired_to_stem(&fnm, stem) && is_stream_tech_cache(&fnm) {
-                    match std::fs::remove_file(e.path()) {
+                    let is_regular_file = e.file_type().map(|ft| ft.is_file()).unwrap_or(false);
+                    if !is_regular_file {
+                        continue;
+                    }
+                    let entry_path = e.path();
+                    let entry_io = crate::path_utils::to_windows_io_path(&entry_path);
+                    match std::fs::remove_file(entry_io.as_ref()) {
                         Ok(()) => {}
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                         Err(err) => {
@@ -198,5 +220,37 @@ mod tests {
         .unwrap();
         assert_eq!(err_stats.wash_upgrades_refreshed, 0);
         assert_eq!(err_stats.errors.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refresh_wash_upgrade_strm_skips_symlinked_tech_cache() {
+        let tmp = TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let strm_file = strm_root.join("Film.strm");
+        let outside_target = outside.join("keep.json");
+        let symlink_cache = strm_root.join("Film-mediainfo.json");
+        std::fs::write(&strm_file, "https://example.com/Film.mkv").unwrap();
+        std::fs::write(&outside_target, "{}").unwrap();
+        std::os::unix::fs::symlink(&outside_target, &symlink_cache).unwrap();
+
+        let node = make_test_node("f_wash", "drv1", "drv1", "Film.mkv", false, 2048, "new_md5");
+        let ch = mk_change("Film.mkv");
+        let mut stats = SyncExecutionStats::default();
+        let mut plan = TaskApplyPlan::default();
+        refresh_wash_upgrade_strm(
+            &ch, &node, "Film.mkv", &strm_root, false, &mut stats, &mut plan,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(stats.wash_upgrades_refreshed, 1);
+        assert!(stats.errors.is_empty());
+        assert!(symlink_cache.symlink_metadata().is_ok());
+        assert!(outside_target.exists());
     }
 }

@@ -89,7 +89,7 @@ async fn run_drive_incremental_sync_with_job_inner(
     existing_job_id: Option<&str>,
     parent_ctrl: Option<&JobControl>,
 ) -> Result<IncrementalSyncOutcome> {
-    if parent_ctrl.is_some_and(JobControl::is_cancelled) {
+    if coord.is_shutting_down() || parent_ctrl.is_some_and(JobControl::is_cancelled) {
         bail!("任务已取消");
     }
     let (initial_drive, tasks, cfg) =

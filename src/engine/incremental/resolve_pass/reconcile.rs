@@ -67,7 +67,7 @@ pub(in crate::engine::incremental) async fn resolve_staged_changes_pass3(
                 overlay_moved.resolve_node_paths_batch_cached(&bdb, &node_ids_owned)?;
             let mut counts = HashMap::with_capacity(deleted_dir_ids_to_count.len());
             for fid in deleted_dir_ids_to_count {
-                let c = bdb.count_subtree_files(&fid).unwrap_or(0);
+                let c = bdb.count_subtree_files(&fid)?;
                 counts.insert(fid, c);
             }
             Ok((overlay_moved, true, final_paths, counts))
@@ -79,7 +79,8 @@ pub(in crate::engine::incremental) async fn resolve_staged_changes_pass3(
     }
 
     let mut orphan_alive_count = 0usize;
-    let mut resolved_changes = Vec::with_capacity(staged_alive.len() + kept_deleted.len());
+    let mut resolved_changes =
+        Vec::with_capacity(staged_alive.len().saturating_add(kept_deleted.len()));
     for (sc, new_path) in staged_alive.into_iter().zip(final_paths) {
         if new_path.is_none() && sc.entry.node.is_some() {
             orphan_alive_count += 1;

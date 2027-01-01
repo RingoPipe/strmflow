@@ -16,6 +16,7 @@ pub(in crate::engine::incremental) fn build_incremental_apply_snapshot(
     build_incremental_apply_snapshot_with_prefixes(db, drive_id, changes, &mut overlay_copy, None)
 }
 
+#[cfg(test)]
 pub(in crate::engine::incremental) fn build_incremental_apply_snapshot_with_prefixes(
     db: &BlockingReadDb,
     drive_id: &str,
@@ -23,6 +24,23 @@ pub(in crate::engine::incremental) fn build_incremental_apply_snapshot_with_pref
     overlay: &mut StagedTreeOverlay,
     monitor_prefixes: Option<&[String]>,
 ) -> IncrementalApplySnapshot {
+    try_build_incremental_apply_snapshot_with_prefixes(
+        db,
+        drive_id,
+        changes,
+        overlay,
+        monitor_prefixes,
+    )
+    .unwrap_or_default()
+}
+
+pub(in crate::engine::incremental) fn try_build_incremental_apply_snapshot_with_prefixes(
+    db: &BlockingReadDb,
+    drive_id: &str,
+    changes: &[ResolvedCloudChange],
+    overlay: &mut StagedTreeOverlay,
+    monitor_prefixes: Option<&[String]>,
+) -> Result<IncrementalApplySnapshot> {
     let mut snapshot = IncrementalApplySnapshot::default();
     let mut eligible_dirs: Vec<(&str, &str)> = Vec::new();
     let mut sibling_queries: Vec<(String, String, String)> = Vec::new();
@@ -79,21 +97,18 @@ pub(in crate::engine::incremental) fn build_incremental_apply_snapshot_with_pref
             }
         }
 
-        if let Ok(subtrees) =
-            overlay.list_subtrees_files_with_rel_path_batch(db, drive_id, &dir_root_ids)
-        {
-            snapshot.dir_subtrees = subtrees;
-        }
+        // Propagate DB read errors so moved/added directories never silently drop descendants.
+        snapshot.dir_subtrees =
+            overlay.list_subtrees_files_with_rel_path_batch(db, drive_id, &dir_root_ids)?;
     }
 
     if !sibling_queries.is_empty() {
-        if let Ok(siblings) = overlay.find_surviving_siblings_batch(db, drive_id, &sibling_queries)
-        {
-            snapshot.surviving_siblings = siblings;
-        }
+        // Fail closed on DB errors so surviving-sibling protection is never silently bypassed.
+        snapshot.surviving_siblings =
+            overlay.find_surviving_siblings_batch(db, drive_id, &sibling_queries)?;
     }
 
-    snapshot
+    Ok(snapshot)
 }
 
 pub(in crate::engine::incremental) async fn build_cas_apply_snapshot(
@@ -117,13 +132,13 @@ pub(in crate::engine::incremental) async fn build_cas_apply_snapshot(
             if cur_token != base_token_owned {
                 return Ok((changes_moved, ov_moved, None));
             }
-            let snap = build_incremental_apply_snapshot_with_prefixes(
+            let snap = try_build_incremental_apply_snapshot_with_prefixes(
                 &bdb,
                 &drive_id_owned,
                 &changes_moved,
                 &mut ov_moved,
                 Some(&monitor_prefixes),
-            );
+            )?;
             Ok((changes_moved, ov_moved, Some(snap)))
         })
         .await?;

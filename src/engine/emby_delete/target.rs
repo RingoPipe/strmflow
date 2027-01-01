@@ -8,7 +8,8 @@ pub(super) fn resolve_emby_delete_target(
     cfg: &AppConfig,
     tasks: &[SyncTask],
 ) -> EmbyTargetResolution {
-    let meta = match std::fs::symlink_metadata(candidate) {
+    let candidate_io = crate::path_utils::to_windows_io_path(candidate);
+    let meta = match std::fs::symlink_metadata(candidate_io.as_ref()) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return EmbyTargetResolution::NotFound;

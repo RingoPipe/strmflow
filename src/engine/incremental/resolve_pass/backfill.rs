@@ -78,7 +78,7 @@ async fn backfill_single_node_ancestors(
         let drive_id_q = drive.drive_id.clone();
         let cur_pid_q = cur_pid.clone();
         let failed_q = state.failed_parent_ids.clone();
-        let remaining_hops = MAX_BACKFILL_HOPS_PER_NODE - hops;
+        let remaining_hops = MAX_BACKFILL_HOPS_PER_NODE.saturating_sub(hops);
         let had_full_budget = remaining_hops == MAX_BACKFILL_HOPS_PER_NODE;
         let overlay_moved = std::mem::take(&mut state.overlay);
         let (ov_back, missing_pid, walked_hops) = coord
@@ -95,7 +95,7 @@ async fn backfill_single_node_ancestors(
             })
             .await?;
         state.overlay = ov_back;
-        hops += walked_hops;
+        hops = hops.saturating_add(walked_hops);
         let Some(fetch_pid) = missing_pid else {
             walk_pids.push((cur_pid.clone(), had_full_budget));
             if walked_hops < remaining_hops {
@@ -124,7 +124,7 @@ async fn backfill_single_node_ancestors(
                     walk_pids.push((fetch_pid, false));
                 }
                 cur_pid = next_pid;
-                hops += 1;
+                hops = hops.saturating_add(1);
             }
             Ok(None) | Err(_) => {
                 state.failed_parent_ids.insert(fetch_pid);

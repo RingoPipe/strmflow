@@ -56,9 +56,18 @@ pub(in super::super) async fn apply_committed_task_local_changes(
         )
         .await?;
 
-        local_out.stats.folders_fast_deleted += del_res.folders_fast_deleted;
-        local_out.stats.strm_deleted += del_res.strm_deleted;
-        local_out.stats.meta_deleted_or_gc += del_res.meta_deleted_or_gc;
+        local_out.stats.folders_fast_deleted = local_out
+            .stats
+            .folders_fast_deleted
+            .saturating_add(del_res.folders_fast_deleted);
+        local_out.stats.strm_deleted = local_out
+            .stats
+            .strm_deleted
+            .saturating_add(del_res.strm_deleted);
+        local_out.stats.meta_deleted_or_gc = local_out
+            .stats
+            .meta_deleted_or_gc
+            .saturating_add(del_res.meta_deleted_or_gc);
         let sample_room = MAX_SAMPLE_ACTIONS.saturating_sub(local_out.stats.sample_actions.len());
         local_out
             .stats

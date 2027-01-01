@@ -9,7 +9,8 @@ pub(super) fn remove_emby_strm_and_gc(
     protect_subs: bool,
     clean_empty: bool,
 ) -> (EmbyDeleteOutcome, Option<String>) {
-    let meta = match std::fs::symlink_metadata(candidate_exec) {
+    let candidate_io = crate::path_utils::to_windows_io_path(candidate_exec);
+    let meta = match std::fs::symlink_metadata(candidate_io.as_ref()) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return (EmbyDeleteOutcome::NotFound, None);
@@ -42,12 +43,18 @@ pub(super) fn remove_emby_strm_and_gc(
             );
         }
     };
-    if !canonical_strm.is_file()
+    let canonical_io = crate::path_utils::to_windows_io_path(&canonical_strm);
+    let is_strm = canonical_strm
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("strm"));
+    if !is_strm
+        || !canonical_io.is_file()
         || !crate::path_utils::path_strictly_within(&canonical_strm, canonical_root)
     {
         return (EmbyDeleteOutcome::Rejected, None);
     }
-    match std::fs::remove_file(&canonical_strm) {
+    match std::fs::remove_file(canonical_io.as_ref()) {
         Ok(()) => {
             let gc_err = if enable_gc {
                 gc_after_strm_deleted(
@@ -144,5 +151,18 @@ mod tests {
         assert!(!strm_file.exists());
         assert!(!nfo_file.exists());
         assert!(!show_dir.exists());
+    }
+
+    #[test]
+    fn remove_emby_strm_rejects_non_strm_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonicalize_clean(dir.path()).unwrap();
+        let nfo_file = root.join("movie.nfo");
+        std::fs::write(&nfo_file, "<movie/>").unwrap();
+
+        let (outcome, gc_err) = remove_emby_strm_and_gc(&nfo_file, &root, true, true, true);
+        assert_eq!(outcome, EmbyDeleteOutcome::Rejected);
+        assert!(gc_err.is_none());
+        assert!(nfo_file.exists());
     }
 }
