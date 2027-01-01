@@ -33,7 +33,7 @@ pub(in crate::engine::full_sync) async fn run_with_deferred_tree_outcome(
     .await?;
 
     let (healthy_siblings, all_siblings_healthy) =
-        validate_sibling_mounts(coord, sibling_tasks, &ctx.cfg).await;
+        validate_sibling_mounts(coord, sibling_tasks, &ctx.cfg, ctx.task_ctrl.as_ref()).await?;
 
     let trigger_window_overlay = stage_trigger_window_overlay(
         coord,

@@ -241,5 +241,104 @@ describe('taskDirsHelpers', () => {
     const removed = removeFolderMappingAt(patched, 0);
     expect(removed).toHaveLength(1);
     expect(removed[0].cloud_path).toBe('/B');
+
+    expect(updateFolderMappingAt(mappings, -1, { cloud_path: '/X' })).toBe(mappings);
+    expect(updateFolderMappingAt(mappings, 99, { cloud_path: '/X' })).toBe(mappings);
+  });
+
+  it('resolves STRM preview across empty roots, Windows paths, blank drive names, and OpenList switch', () => {
+    const baseMapping = {
+      cloud_path: '/Movies',
+      cloud_folder_id: 'fld-movies',
+      strm_sub_dir: '',
+      local_mount_path: '',
+    };
+
+    const noBase = resolveMappingStrmPreview(
+      makeTask({ local_mount_root: '', folder_mappings: [baseMapping] }),
+      'MyDrive',
+      baseMapping
+    );
+    expect(noBase).toEqual({
+      effectiveMountRoot: '',
+      previewContent: '',
+      hasDuplicateTrailingSegment: false,
+      suggestedMountPath: '',
+    });
+
+    const noMappings = resolveMappingStrmPreview(
+      makeTask({ local_mount_root: '/mnt/root', folder_mappings: [] }),
+      'MyDrive',
+      baseMapping
+    );
+    expect(noMappings.effectiveMountRoot).toBe('/mnt/root');
+    expect(noMappings.previewContent).toBe('/mnt/root/示例剧集/S01E01.mkv');
+
+    const rootOnly = resolveMappingStrmPreview(
+      makeTask({ local_mount_root: '/mnt/root', folder_mappings: [baseMapping] }),
+      'MyDrive',
+      { ...baseMapping, cloud_path: '' }
+    );
+    expect(rootOnly.effectiveMountRoot).toBe('/mnt/root');
+    expect(rootOnly.hasDuplicateTrailingSegment).toBe(false);
+
+    const driveNameOnly = resolveMappingStrmPreview(
+      makeTask({ local_mount_root: '/mnt/root', folder_mappings: [baseMapping] }),
+      'MyDrive',
+      { ...baseMapping, cloud_path: '/MyDrive' }
+    );
+    expect(driveNameOnly.effectiveMountRoot).toBe('/mnt/root');
+
+    const blankDriveWithPath = resolveMappingStrmPreview(
+      makeTask({ local_mount_root: '/mnt/root', folder_mappings: [baseMapping] }),
+      '',
+      { ...baseMapping, cloud_path: 'Series/SciFi' }
+    );
+    expect(blankDriveWithPath.effectiveMountRoot).toBe('/mnt/root/Series/SciFi');
+    expect(blankDriveWithPath.hasDuplicateTrailingSegment).toBe(false);
+
+    const blankDriveBlankPath = resolveMappingStrmPreview(
+      makeTask({ local_mount_root: '/mnt/root', folder_mappings: [baseMapping] }),
+      '',
+      { ...baseMapping, cloud_path: '' }
+    );
+    expect(blankDriveBlankPath.effectiveMountRoot).toBe('/mnt/root');
+
+    const windowsPreview = resolveMappingStrmPreview(
+      makeTask({ local_mount_root: 'Z:\\Media\\Drama\\', folder_mappings: [baseMapping] }),
+      'MyDrive',
+      { ...baseMapping, cloud_path: '/EMBY/Drama' }
+    );
+    expect(windowsPreview.effectiveMountRoot).toBe('Z:\\Media\\Drama\\EMBY\\Drama');
+    expect(windowsPreview.previewContent).toBe(
+      'Z:\\Media\\Drama\\EMBY\\Drama\\示例剧集\\S01E01.mkv'
+    );
+    expect(windowsPreview.hasDuplicateTrailingSegment).toBe(true);
+
+    const openListDrive = makeDrive({
+      drive_id: 'ol-1',
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify({ host: 'https://ol.example.com', root_path: '/Media' }),
+    });
+    const switchedEmptyUrl = switchTaskDrive(
+      makeTask({ cloud_base_url: '' }),
+      'ol-1',
+      openListDrive
+    );
+    expect(switchedEmptyUrl).toMatchObject({
+      drive_id: 'ol-1',
+      strm_mode: 'cloud',
+      cloud_link_type: 'alist',
+      cloud_base_url: 'https://ol.example.com',
+      poll_interval_seconds: 0,
+      realtime_webhook_enabled: false,
+    });
+
+    const switchedCustomUrl = switchTaskDrive(
+      makeTask({ cloud_base_url: 'https://custom.example.com' }),
+      'ol-1',
+      openListDrive
+    );
+    expect(switchedCustomUrl.cloud_base_url).toBe('https://custom.example.com');
   });
 });

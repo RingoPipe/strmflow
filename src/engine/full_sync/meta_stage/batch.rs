@@ -50,13 +50,19 @@ impl StagedMetaDownloadBatch {
             })
             .collect();
         let keep_flags = tokio::task::spawn_blocking(move || {
+            let mut dir_cache: std::collections::HashMap<PathBuf, bool> =
+                std::collections::HashMap::new();
             checks
                 .into_iter()
                 .map(|(require_existing, parent_opt)| {
                     if !require_existing {
                         return true;
                     }
-                    parent_opt.is_none_or(|p| crate::path_utils::to_windows_io_path(&p).is_dir())
+                    parent_opt.is_none_or(|p| {
+                        *dir_cache.entry(p).or_insert_with_key(|k| {
+                            crate::path_utils::to_windows_io_path(k).is_dir()
+                        })
+                    })
                 })
                 .collect::<Vec<bool>>()
         })

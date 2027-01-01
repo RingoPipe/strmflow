@@ -56,11 +56,17 @@ pub(super) fn scan_full_local_blocking(mut ctx: LocalScanCtx) -> Result<FullLoca
         }
         let fname = entry.file_name().to_string_lossy();
         let ext = file_ext_lower(&fname);
-        let fsize = entry
-            .metadata()
+        let is_strm = ctx.rules.strm_exts.contains(&ext);
+        let is_meta = !is_strm && ctx.rules.meta_exts.contains(&ext);
+        if !is_strm && !is_meta {
+            continue;
+        }
+        let src_md = entry.metadata().ok();
+        let fsize = src_md
+            .as_ref()
             .map_or(0, |md| i64::try_from(md.len()).unwrap_or(i64::MAX));
 
-        if ctx.rules.strm_exts.contains(&ext) {
+        if is_strm {
             process_local_strm_file(
                 &ctx,
                 &mut strm_validator,
@@ -69,10 +75,18 @@ pub(super) fn scan_full_local_blocking(mut ctx: LocalScanCtx) -> Result<FullLoca
                 fsize,
                 &mut out,
             )?;
-        } else if ctx.rules.meta_exts.contains(&ext)
-            && reconcile_full_local_meta_file(&ctx, &rel_path, &entry, fsize, &mut out)?
-        {
+        } else if reconcile_full_local_meta_file(
+            &ctx,
+            &rel_path,
+            &entry,
+            src_md.as_ref(),
+            fsize,
+            &mut out,
+        )? {
             out.meta_downloaded += 1;
+        }
+        if out.was_cancelled {
+            break;
         }
     }
 

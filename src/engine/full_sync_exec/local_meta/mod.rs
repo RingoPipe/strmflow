@@ -19,14 +19,23 @@ pub(super) async fn reconcile_local_only_metadata(
     pending_approval: &mut Option<(PendingApprovalBatch, crate::engine::CircuitBreakerReason)>,
     state: &mut FullSyncRunState,
 ) -> Result<()> {
+    if state.was_cancelled || ctx.task_ctrl.is_cancelled() {
+        state.was_cancelled = true;
+        return Ok(());
+    }
     let has_drive_and_acc = snapshot.maybe_drive.is_some() && snapshot.maybe_acc.is_some();
     let classified = classify::classify_local_only_metadata(
         task,
         ctx.rules,
         has_drive_and_acc,
+        ctx.task_ctrl,
         local_only_metas,
     )
     .await?;
+    if classified.cancelled {
+        state.was_cancelled = true;
+        return Ok(());
+    }
 
     let pending_local_uploads =
         if let (Some(ref drive), Some(_)) = (&snapshot.maybe_drive, &snapshot.maybe_acc) {
@@ -44,6 +53,7 @@ pub(super) async fn reconcile_local_only_metadata(
 
     delete::delete_or_defer_local_only_metas(
         ctx.dry_run,
+        ctx.task_ctrl,
         classified.local_metas_to_delete,
         pending_approval,
         state,

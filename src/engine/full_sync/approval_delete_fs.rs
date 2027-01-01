@@ -1,9 +1,11 @@
 use super::approval_snapshot::ApprovalLiveSnapshot;
 use crate::engine::MAX_SAMPLE_ACTIONS;
+use crate::job_control::JobControl;
 use crate::metadata::{gc_after_strms_deleted_batch, smart_delete_local_folder_subtree};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(super) struct ApprovalDeleteContext {
     pub(super) batch_id: String,
@@ -17,6 +19,7 @@ pub(super) struct ApprovalDeleteContext {
     pub(super) clean_empty_folders: bool,
     pub(super) direct_folder_delete_fastpath: bool,
     pub(super) live_snapshot: Option<ApprovalLiveSnapshot>,
+    pub(super) job_ctrl: Option<Arc<JobControl>>,
 }
 
 #[derive(Default)]
@@ -96,6 +99,13 @@ fn execute_approval_folder_deletes(
     outcome: &mut ApprovalDeleteOutcome,
 ) -> Result<()> {
     for fp in &ctx.delete_folder_paths {
+        if ctx
+            .job_ctrl
+            .as_deref()
+            .is_some_and(JobControl::is_cancelled)
+        {
+            bail!("任务已取消");
+        }
         let p = PathBuf::from(fp);
         let Some((meta, canonical_p)) = inspect_approval_target(&ctx.batch_id, &p, "目录")?
         else {
@@ -166,6 +176,13 @@ fn execute_approval_strm_deletes(
 ) -> Result<()> {
     let mut deleted_by_root: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     for sp_s in &ctx.delete_strm_paths {
+        if ctx
+            .job_ctrl
+            .as_deref()
+            .is_some_and(JobControl::is_cancelled)
+        {
+            bail!("任务已取消");
+        }
         let sp = PathBuf::from(sp_s);
         let Some((_meta, canonical_sp)) = inspect_approval_target(&ctx.batch_id, &sp, "STRM")?
         else {
@@ -215,6 +232,13 @@ fn execute_approval_strm_deletes(
     }
     if ctx.enable_orphan_gc {
         for (root, deleted_strms) in &deleted_by_root {
+            if ctx
+                .job_ctrl
+                .as_deref()
+                .is_some_and(JobControl::is_cancelled)
+            {
+                bail!("任务已取消");
+            }
             if let Ok(gc) = gc_after_strms_deleted_batch(
                 root,
                 deleted_strms,
@@ -244,6 +268,13 @@ fn execute_approval_meta_deletes(
     outcome: &mut ApprovalDeleteOutcome,
 ) -> Result<()> {
     for mp_s in &ctx.delete_meta_paths {
+        if ctx
+            .job_ctrl
+            .as_deref()
+            .is_some_and(JobControl::is_cancelled)
+        {
+            bail!("任务已取消");
+        }
         let mp = PathBuf::from(mp_s);
         let Some((_meta, canonical_mp)) = inspect_approval_target(&ctx.batch_id, &mp, "元数据")?
         else {
@@ -323,6 +354,7 @@ mod tests {
             clean_empty_folders: false,
             direct_folder_delete_fastpath: false,
             live_snapshot: None,
+            job_ctrl: None,
         }
     }
 
@@ -496,5 +528,32 @@ mod tests {
             format_approval_rel_label(&target, &roots, &[]),
             "Film/film.strm"
         );
+    }
+
+    #[test]
+    fn aborts_promptly_when_job_control_is_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let show_dir = root.join("Show");
+        std::fs::create_dir_all(&show_dir).unwrap();
+
+        let strm = show_dir.join("ep1.strm");
+        let nfo = show_dir.join("ep1.nfo");
+        std::fs::write(&strm, b"url").unwrap();
+        std::fs::write(&nfo, b"<episode/>").unwrap();
+
+        let ctrl = Arc::new(JobControl::new());
+        ctrl.cancel();
+        let mut ctx = base_ctx(vec![root]);
+        ctx.delete_strm_paths = vec![strm.to_string_lossy().to_string()];
+        ctx.delete_meta_paths = vec![nfo.to_string_lossy().to_string()];
+        ctx.job_ctrl = Some(ctrl);
+
+        let err = execute_approval_deletions_blocking(ctx)
+            .err()
+            .expect("cancelled approval delete must error");
+        assert!(err.to_string().contains("任务已取消"));
+        assert!(strm.exists());
+        assert!(nfo.exists());
     }
 }

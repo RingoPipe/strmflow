@@ -7,6 +7,7 @@ use crate::metadata_transfer::{
 use crate::models::{SyncExecutionStats, SyncTask};
 use anyhow::Result;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub(in crate::engine::full_sync_exec) async fn execute_deferred_full_sync_local_meta_uploads(
     coord: &SyncCoordinator,
@@ -107,9 +108,18 @@ pub(super) async fn upload_pending_metadata_batch(
         stats.errors.push(err);
     }
     if !uploaded_nodes.is_empty() {
+        // Persist nodes that already landed on Drive even if the batch was cancelled midway,
+        // using a short bounded lock wait on cancellation so self-upload tracking stays accurate
+        // without blocking shutdown.
         let _commit_guard = if !task.drive_id.is_empty() && !cfg.drive_lock_held {
             let lock = coord.lock_for_drive(&task.drive_id);
-            Some(lock_mutex_owned_cancellable(lock, Some(cfg.task_ctrl)).await?)
+            if up_outcome.was_cancelled || cfg.task_ctrl.is_cancelled() {
+                tokio::time::timeout(Duration::from_millis(250), lock.lock_owned())
+                    .await
+                    .ok()
+            } else {
+                Some(lock_mutex_owned_cancellable(lock, Some(cfg.task_ctrl)).await?)
+            }
         } else {
             None
         };

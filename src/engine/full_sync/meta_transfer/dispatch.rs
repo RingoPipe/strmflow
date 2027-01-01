@@ -38,37 +38,42 @@ async fn run_openlist_meta_downloads(
             was_cancelled = true;
             break;
         }
-        let dl_res: anyhow::Result<()> =
-            if item.use_local_mount && !item.local_mount_root.trim().is_empty() {
-                let src = PathBuf::from(item.local_mount_root.trim())
-                    .join(item.rel_path.trim_start_matches('/'));
-                let dst = item.dst.clone();
-                if let Some(parent) = dst.parent() {
-                    let _ = crate::path_utils::create_dir_all_inheriting_perms_async(parent).await;
-                }
-                tokio::fs::copy(&src, &dst).await.map(|_| ()).map_err(|e| {
-                    anyhow::anyhow!("本地挂载复制元数据失败 ({}): {}", item.rel_path, e)
-                })
+        let dl_res: anyhow::Result<()> = if item.use_local_mount
+            && !item.local_mount_root.trim().is_empty()
+        {
+            let src = PathBuf::from(item.local_mount_root.trim())
+                .join(item.rel_path.trim_start_matches('/'));
+            let dst = item.dst.clone();
+            let rel_for_err = item.rel_path.clone();
+            let ctrl_bg = req.task_ctrl.cloned();
+            tokio::task::spawn_blocking(move || {
+                crate::path_utils::atomic_copy_file(&src, &dst, ctrl_bg.as_deref())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("本地挂载复制元数据任务异常 ({}): {}", rel_for_err, e))
+            .and_then(|res| {
+                res.map_err(|e| anyhow::anyhow!("本地挂载复制元数据失败 ({}): {}", rel_for_err, e))
+            })
+        } else {
+            let raw_rel = if !item.full_cp.trim().is_empty() {
+                item.full_cp.trim().trim_start_matches('/')
             } else {
-                let raw_rel = if !item.full_cp.trim().is_empty() {
-                    item.full_cp.trim().trim_start_matches('/')
-                } else {
-                    item.rel_path.trim().trim_start_matches('/')
-                };
-                let drive_prefix = drive.drive_name.trim().trim_matches('/');
-                let remote_rel = if !drive_prefix.is_empty() {
-                    raw_rel
-                        .strip_prefix(drive_prefix)
-                        .and_then(|rest| rest.strip_prefix('/'))
-                        .unwrap_or(raw_rel)
-                } else {
-                    raw_rel
-                };
-                provider
-                    .download_file_to_path(drive, remote_rel, &item.dst, req.task_ctrl.cloned())
-                    .await
-                    .map(|_| ())
+                item.rel_path.trim().trim_start_matches('/')
             };
+            let drive_prefix = drive.drive_name.trim().trim_matches('/');
+            let remote_rel = if !drive_prefix.is_empty() {
+                raw_rel
+                    .strip_prefix(drive_prefix)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .unwrap_or(raw_rel)
+            } else {
+                raw_rel
+            };
+            provider
+                .download_file_to_path(drive, remote_rel, &item.dst, req.task_ctrl.cloned())
+                .await
+                .map(|_| ())
+        };
 
         match dl_res {
             Ok(()) => {
@@ -182,6 +187,15 @@ pub(in crate::engine::full_sync) async fn download_meta_to_stage(
             ready_moves: Vec::new(),
             errors: Vec::new(),
             was_cancelled: false,
+        };
+    }
+    if req.task_ctrl.is_some_and(|c| c.is_cancelled()) {
+        return StagedMetaDownloadBatch {
+            stage_guard: None,
+            orig_len,
+            ready_moves: Vec::new(),
+            errors: Vec::new(),
+            was_cancelled: true,
         };
     }
 

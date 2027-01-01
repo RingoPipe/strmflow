@@ -170,6 +170,12 @@ fn summarize_approval_budget_clamps_negative_sizes_and_uses_fallback_limit() {
         sample_pending_item("k2", "b.jpg", 4096, 30),
     ];
     assert_eq!(summarize_approval_budget(&items, 15), (4096, 20));
+
+    let extreme = vec![
+        sample_pending_item("big1", "a.jpg", i64::MAX, 20),
+        sample_pending_item("big2", "b.jpg", 1024, 20),
+    ];
+    assert_eq!(summarize_approval_budget(&extreme, 15), (i64::MAX, 20));
 }
 
 #[test]

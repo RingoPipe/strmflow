@@ -37,29 +37,47 @@ pub(in crate::engine::full_sync) async fn commit_staged_meta_downloads(
     if !ready_moves.is_empty() {
         let move_ctrl_blocking = move_ctrl.clone();
         let move_results = tokio::task::spawn_blocking(move || {
-            ready_moves
-                .into_iter()
-                .map(|mut mv| {
-                    let res = move_staged_file(
-                        &mv.staged_path,
-                        &mv.final_dst,
-                        mv.require_existing_parent,
-                        move_ctrl_blocking.as_deref(),
-                    );
-                    mv.event.local_path = mv.final_dst.to_string_lossy().to_string();
-                    StagedMoveResultRow {
-                        orig_idx: mv.orig_idx,
-                        rel_path: mv.rel_path,
-                        final_dst: mv.final_dst,
-                        event: mv.event,
-                        res,
-                    }
-                })
-                .collect::<Vec<_>>()
+            let mut results = Vec::with_capacity(ready_moves.len());
+            let mut cancelled = false;
+            for mut mv in ready_moves {
+                if move_ctrl_blocking
+                    .as_deref()
+                    .is_some_and(JobControl::is_cancelled)
+                {
+                    cancelled = true;
+                    break;
+                }
+                let res = move_staged_file(
+                    &mv.staged_path,
+                    &mv.final_dst,
+                    mv.require_existing_parent,
+                    move_ctrl_blocking.as_deref(),
+                );
+                let is_cancel_err = res.is_err()
+                    && move_ctrl_blocking
+                        .as_deref()
+                        .is_some_and(JobControl::is_cancelled);
+                mv.event.local_path = mv.final_dst.to_string_lossy().to_string();
+                results.push(StagedMoveResultRow {
+                    orig_idx: mv.orig_idx,
+                    rel_path: mv.rel_path,
+                    final_dst: mv.final_dst,
+                    event: mv.event,
+                    res,
+                });
+                if is_cancel_err {
+                    cancelled = true;
+                    break;
+                }
+            }
+            (results, cancelled)
         })
         .await;
         match move_results {
-            Ok(results) => {
+            Ok((results, cancelled)) => {
+                if cancelled {
+                    was_cancelled = true;
+                }
                 apply_move_results(
                     results,
                     move_ctrl.as_deref(),
@@ -131,5 +149,52 @@ pub(in crate::engine::full_sync) async fn run_staged_meta_downloads(
     match reacquire_res {
         Ok(_fs_guard) => commit_staged_meta_downloads(batch, Some(stage_ctrl.as_ref())).await,
         Err(_) => cleanup_aborted_stage_batch(batch, true).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::full_sync::meta_stage::{StageDirGuard, StagedMetaMove};
+
+    #[tokio::test]
+    async fn commit_staged_meta_downloads_stops_promptly_and_cleans_stage_when_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage_dir = tmp.path().join(".strmflow-meta-stage-test");
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        let staged_file = stage_dir.join("0.tmp");
+        std::fs::write(&staged_file, b"poster-bytes").unwrap();
+        let final_dst = tmp.path().join("Movies/poster.jpg");
+
+        let batch = StagedMetaDownloadBatch {
+            orig_len: 1,
+            stage_guard: Some(StageDirGuard::new(stage_dir.clone())),
+            ready_moves: vec![StagedMetaMove {
+                orig_idx: 0,
+                rel_path: "Movies/poster.jpg".to_string(),
+                staged_path: staged_file,
+                final_dst: final_dst.clone(),
+                require_existing_parent: false,
+                event: DownstreamChangeEvent {
+                    action: "upsert".to_string(),
+                    media_kind: "metadata".to_string(),
+                    is_dir: false,
+                    cloud_rel_path: "Movies/poster.jpg".to_string(),
+                    local_path: final_dst.to_string_lossy().to_string(),
+                    file_size: 12,
+                },
+            }],
+            errors: Vec::new(),
+            was_cancelled: false,
+        };
+
+        let ctrl = JobControl::new();
+        ctrl.cancel();
+
+        let outcome = commit_staged_meta_downloads(batch, Some(&ctrl)).await;
+        assert!(outcome.was_cancelled);
+        assert_eq!(outcome.downloaded, 0);
+        assert!(!final_dst.exists());
+        assert!(!stage_dir.exists());
     }
 }

@@ -23,8 +23,12 @@ pub(super) fn has_effective_activity(stats: &SyncExecutionStats) -> bool {
 fn format_last_status(mode_label: &str, was_cancelled: bool, stats: &SyncExecutionStats) -> String {
     if was_cancelled {
         format!(
-            "{} (已手动停止): +{} / ~{} / -0 STRM ({}ms)",
-            mode_label, stats.strm_created, stats.strm_updated, stats.duration_ms
+            "{} (已手动停止): +{} / ~{} / -{} STRM ({}ms)",
+            mode_label,
+            stats.strm_created,
+            stats.strm_updated,
+            stats.strm_deleted,
+            stats.duration_ms
         )
     } else if stats.duplicate_conflicts_skipped > 0 {
         format!(
@@ -161,7 +165,7 @@ mod tests {
         );
         assert_eq!(
             format_last_status("full_tree", true, &stats),
-            "full_tree (已手动停止): +0 / ~59355 / -0 STRM (19848ms)"
+            "full_tree (已手动停止): +0 / ~59355 / -3 STRM (19848ms)"
         );
     }
 }

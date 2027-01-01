@@ -174,6 +174,7 @@ pub(super) fn preload_approval_cloud_subtrees(
 pub(super) fn build_approval_live_snapshot_from_cloud(
     task: &SyncTask,
     subtrees: Vec<ApprovalCloudSubtree>,
+    job_ctrl: &JobControl,
 ) -> Result<ApprovalLiveSnapshot> {
     let strm_exts = parse_ext_set(&task.strm_exts);
     let meta_exts = parse_ext_set(&task.meta_exts);
@@ -186,6 +187,9 @@ pub(super) fn build_approval_live_snapshot_from_cloud(
         items,
     } in subtrees
     {
+        if job_ctrl.is_cancelled() {
+            bail!("任务已取消");
+        }
         let mut validator = ScopedRootValidator::new(&m_strm_root).map_err(|e| {
             anyhow!(
                 "初始化 STRM 输出目录校验器失败 ({}): {}",
@@ -194,6 +198,9 @@ pub(super) fn build_approval_live_snapshot_from_cloud(
             )
         })?;
         for (node, rel_path) in items {
+            if job_ctrl.is_cancelled() {
+                bail!("任务已取消");
+            }
             if node.is_dir
                 || is_excluded_by_keywords(&rel_path, &exclude_kws)
                 || (task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
@@ -438,7 +445,8 @@ mod tests {
             ],
         }];
 
-        let snap = build_approval_live_snapshot_from_cloud(&task, subtrees).unwrap();
+        let ctrl = JobControl::new();
+        let snap = build_approval_live_snapshot_from_cloud(&task, subtrees, &ctrl).unwrap();
         let big_strm = root.join("Movie").join("big.strm");
         let unknown_strm = root.join("Movie").join("unknown_size.strm");
         let tiny_strm = root.join("Movie").join("tiny.strm");

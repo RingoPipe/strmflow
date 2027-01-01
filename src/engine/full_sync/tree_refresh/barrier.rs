@@ -52,10 +52,14 @@ pub(super) async fn validate_sibling_mounts(
     coord: &SyncCoordinator,
     sibling_tasks: Vec<SyncTask>,
     cfg: &AppConfig,
-) -> (Vec<SyncTask>, bool) {
+    task_ctrl: &JobControl,
+) -> Result<(Vec<SyncTask>, bool)> {
     let mut all_siblings_healthy = true;
     let mut healthy_siblings = Vec::with_capacity(sibling_tasks.len());
     for sibling in sibling_tasks {
+        if task_ctrl.is_cancelled() {
+            bail!("任务已取消");
+        }
         if let Err(e) = coord.ensure_task_mount_healthy(&sibling, cfg).await {
             all_siblings_healthy = false;
             coord.emit_log(
@@ -67,7 +71,7 @@ pub(super) async fn validate_sibling_mounts(
             healthy_siblings.push(sibling);
         }
     }
-    (healthy_siblings, all_siblings_healthy)
+    Ok((healthy_siblings, all_siblings_healthy))
 }
 
 pub(super) async fn stage_trigger_window_overlay(

@@ -24,7 +24,9 @@ pub(super) fn summarize_approval_budget(
     items: &[PendingOversizedMetaItem],
     fallback_limit_mb: u64,
 ) -> (i64, u64) {
-    let total_bytes: i64 = items.iter().map(|i| i.file_size.max(0)).sum();
+    let total_bytes: i64 = items
+        .iter()
+        .fold(0i64, |acc, i| acc.saturating_add(i.file_size.max(0)));
     let limit_mb = items.first().map_or(fallback_limit_mb, |i| i.limit_mb);
     (total_bytes, limit_mb)
 }

@@ -1,11 +1,13 @@
 use super::super::state::{FullSyncRunCtx, FullSyncRunState};
 use super::approval::evaluate_orphan_delete_guard;
 use crate::engine::{CircuitBreakerReason, SyncCoordinator, MAX_SAMPLE_ACTIONS};
+use crate::job_control::JobControl;
 use crate::metadata::gc_after_strms_deleted_batch;
 use crate::models::{DownstreamChangeEvent, PendingApprovalBatch, SyncTask};
 use anyhow::{anyhow, Result};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub(in crate::engine::full_sync_exec) async fn execute_or_guard_orphan_strms(
     coord: &SyncCoordinator,
@@ -37,7 +39,8 @@ pub(in crate::engine::full_sync_exec) async fn execute_or_guard_orphan_strms(
     let protect_subs = task.protect_subtitles_on_delete;
     let clean_empty = task.clean_empty_folders;
     let sample_room = MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
-    let (deleted_cnt, gc_cnt, sample_actions, del_events, del_errors) =
+    let ctrl_bg = Arc::clone(ctx.task_ctrl);
+    let (deleted_cnt, gc_cnt, sample_actions, del_events, del_errors, cancelled) =
         tokio::task::spawn_blocking(move || {
             delete_stale_strms_blocking(
                 &stale_strms,
@@ -46,17 +49,21 @@ pub(in crate::engine::full_sync_exec) async fn execute_or_guard_orphan_strms(
                 clean_empty,
                 dry_run,
                 sample_room,
+                &ctrl_bg,
             )
         })
         .await
         .map_err(|e| anyhow!("清理失效 STRM 任务异常: {e}"))?;
 
+    if cancelled {
+        state.was_cancelled = true;
+    }
     state.stats.strm_deleted += deleted_cnt;
     state.stats.meta_deleted_or_gc += gc_cnt;
     state.stats.sample_actions.extend(sample_actions);
     state.stats.errors.extend(del_errors);
     state.downstream_events.extend(del_events);
-    if !dry_run {
+    if !dry_run && deleted_cnt > 0 {
         let actual_net_deletes = deleted_cnt.saturating_sub(state.stats.strm_created);
         coord
             .record_task_deletes(&task.id, actual_net_deletes)
@@ -72,12 +79,14 @@ fn delete_stale_strms_blocking(
     clean_empty: bool,
     dry_run: bool,
     sample_room: usize,
+    ctrl: &JobControl,
 ) -> (
     usize,
     usize,
     Vec<String>,
     Vec<DownstreamChangeEvent>,
     Vec<String>,
+    bool,
 ) {
     let mut del_cnt = 0usize;
     let mut gc_total = 0usize;
@@ -85,7 +94,12 @@ fn delete_stale_strms_blocking(
     let mut events: Vec<DownstreamChangeEvent> = Vec::with_capacity(stale_strms.len());
     let mut errors: Vec<String> = Vec::new();
     let mut gc_batches_by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    let mut cancelled = false;
     for (sp, m_strm_root) in stale_strms {
+        if ctrl.is_cancelled() {
+            cancelled = true;
+            break;
+        }
         if !dry_run {
             let io_sp = crate::path_utils::to_windows_io_path(sp);
             match std::fs::remove_file(io_sp.as_ref()) {
@@ -117,6 +131,10 @@ fn delete_stale_strms_blocking(
         }
     }
     for (m_strm_root, batch_paths) in gc_batches_by_root {
+        if ctrl.is_cancelled() {
+            cancelled = true;
+            break;
+        }
         if let Ok(gc_list) = gc_after_strms_deleted_batch(
             &m_strm_root,
             &batch_paths,
@@ -127,7 +145,7 @@ fn delete_stale_strms_blocking(
             gc_total += gc_list.len();
         }
     }
-    (del_cnt, gc_total, samples, events, errors)
+    (del_cnt, gc_total, samples, events, errors, cancelled)
 }
 
 #[cfg(test)]
@@ -144,9 +162,12 @@ mod tests {
         std::fs::write(&s1, b"u1").unwrap();
         std::fs::write(&s2, b"u2").unwrap();
 
+        let ctrl = JobControl::new();
         let stale = vec![(s1.clone(), root.clone()), (s2.clone(), root)];
-        let (del_cnt, gc_cnt, samples, events, errors) =
-            delete_stale_strms_blocking(&stale, true, true, false, true, 1);
+        let (del_cnt, gc_cnt, samples, events, errors, cancelled) =
+            delete_stale_strms_blocking(&stale, true, true, false, true, 1, &ctrl);
+
+        assert!(!cancelled);
 
         assert_eq!(del_cnt, 2);
         assert_eq!(gc_cnt, 0);
@@ -170,9 +191,12 @@ mod tests {
         std::fs::write(&nfo, b"<movie/>").unwrap();
         std::fs::write(&srt, b"sub").unwrap();
 
+        let ctrl = JobControl::new();
         let stale = vec![(strm.clone(), root)];
-        let (del_cnt, gc_cnt, samples, events, errors) =
-            delete_stale_strms_blocking(&stale, true, true, false, false, 10);
+        let (del_cnt, gc_cnt, samples, events, errors, cancelled) =
+            delete_stale_strms_blocking(&stale, true, true, false, false, 10, &ctrl);
+
+        assert!(!cancelled);
 
         assert_eq!(del_cnt, 1);
         assert_eq!(gc_cnt, 1);
@@ -198,9 +222,12 @@ mod tests {
         std::fs::write(&paired_nfo, b"<episode/>").unwrap();
         let missing_strm = dir.join("AlreadyGone.strm");
 
+        let ctrl = JobControl::new();
         let stale = vec![(missing_strm, root.clone()), (blocked_strm.clone(), root)];
-        let (del_cnt, gc_cnt, samples, events, errors) =
-            delete_stale_strms_blocking(&stale, true, true, false, false, 10);
+        let (del_cnt, gc_cnt, samples, events, errors, cancelled) =
+            delete_stale_strms_blocking(&stale, true, true, false, false, 10, &ctrl);
+
+        assert!(!cancelled);
 
         assert_eq!(del_cnt, 0);
         assert_eq!(gc_cnt, 0);
@@ -209,5 +236,32 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert!(blocked_strm.is_dir());
         assert!(paired_nfo.exists());
+    }
+
+    #[test]
+    fn delete_stale_strms_blocking_stops_promptly_when_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("strm");
+        let dir = root.join("Movie");
+        std::fs::create_dir_all(&dir).unwrap();
+        let strm = dir.join("Movie.strm");
+        let nfo = dir.join("Movie.nfo");
+        std::fs::write(&strm, b"url").unwrap();
+        std::fs::write(&nfo, b"<movie/>").unwrap();
+
+        let ctrl = JobControl::new();
+        ctrl.cancel();
+        let stale = vec![(strm.clone(), root)];
+        let (del_cnt, gc_cnt, samples, events, errors, cancelled) =
+            delete_stale_strms_blocking(&stale, true, false, false, false, 10, &ctrl);
+
+        assert!(cancelled);
+        assert_eq!(del_cnt, 0);
+        assert_eq!(gc_cnt, 0);
+        assert!(samples.is_empty());
+        assert!(events.is_empty());
+        assert!(errors.is_empty());
+        assert!(strm.exists());
+        assert!(nfo.exists());
     }
 }
