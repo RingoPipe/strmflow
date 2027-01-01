@@ -24,8 +24,7 @@ export function TaskDirsTab({
   onOpenDirPicker: (driveId: string) => void;
 }) {
   const mappings = getEffectiveMappings(editing);
-  const selectedDriveName =
-    drives.find((d) => d.drive_id === editing.drive_id)?.drive_name ?? '';
+  const selectedDriveName = drives.find((d) => d.drive_id === editing.drive_id)?.drive_name ?? '';
 
   return (
     <div className="space-y-1">

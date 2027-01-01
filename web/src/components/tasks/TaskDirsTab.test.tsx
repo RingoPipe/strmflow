@@ -271,7 +271,9 @@ describe('TaskDirsTab', () => {
 
     expect(screen.getByLabelText('第 1 条独立挂载路径')).toHaveValue('/Y/Drama');
     expect(screen.getByText('/Y/Drama/示例剧集/S01E01.mkv')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '独立挂载路径设为 /Y/Drama' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '独立挂载路径设为 /Y/Drama' })
+    ).not.toBeInTheDocument();
   });
 
   it('renders a sentinel option and inline error for missing mount_check_group_id and allows unbinding when no rules exist', async () => {
