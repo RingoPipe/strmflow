@@ -238,3 +238,122 @@ fn validate_rejects_invalid_listen_and_empty_data_dir_env() {
         },
     );
 }
+
+#[test]
+fn rejects_invalid_log_format_env() {
+    run_isolated_case(
+        "rejects_invalid_log_format_env",
+        &[("STRMFLOW_LOG_FORMAT", "yaml")],
+        || {
+            assert!(
+                CliArgs::try_parse_from(["strmflow"]).is_err(),
+                "invalid STRMFLOW_LOG_FORMAT must be rejected"
+            );
+        },
+    );
+}
+
+#[test]
+fn validate_rejects_oversized_metrics_token_and_log_level_env() {
+    let oversized_token = "t".repeat(strmflow::cli::MAX_CLI_STRING_LEN + 1);
+    run_isolated_case(
+        "validate_rejects_oversized_metrics_token_and_log_level_env",
+        &[("STRMFLOW_METRICS_TOKEN", &oversized_token)],
+        || {
+            let args = CliArgs::try_parse_from(["strmflow"]).expect("raw oversized token parses");
+            let err = args
+                .validate()
+                .expect_err("oversized STRMFLOW_METRICS_TOKEN must fail validate")
+                .to_string();
+            assert!(
+                err.contains("--metrics-token exceeds maximum"),
+                "unexpected error: {}",
+                err
+            );
+        },
+    );
+}
+
+#[test]
+fn validate_rejects_oversized_log_level_env() {
+    let oversized_level = "d".repeat(strmflow::cli::MAX_CLI_STRING_LEN + 1);
+    run_isolated_case(
+        "validate_rejects_oversized_log_level_env",
+        &[("STRMFLOW_LOG_LEVEL", &oversized_level)],
+        || {
+            let args =
+                CliArgs::try_parse_from(["strmflow"]).expect("raw oversized log level parses");
+            let err = args
+                .validate()
+                .expect_err("oversized STRMFLOW_LOG_LEVEL must fail validate")
+                .to_string();
+            assert!(
+                err.contains("--log-level exceeds maximum"),
+                "unexpected error: {}",
+                err
+            );
+        },
+    );
+}
+
+#[test]
+fn validate_rejects_excessive_and_blank_allowed_local_roots_env() {
+    let too_many_roots = (0..=strmflow::cli::MAX_ALLOWED_LOCAL_ROOTS)
+        .map(|i| format!("/mnt/root-{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    run_isolated_case(
+        "validate_rejects_excessive_and_blank_allowed_local_roots_env",
+        &[("STRMFLOW_ALLOWED_LOCAL_ROOTS", &too_many_roots)],
+        || {
+            let args =
+                CliArgs::try_parse_from(["strmflow"]).expect("raw excessive local roots parse");
+            let err = args
+                .validate()
+                .expect_err("excessive STRMFLOW_ALLOWED_LOCAL_ROOTS must fail validate")
+                .to_string();
+            assert!(err.contains("exceeds maximum"), "unexpected error: {}", err);
+        },
+    );
+}
+
+#[test]
+fn validate_rejects_blank_entry_in_allowed_local_roots_env() {
+    run_isolated_case(
+        "validate_rejects_blank_entry_in_allowed_local_roots_env",
+        &[("STRMFLOW_ALLOWED_LOCAL_ROOTS", "/srv/a,   ,/srv/b")],
+        || {
+            let args = CliArgs::try_parse_from(["strmflow"]).expect("comma-delimited roots parse");
+            let err = args
+                .validate()
+                .expect_err("blank entry in STRMFLOW_ALLOWED_LOCAL_ROOTS must fail validate")
+                .to_string();
+            assert!(err.contains("empty entries"), "unexpected error: {}", err);
+        },
+    );
+}
+
+#[test]
+fn validate_rejects_healthcheck_with_ephemeral_port_and_accepts_ipv6_env() {
+    run_isolated_case(
+        "validate_rejects_healthcheck_with_ephemeral_port_and_accepts_ipv6_env",
+        &[("STRMFLOW_LISTEN", "127.0.0.1:0")],
+        || {
+            let hc = CliArgs::try_parse_from(["strmflow", "--healthcheck"])
+                .expect("healthcheck with port 0 parses");
+            let err = hc
+                .validate()
+                .expect_err("--healthcheck with port 0 must fail validate")
+                .to_string();
+            assert!(
+                err.contains("non-zero listen port"),
+                "unexpected error: {}",
+                err
+            );
+
+            let ipv6 = CliArgs::try_parse_from(["strmflow", "--listen", "[::1]:8686"])
+                .expect("IPv6 listen address parses");
+            assert!(ipv6.validate().is_ok());
+        },
+    );
+}

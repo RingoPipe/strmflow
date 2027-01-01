@@ -1,6 +1,8 @@
 mod common;
 
-use common::{drive_folder_json, drive_video_json, MockResponse, TestHarness};
+use common::{
+    drive_folder_json, drive_video_json, wait_until, AbortOnDrop, MockResponse, TestHarness,
+};
 use parking_lot::Mutex;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use reqwest::{Client, StatusCode};
@@ -20,14 +22,6 @@ use strmflow::models::{
 use tempfile::TempDir;
 
 const TEST_API_TOKEN: &str = "tok-api-untested-routes-test";
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 
 struct ApiTestServer {
     base_url: String,
@@ -349,13 +343,14 @@ async fn test_drives_untested_http_routes() {
     let start_json: Value = start_ok.json().await.unwrap();
     assert_eq!(start_json["started"], true);
 
-    // Wait briefly for the dry-run background dedupe job to finish before pull-tree
-    for _ in 0..40 {
-        if srv.harness.coord.list_active_jobs().is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
+    // Wait deterministically for the dry-run background dedupe job to finish before pull-tree.
+    wait_until(
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_millis(20),
+        || async { srv.harness.coord.list_active_jobs().is_empty() },
+        "dry-run dedupe background job completion",
+    )
+    .await;
 
     // POST /api/drives/:id/watch (rejects missing https public_url, then succeeds)
     let watch_bad = srv
@@ -440,15 +435,16 @@ async fn test_drives_untested_http_routes() {
         .await
         .unwrap();
     assert_eq!(pull_ok.status(), StatusCode::OK);
-    let pull_json: Value = pull_ok.json().await.unwrap();
+    let pull_json: Value = pull_ok.json().await.expect("parse pull-tree JSON");
     assert_eq!(pull_json["started"], true);
 
-    for _ in 0..40 {
-        if srv.harness.coord.list_active_jobs().is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
+    wait_until(
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_millis(20),
+        || async { srv.harness.coord.list_active_jobs().is_empty() },
+        "pull-tree background job completion",
+    )
+    .await;
 
     srv.shutdown().await;
 }

@@ -2580,3 +2580,91 @@ async fn test_task_sync_workflow_cancel_and_timeout_release_locks() {
         .unwrap();
     }
 }
+
+#[tokio::test]
+async fn test_workflow_dag_duplicate_ids_orphan_edges_and_fanout_fanin_order() {
+    let delay_cfg = json!({ "seconds": 0 });
+
+    // Duplicate node IDs must be rejected by DAG validation.
+    let dup_nodes = make_workflow(
+        "wf_dup_nodes",
+        "DupNodes",
+        vec![
+            make_node("dup", "delay", delay_cfg.clone(), WorkflowErrorPolicy::Stop),
+            make_node("dup", "delay", delay_cfg.clone(), WorkflowErrorPolicy::Stop),
+        ],
+        vec![],
+    );
+    assert!(
+        validate_workflow_dag(&dup_nodes).is_err(),
+        "duplicate node IDs must be rejected"
+    );
+
+    // Orphan edge referencing a missing source node must be rejected.
+    let orphan_source = make_workflow(
+        "wf_orphan_src",
+        "OrphanSrc",
+        vec![make_node(
+            "a",
+            "delay",
+            delay_cfg.clone(),
+            WorkflowErrorPolicy::Stop,
+        )],
+        vec![make_edge("e_orphan", "missing_src", "out", "a")],
+    );
+    assert!(
+        validate_workflow_dag(&orphan_source).is_err(),
+        "edge with missing source node must be rejected"
+    );
+
+    // Multi-level fan-out/fan-in DAG must execute all branches before the final join node.
+    let h = TestHarness::new().await;
+    let fanout_wf = make_workflow(
+        "wf_fanout_fanin",
+        "FanoutFanin",
+        vec![
+            make_node(
+                "root",
+                "trigger_manual",
+                json!({}),
+                WorkflowErrorPolicy::Stop,
+            ),
+            make_node("b1", "delay", delay_cfg.clone(), WorkflowErrorPolicy::Stop),
+            make_node("b2", "delay", delay_cfg.clone(), WorkflowErrorPolicy::Stop),
+            make_node("b3", "delay", delay_cfg.clone(), WorkflowErrorPolicy::Stop),
+            make_node("join", "delay", delay_cfg, WorkflowErrorPolicy::Stop),
+        ],
+        vec![
+            make_edge("e1", "root", "out", "b1"),
+            make_edge("e2", "root", "out", "b2"),
+            make_edge("e3", "root", "out", "b3"),
+            make_edge("e4", "b1", "out", "join"),
+            make_edge("e5", "b2", "out", "join"),
+            make_edge("e6", "b3", "out", "join"),
+        ],
+    );
+    validate_workflow_dag(&fanout_wf).expect("fanout/fanin DAG must be valid");
+    h.db.upsert_workflow(&fanout_wf)
+        .await
+        .expect("persist fanout workflow");
+
+    let rec = execute_workflow(&h.coord, &fanout_wf, "Manual", vec![], json!({}))
+        .await
+        .expect("execute fanout/fanin workflow");
+    assert_eq!(rec.status, "success");
+    assert_eq!(rec.node_runs.len(), 5);
+    assert_eq!(
+        rec.node_runs.first().map(|n| n.node_id.as_str()),
+        Some("root"),
+        "root trigger must run first"
+    );
+    assert_eq!(
+        rec.node_runs.last().map(|n| n.node_id.as_str()),
+        Some("join"),
+        "join node must run after all fan-out branches"
+    );
+    assert!(
+        rec.node_runs.iter().all(|n| n.status == "success"),
+        "all fan-out/fan-in nodes must succeed"
+    );
+}

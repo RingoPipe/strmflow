@@ -47,6 +47,8 @@ impl ApiTestServer {
         let media_dir = TempDir::new().expect("create separate media temp dir");
         let media_root = media_dir.path().to_path_buf();
 
+        // Do not wire shutdown_tx into axum::serve graceful shutdown here: tests send
+        // shutdown_tx.send(true) mid-test to verify 503 shutdown responses on /readyz and webhooks.
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let api_state = ApiState {
             coord: harness.coord.clone(),
@@ -1639,6 +1641,147 @@ async fn test_multi_session_isolation_malformed_credentials_and_origin_null_csrf
         .header(COOKIE, &cookie_b)
         .send()
         .await
-        .unwrap();
+        .expect("session B overview request");
     assert_eq!(still_valid_b.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_security_headers_cache_control_and_api_fallback_404_boundaries() {
+    let srv = ApiTestServer::start().await;
+    let api_token = "tok-sec-headers-1";
+    srv.configure_auth("admin", "SecHeadersPass123!", api_token)
+        .await;
+
+    let assert_global_security_headers = |resp: &reqwest::Response, label: &str| {
+        assert_eq!(
+            resp.headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff"),
+            "{label}: missing nosniff header"
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-frame-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("DENY"),
+            "{label}: missing X-Frame-Options: DENY"
+        );
+        assert_eq!(
+            resp.headers()
+                .get("referrer-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("strict-origin-when-cross-origin"),
+            "{label}: missing Referrer-Policy"
+        );
+        assert!(
+            resp.headers().get("permissions-policy").is_some(),
+            "{label}: missing Permissions-Policy"
+        );
+    };
+
+    // Public health and auth status endpoints carry global security headers.
+    let health = srv
+        .client
+        .get(srv.url("/healthz"))
+        .send()
+        .await
+        .expect("GET /healthz");
+    assert_eq!(health.status(), StatusCode::OK);
+    assert_global_security_headers(&health, "/healthz");
+
+    let auth_status = srv
+        .client
+        .get(srv.url("/api/auth/status"))
+        .send()
+        .await
+        .expect("GET /api/auth/status");
+    assert_eq!(auth_status.status(), StatusCode::OK);
+    assert_global_security_headers(&auth_status, "/api/auth/status");
+    assert_eq!(
+        auth_status
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "/api/auth/status must set Cache-Control: no-store"
+    );
+
+    // Sensitive config endpoint enforces Cache-Control: no-store and global security headers.
+    let config_resp = srv
+        .client
+        .get(srv.url("/api/config"))
+        .bearer_auth(api_token)
+        .send()
+        .await
+        .expect("GET /api/config");
+    assert_eq!(config_resp.status(), StatusCode::OK);
+    assert_global_security_headers(&config_resp, "/api/config");
+    assert_eq!(
+        config_resp
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "/api/config must set Cache-Control: no-store"
+    );
+
+    // Unknown /api/* routes return structured 404 JSON with Cache-Control: no-store instead of SPA HTML.
+    for resp in [
+        srv.client
+            .get(srv.url("/api/nonexistent-endpoint-probe"))
+            .send()
+            .await
+            .expect("unauthenticated GET unknown /api route"),
+        srv.client
+            .get(srv.url("/api/nonexistent-endpoint-probe"))
+            .bearer_auth(api_token)
+            .send()
+            .await
+            .expect("authenticated GET unknown /api route"),
+    ] {
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_global_security_headers(&resp, "404 /api fallback");
+        assert_eq!(
+            resp.headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let missing_body: Value = resp.json().await.expect("parse 404 /api fallback JSON");
+        assert_eq!(missing_body["error"], json!("Not Found"));
+    }
+
+    // Cross-site Sec-Fetch-Site blocks cookie mutations even without Origin/Referer, while Bearer mutations remain exempt.
+    let login = srv
+        .client
+        .post(srv.url("/api/auth/login"))
+        .json(&json!({ "username": "admin", "password": "SecHeadersPass123!" }))
+        .send()
+        .await
+        .expect("login for CSRF boundary check");
+    assert_eq!(login.status(), StatusCode::OK);
+    let cookie = extract_cookie_pair(&login).expect("session cookie");
+
+    let cross_site_cookie = srv
+        .client
+        .post(srv.url("/api/pools"))
+        .header(COOKIE, &cookie)
+        .header("sec-fetch-site", "cross-site")
+        .json(&json!({ "name": "BlockedCrossSite" }))
+        .send()
+        .await
+        .expect("cookie mutation with cross-site Sec-Fetch-Site");
+    assert_eq!(cross_site_cookie.status(), StatusCode::FORBIDDEN);
+
+    let cross_site_bearer = srv
+        .client
+        .post(srv.url("/api/pools"))
+        .bearer_auth(api_token)
+        .header("sec-fetch-site", "cross-site")
+        .json(&json!({ "name": "AllowedBearerPool" }))
+        .send()
+        .await
+        .expect("bearer mutation with cross-site Sec-Fetch-Site");
+    assert_eq!(cross_site_bearer.status(), StatusCode::OK);
 }

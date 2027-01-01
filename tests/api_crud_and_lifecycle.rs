@@ -1525,6 +1525,117 @@ async fn test_api_crud_malformed_payloads_and_not_found_boundaries() {
         .json(&neg_ratio_task)
         .send()
         .await
-        .unwrap();
+        .expect("POST /api/tasks with negative max_delete_ratio");
     assert_eq!(neg_ratio_resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_api_crud_validation_boundary_rejections_preserve_state() {
+    let srv = ApiTestServer::start().await;
+
+    // Whitespace-only pool name and unknown pool deletion must fail cleanly without creating rows.
+    let blank_pool = srv
+        .client
+        .post(srv.url("/api/pools"))
+        .json(&json!({ "name": "   " }))
+        .send()
+        .await
+        .expect("POST /api/pools with blank name");
+    assert_eq!(blank_pool.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        srv.harness
+            .db
+            .list_pools()
+            .await
+            .expect("list pools")
+            .is_empty(),
+        "rejected blank pool must not persist"
+    );
+
+    // Task creation with max_delete_ratio > 1.0 or NaN-like out-of-range values must fail with 400.
+    let valid_strm_dir = srv.media_root.join("boundary_strm_ratio");
+    std::fs::create_dir_all(&valid_strm_dir).expect("create boundary strm dir");
+    let mut high_ratio_task = sample_sync_task("drv-none", &valid_strm_dir.to_string_lossy());
+    high_ratio_task.max_delete_ratio = 1.5;
+    let high_ratio_resp = srv
+        .client
+        .post(srv.url("/api/tasks"))
+        .json(&high_ratio_task)
+        .send()
+        .await
+        .expect("POST /api/tasks with max_delete_ratio > 1.0");
+    assert_eq!(high_ratio_resp.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        srv.harness
+            .db
+            .list_tasks()
+            .await
+            .expect("list tasks")
+            .is_empty(),
+        "rejected task must not persist"
+    );
+
+    // Workflow creation with a cyclic DAG must be rejected with 400 and leave workflows table empty.
+    let cyclic_wf = WorkflowDefinition {
+        id: "wf_api_cycle".to_string(),
+        name: "Cyclic".to_string(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            WorkflowNode {
+                id: "n1".to_string(),
+                kind: "delay".to_string(),
+                label: "N1".to_string(),
+                x: 0.0,
+                y: 0.0,
+                config: json!({ "seconds": 0 }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+            WorkflowNode {
+                id: "n2".to_string(),
+                kind: "delay".to_string(),
+                label: "N2".to_string(),
+                x: 100.0,
+                y: 0.0,
+                config: json!({ "seconds": 0 }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+        ],
+        edges: vec![
+            WorkflowEdge {
+                id: "e1".to_string(),
+                source: "n1".to_string(),
+                source_port: "out".to_string(),
+                target: "n2".to_string(),
+            },
+            WorkflowEdge {
+                id: "e2".to_string(),
+                source: "n2".to_string(),
+                source_port: "out".to_string(),
+                target: "n1".to_string(),
+            },
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    let cycle_resp = srv
+        .client
+        .post(srv.url("/api/workflows"))
+        .json(&cyclic_wf)
+        .send()
+        .await
+        .expect("POST /api/workflows with cyclic DAG");
+    assert_eq!(cycle_resp.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        srv.harness
+            .db
+            .list_workflows()
+            .await
+            .expect("list workflows")
+            .is_empty(),
+        "rejected cyclic workflow must not persist"
+    );
 }

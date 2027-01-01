@@ -1600,7 +1600,7 @@ async fn test_concurrent_workflow_executions_and_ipv6_mapped_strict_blocks() {
             .expect("concurrent workflow run should succeed");
         assert_eq!(run.status, "success");
         assert!(
-            run_ids.insert(run.id.clone()),
+            run_ids.insert(run.id),
             "each concurrent execution must have a unique run id"
         );
     }
@@ -1610,7 +1610,33 @@ async fn test_concurrent_workflow_executions_and_ipv6_mapped_strict_blocks() {
         let persisted =
             h.db.list_workflow_runs(&format!("wf_concurrent_runs_{}", idx), 10)
                 .await
-                .unwrap();
+                .expect("list concurrent workflow runs");
         assert_eq!(persisted.len(), 1);
+    }
+}
+
+#[test]
+fn test_outbound_url_obfuscated_loopback_metadata_and_scheme_boundaries() {
+    let strict = OutboundPolicy::from_options(true, &[]);
+
+    // Obfuscated loopback, unspecified bind, link-local cloud metadata, and non-HTTP schemes must be blocked.
+    for blocked in [
+        "http://2130706433/",
+        "http://0x7f000001:8080/",
+        "http://0.0.0.0:8686/",
+        "http://[::]:8686/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[fe80::1]/",
+        "file:///etc/passwd",
+        "ftp://example.com/file.mkv",
+        "gopher://127.0.0.1:6379/_INFO",
+        "http://user:pass@example.com/hook",
+        "http://example.com/hook\r\nX-Injected: 1",
+    ] {
+        assert!(
+            strict.validate_url(blocked).is_err(),
+            "strict outbound policy must reject {:?}",
+            blocked
+        );
     }
 }
