@@ -108,4 +108,19 @@ describe('router historyState helpers', () => {
     stampInitialHistoryState('logs');
     expect(window.history.state).toEqual({ tab: 'logs', historyIdx: 0 });
   });
+
+  it('ignores inherited prototype properties, arrays, and non-finite committed history indices', () => {
+    const inheritedIdx = Object.create({ historyIdx: 9 });
+    expect(readHistoryIdx(inheritedIdx)).toBeNull();
+    expect(readHistoryIdx([1, 2])).toBeNull();
+
+    const inheritedTab = Object.create({ tab: 'tasks' });
+    expect(readHistoryTab(inheritedTab)).toBeNull();
+    expect(readHistoryTab(['tasks'])).toBeNull();
+
+    setCommittedHistoryIdx(4);
+    setCommittedHistoryIdx(Number.NaN);
+    setCommittedHistoryIdx(Number.POSITIVE_INFINITY);
+    expect(getCommittedHistoryIdx()).toBe(4);
+  });
 });

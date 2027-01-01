@@ -233,4 +233,39 @@ describe('ExecutionDetailModal', () => {
     expect(within(dialog).getByText('not-a-valid-date')).toBeInTheDocument();
     expect(within(dialog).queryByText('Invalid Date')).not.toBeInTheDocument();
   });
+
+  it('guards non-finite oversized metadata file sizes and counters without rendering NaN', async () => {
+    render(
+      <ExecutionDetailModal
+        detail={{
+          ts: '2026-12-16T03:00:00Z',
+          st: makeStats({
+            strm_created: Number.NaN,
+            strm_updated: 0,
+            strm_deleted: 0,
+            meta_downloaded: 0,
+            meta_uploaded: 0,
+            meta_deleted_or_gc: 0,
+            oversized_meta_items: [
+              { rel_path: 'Movies/broken-size.nfo', file_size: Number.NaN, limit_mb: 50 },
+              {
+                rel_path: 'Movies/inf-size.nfo',
+                file_size: Number.POSITIVE_INFINITY,
+                limit_mb: 50,
+              },
+            ],
+            meta_oversize_skipped: 2,
+            sample_actions: ['[跳过超大元数据] Movies/broken-size.nfo'],
+            errors: [],
+          }),
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    expect(within(dialog).getByText('1 / 2')).toBeInTheDocument();
+    expect(within(dialog).getAllByText('0.0 MB > 50 MB')).toHaveLength(2);
+    expect(within(dialog).queryByText(/NaN|Infinity/)).not.toBeInTheDocument();
+  });
 });

@@ -19,18 +19,29 @@ export function extractHistoryFilterOptions(
   };
 }
 
+function safeCount(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 export function buildActivityBuckets(
   history: [string, SyncExecutionStats][],
   slots = 16
 ): ActivityPulseBucket[] {
-  const recent = history.slice(0, slots).reverse();
-  return Array.from({ length: slots }, (_, idx) => {
-    const entry = recent[idx - (slots - recent.length)];
+  const safeSlots = Number.isFinite(slots) && slots > 0 ? Math.floor(slots) : 0;
+  if (safeSlots === 0) return [];
+  const recent = history.slice(0, safeSlots).reverse();
+  return Array.from({ length: safeSlots }, (_, idx) => {
+    const entry = recent[idx - (safeSlots - recent.length)];
     if (!entry) return { count: 0, hasError: false };
     const [, st] = entry;
+    const errorCount = st.errors?.length ?? 0;
     return {
-      count: st.strm_created + st.strm_updated + st.strm_deleted + (st.errors?.length ?? 0),
-      hasError: (st.errors?.length ?? 0) > 0,
+      count:
+        safeCount(st.strm_created) +
+        safeCount(st.strm_updated) +
+        safeCount(st.strm_deleted) +
+        errorCount,
+      hasError: errorCount > 0,
     };
   });
 }

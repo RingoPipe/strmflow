@@ -136,4 +136,16 @@ describe('SseStatusBadge', () => {
       });
     }).not.toThrow();
   });
+
+  it('falls back safely to disconnected when given an unknown or prototype-key runtime status', () => {
+    const { container, rerender } = render(
+      <SseStatusBadge status={'constructor' as unknown as 'disconnected'} variant="pill" />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('SSE 已断开');
+    expect(container.querySelector('[data-status-icon="disconnected"]')).not.toBeNull();
+
+    rerender(<SseStatusBadge status={'toString' as unknown as 'disconnected'} variant="inline" />);
+    expect(screen.getByRole('status')).toHaveTextContent('SSE 已断开');
+    expect(container.querySelector('[data-status-icon="disconnected"]')).not.toBeNull();
+  });
 });

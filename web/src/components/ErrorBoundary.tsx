@@ -14,6 +14,61 @@ interface ErrorBoundaryState {
 
 const CHUNK_RELOAD_KEY = 'strmflow_chunk_reload_at';
 const CHUNK_RELOAD_WINDOW_MS = 15_000;
+const FALLBACK_ERROR_MESSAGE = '界面渲染发生未预期异常';
+const MAX_ERROR_MESSAGE_LENGTH = 240;
+
+const SENSITIVE_PARAM_RE =
+  /([?&]|\b)(access_token|refresh_token|api_key|apikey|token|password|secret|authorization)=([^&\s]+)/gi;
+const BEARER_TOKEN_RE = /\b(Bearer)\s+[A-Za-z0-9\-._~+/]+=*/gi;
+
+function extractRawErrorText(error: unknown): string {
+  if (error instanceof Error) {
+    return typeof error.message === 'string' ? error.message : '';
+  }
+  if (typeof error === 'string') {
+    return error;
+  }
+  if (error === null || error === undefined) {
+    return '';
+  }
+  if (typeof error === 'object') {
+    try {
+      if ('message' in error) {
+        const msg = (error as { message?: unknown }).message;
+        if (typeof msg === 'string') {
+          return msg;
+        }
+      }
+    } catch {
+      return '';
+    }
+  }
+  try {
+    return String(error);
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeErrorMessage(error: unknown): string {
+  const raw = extractRawErrorText(error);
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^at\s+/i.test(line));
+  const summary = (lines[0] ?? '')
+    .replace(BEARER_TOKEN_RE, '$1 [REDACTED]')
+    .replace(SENSITIVE_PARAM_RE, '$1$2=[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!summary) {
+    return FALLBACK_ERROR_MESSAGE;
+  }
+  if (summary.length > MAX_ERROR_MESSAGE_LENGTH) {
+    return `${summary.slice(0, MAX_ERROR_MESSAGE_LENGTH)}…`;
+  }
+  return summary;
+}
 
 function isChunkLoadErrorMessage(msg: string): boolean {
   const lower = msg.toLowerCase();
@@ -35,17 +90,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
-    const msg =
-      error instanceof Error
-        ? error.message || '界面渲染发生未预期异常'
-        : String(error || '界面渲染发生未预期异常');
-    return { hasError: true, errorMessage: msg };
+    return { hasError: true, errorMessage: sanitizeErrorMessage(error) };
   }
 
   componentDidCatch(error: unknown, info: React.ErrorInfo): void {
     console.error('[StrmFlow ErrorBoundary]', error, info.componentStack);
     this.headingRef.current?.focus();
-    const msg = error instanceof Error ? `${error.name} ${error.message}` : String(error || '');
+    const rawText = extractRawErrorText(error);
+    const msg = error instanceof Error ? `${error.name} ${rawText}` : rawText;
     if (isChunkLoadErrorMessage(msg) && typeof window !== 'undefined') {
       try {
         const last = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0');

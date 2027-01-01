@@ -203,4 +203,79 @@ describe('logsCenterHelpers', () => {
       expect(EXECUTION_MODE_FILTER_OPTIONS.some((opt) => opt.value === mode)).toBe(true);
     }
   });
+
+  it('guards against invalid dates, prototype keys, non-finite counters, and nullish fields', () => {
+    expect(buildLogExportFilename(new Date('invalid-date'))).toMatch(
+      /^strmflow-logs-\d{8}-\d{6}\.log$/
+    );
+    expect(getExecutionModeLabel('constructor')).toBe('constructor');
+    expect(getExecutionModeLabel('toString')).toBe('toString');
+    expect(getExecutionModeLabel(undefined as unknown as string)).toBe('');
+    expect(logLevelBadgeClass(undefined as unknown as string)).toContain('bg-surface-info');
+    expect(
+      formatPlainLogLine({
+        id: 1,
+        timestamp: '',
+        formattedTime: undefined as unknown as string,
+        level: undefined as unknown as string,
+        scope: undefined as unknown as string,
+        message: undefined as unknown as string,
+      })
+    ).toBe(' [] [] ');
+
+    const logs = [
+      makeLog({
+        id: 1,
+        level: undefined as unknown as string,
+        scope: undefined as unknown as string,
+        message: undefined as unknown as string,
+      }),
+      makeLog({ id: 2, level: 'warn', scope: 'sync', message: 'slow' }),
+    ];
+    expect(filterLiveLogs(logs, 'warn', 'sync', false).map((l) => l.id)).toEqual([2]);
+    expect(filterLiveLogs(logs, '', undefined as unknown as string, false)).toHaveLength(2);
+    expect(filterLiveLogs(logs, 'ALL', '', false, undefined as unknown as string)).toHaveLength(2);
+    expect(filterLiveLogs(logs, 'ALL', '', false, 'sync').map((l) => l.id)).toEqual([2]);
+    expect(collectActiveLogScopes(logs)).toEqual([{ scope: 'sync', count: 1 }]);
+
+    const dirtyStats = makeStats({
+      strm_created: Number.NaN,
+      strm_updated: Number.POSITIVE_INFINITY,
+      strm_deleted: -5,
+      meta_deleted_or_gc: Number.NaN,
+    });
+    expect(
+      computeExecutionSummary(
+        [['2026-01-01T00:00:00Z', dirtyStats]],
+        [['2026-01-01T00:00:00Z', dirtyStats]]
+      )
+    ).toEqual({
+      effectiveCount: 1,
+      hiddenEmptyCount: 0,
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      gc: 0,
+    });
+
+    const dirtyMedia: DashboardMediaResp = {
+      emby_connected: false,
+      emby_summaries: [],
+      latest_items: [],
+      recent_added: [
+        makeMediaRecord({
+          id: Number.NaN,
+          media_title: undefined as unknown as string,
+          file_name: 'Valid.mkv',
+          task_name: 'Movies',
+          episode_label: undefined as unknown as string,
+        }),
+      ],
+      recent_deleted: [makeMediaRecord({ id: 5, action: 'deleted', media_title: 'Second' })],
+      today_added_count: 1,
+      today_deleted_count: 1,
+    };
+    expect(filterMediaActivities(dirtyMedia, 'ALL', 'undefined')).toEqual([]);
+    expect(filterMediaActivities(dirtyMedia, 'ALL', '').map((r) => r.id)).toEqual([5, Number.NaN]);
+  });
 });

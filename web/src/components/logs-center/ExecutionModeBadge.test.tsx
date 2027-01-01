@@ -41,4 +41,12 @@ describe('ExecutionModeBadge', () => {
     expect(screen.getByText('目录树全量')).toBeInTheDocument();
     expect(screen.getByText('演练')).toBeInTheDocument();
   });
+
+  it('handles prototype-key mode names safely without throwing', () => {
+    const { rerender } = render(<ExecutionModeBadge mode="constructor" />);
+    expect(screen.getByText('constructor')).toBeInTheDocument();
+
+    rerender(<ExecutionModeBadge mode="toString" />);
+    expect(screen.getByText('toString')).toBeInTheDocument();
+  });
 });

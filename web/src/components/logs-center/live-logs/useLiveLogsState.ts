@@ -56,29 +56,29 @@ export function useLiveLogsState() {
       onUnlockAutoScroll: handleUnlockAutoScroll,
     });
 
-  const handleToggleSortOrder = () => {
+  const handleToggleSortOrder = useCallback(() => {
     const next = !newestFirst;
     setNewestFirst(next);
     setAutoScrollLock(!next);
-  };
+  }, [newestFirst]);
 
-  const handleToggleAutoScrollLock = () => {
+  const handleToggleAutoScrollLock = useCallback(() => {
     const next = !autoScrollLock;
     setAutoScrollLock(next);
     if (next) {
       scrollToBottom();
     }
-  };
+  }, [autoScrollLock, scrollToBottom]);
 
-  const handleTogglePause = () => {
+  const handleTogglePause = useCallback(() => {
     if (!paused) {
-      setPausedAtCount(arrivalCount);
+      setPausedAtCount(getSseLogArrivalCount());
       setPaused(true);
       return;
     }
     setFrozen(logs);
     setPaused(false);
-  };
+  }, [logs, paused]);
 
   const isMounted = useCallback(() => mountedRef.current, []);
 

@@ -13,7 +13,12 @@ export function LiveLogsSseMeta({ sseStatus, onReconnect }: LiveLogsSseMetaProps
     <div className="flex flex-wrap items-center gap-1.5">
       <SseStatusBadge status={sseStatus} variant="pill" />
       {onReconnect && (
-        <button type="button" onClick={onReconnect} className={COMPACT_BTN_CLS}>
+        <button
+          type="button"
+          aria-busy={sseStatus === 'reconnecting' || undefined}
+          onClick={onReconnect}
+          className={COMPACT_BTN_CLS}
+        >
           <RefreshCw
             className={`h-3.5 w-3.5${sseStatus === 'reconnecting' ? ' animate-spin motion-reduce:animate-none' : ''}`}
             aria-hidden="true"

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
 import type { MediaActivityRecord } from '../../../types/dashboard';
 import { formatCompactTime } from '../../../utils/format';
@@ -9,19 +10,50 @@ interface MediaActivityRowProps {
   record: MediaActivityRecord;
 }
 
+function sanitizeHttpUrl(raw?: string | null): string | undefined {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed;
+    }
+  } catch {
+    // Reject malformed URLs
+  }
+  return undefined;
+}
+
+function sanitizePosterUrl(raw?: string | null): string | undefined {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  return sanitizeHttpUrl(trimmed);
+}
+
 export function MediaActivityRow({ record }: MediaActivityRowProps) {
-  const posterSrc = record.poster_url || undefined;
+  const posterSrc = sanitizePosterUrl(record.poster_url);
+  const safeEmbyUrl = sanitizeHttpUrl(record.emby_web_url);
+  const [posterFailed, setPosterFailed] = useState(false);
+
+  useEffect(() => {
+    setPosterFailed(false);
+  }, [posterSrc]);
+
   const formattedTime = formatCompactTime(record.created_at);
   const { tone, actionText, iconKind } = getMediaActivityActionMeta(record.action);
   const displayTitle = record.media_title || record.file_name;
 
   return (
     <div className="flex items-center gap-3 sm:gap-4 px-3.5 sm:px-5 py-3 sm:py-3.5 hover:bg-surface-subtle/55 transition-colors duration-100">
-      {posterSrc ? (
+      {posterSrc && !posterFailed ? (
         <img
           src={posterSrc}
           alt={displayTitle}
           loading="lazy"
+          onError={() => setPosterFailed(true)}
           className="h-14 w-10 rounded-md object-cover border border-border-default shrink-0"
         />
       ) : (
@@ -38,9 +70,9 @@ export function MediaActivityRow({ record }: MediaActivityRowProps) {
 
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
-          {record.emby_web_url ? (
+          {safeEmbyUrl ? (
             <a
-              href={record.emby_web_url}
+              href={safeEmbyUrl}
               target="_blank"
               rel="noreferrer"
               className="font-semibold text-sm text-ink-primary hover:underline inline-flex items-center gap-1"

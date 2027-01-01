@@ -95,7 +95,7 @@ export function LiveLogsView() {
           onToggleSortOrder: handleToggleSortOrder,
           onToggleAutoScrollLock: handleToggleAutoScrollLock,
           onTogglePause: handleTogglePause,
-          onCopyVisible: () => void copyVisibleLogs(filteredLogs),
+          onCopyVisible: () => void copyVisibleLogs(filteredLogs, { isMounted }),
           onExportLogs: () => exportVisibleLogs(filteredLogs),
           onClearBuffer: () => void handleClearBuffer(),
         }}

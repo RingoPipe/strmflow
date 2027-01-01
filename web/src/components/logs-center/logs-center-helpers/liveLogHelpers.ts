@@ -1,11 +1,11 @@
 import type { DisplayLogEvent } from '../../../stores/sseLogStore';
 
 export function formatPlainLogLine(log: DisplayLogEvent): string {
-  return `${log.formattedTime} [${log.level}] [${log.scope}] ${log.message}`;
+  return `${log.formattedTime ?? ''} [${log.level ?? ''}] [${log.scope ?? ''}] ${log.message ?? ''}`;
 }
 
 export function logLevelBadgeClass(level: string): string {
-  switch (level.toUpperCase()) {
+  switch ((level ?? '').toUpperCase()) {
     case 'ERROR':
       return 'bg-surface-danger text-ink-danger';
     case 'WARN':
@@ -23,10 +23,11 @@ export function logLevelBadgeClass(level: string): string {
 }
 
 export function buildLogExportFilename(now: Date = new Date()): string {
+  const safeNow = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
-  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
-    now.getHours()
-  )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const stamp = `${safeNow.getFullYear()}${pad(safeNow.getMonth() + 1)}${pad(safeNow.getDate())}-${pad(
+    safeNow.getHours()
+  )}${pad(safeNow.getMinutes())}${pad(safeNow.getSeconds())}`;
   return `strmflow-logs-${stamp}.log`;
 }
 
@@ -38,7 +39,7 @@ export interface LogScopeOption {
 export function collectActiveLogScopes(logs: DisplayLogEvent[]): LogScopeOption[] {
   const counts = new Map<string, number>();
   for (const log of logs) {
-    const key = log.scope.trim();
+    const key = (log.scope ?? '').trim();
     if (!key) continue;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
@@ -54,21 +55,26 @@ export function filterLiveLogs(
   newestFirst: boolean,
   scope: string = 'ALL'
 ): DisplayLogEvent[] {
-  const q = keyword.trim().toLowerCase();
-  const normalizedScope = scope.trim();
+  const targetLevel = (level || 'ALL').toUpperCase();
+  const q = (keyword ?? '').trim().toLowerCase();
+  const normalizedScope = (scope ?? 'ALL').trim();
   const arr = logs.filter((l) => {
-    const normalized = l.level.toUpperCase();
-    if (level !== 'ALL') {
-      if (level === 'WARN') {
+    const normalized = (l.level ?? '').toUpperCase();
+    if (targetLevel !== 'ALL') {
+      if (targetLevel === 'WARN') {
         if (normalized !== 'WARN' && normalized !== 'WARNING') return false;
-      } else if (normalized !== level) {
+      } else if (normalized !== targetLevel) {
         return false;
       }
     }
-    if (normalizedScope && normalizedScope !== 'ALL' && l.scope !== normalizedScope) {
+    if (normalizedScope && normalizedScope !== 'ALL' && (l.scope ?? '') !== normalizedScope) {
       return false;
     }
-    if (q && !l.message.toLowerCase().includes(q) && !l.scope.toLowerCase().includes(q)) {
+    if (
+      q &&
+      !(l.message ?? '').toLowerCase().includes(q) &&
+      !(l.scope ?? '').toLowerCase().includes(q)
+    ) {
       return false;
     }
     return true;

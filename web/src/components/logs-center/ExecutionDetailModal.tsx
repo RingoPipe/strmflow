@@ -14,25 +14,34 @@ export function ExecutionDetailModal({
   detail: ExecutionDetailItem;
   onClose: () => void;
 }) {
+  const safeCount = (value: number | undefined) =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
   const oversizedItems = detail.st.oversized_meta_items || [];
-  const oversizedCount = detail.st.meta_oversize_skipped ?? oversizedItems.length;
+  const oversizedCount = safeCount(detail.st.meta_oversize_skipped ?? oversizedItems.length);
   const sampleActions = detail.st.sample_actions || [];
+  const strmCreated = safeCount(detail.st.strm_created);
+  const strmUpdated = safeCount(detail.st.strm_updated);
+  const strmDeleted = safeCount(detail.st.strm_deleted);
+  const metaDownloaded = safeCount(detail.st.meta_downloaded);
+  const metaUploaded = safeCount(detail.st.meta_uploaded);
+  const metaDeletedOrGc = safeCount(detail.st.meta_deleted_or_gc);
   const totalTrackedOps =
-    detail.st.strm_created +
-    detail.st.strm_updated +
-    detail.st.strm_deleted +
-    detail.st.meta_downloaded +
-    detail.st.meta_uploaded +
-    detail.st.meta_deleted_or_gc +
+    strmCreated +
+    strmUpdated +
+    strmDeleted +
+    metaDownloaded +
+    metaUploaded +
+    metaDeletedOrGc +
     oversizedCount +
-    (detail.st.duplicate_conflicts_skipped ?? 0) +
-    (detail.st.wash_upgrades_refreshed ?? 0);
+    safeCount(detail.st.duplicate_conflicts_skipped) +
+    safeCount(detail.st.wash_upgrades_refreshed);
   const sampleHeaderCount =
     sampleActions.length > 0 && totalTrackedOps > sampleActions.length
       ? `${sampleActions.length} / ${totalTrackedOps}`
       : String(sampleActions.length);
   const formatMetaSize = (bytes: number) => {
-    const mb = Math.max(0, bytes) / (1024 * 1024);
+    const safeBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+    const mb = safeBytes / (1024 * 1024);
     return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
   };
   const parsedTimestamp = new Date(detail.ts);
@@ -59,26 +68,21 @@ export function ExecutionDetailModal({
           <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">新增 STRM</div>
             <div className="mt-1 font-mono text-base font-bold text-ink-success">
-              +{detail.st.strm_created}
+              +{strmCreated}
             </div>
           </div>
           <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">改写 STRM</div>
-            <div className="mt-1 font-mono text-base font-bold text-ink-info">
-              ~{detail.st.strm_updated}
-            </div>
+            <div className="mt-1 font-mono text-base font-bold text-ink-info">~{strmUpdated}</div>
           </div>
           <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">删除 STRM</div>
-            <div className="mt-1 font-mono text-base font-bold text-ink-danger">
-              -{detail.st.strm_deleted}
-            </div>
+            <div className="mt-1 font-mono text-base font-bold text-ink-danger">-{strmDeleted}</div>
           </div>
           <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">元数据 下/传/GC</div>
             <div className="mt-1 font-mono text-base font-bold text-ink-primary">
-              {detail.st.meta_downloaded} / {detail.st.meta_uploaded} /{' '}
-              {detail.st.meta_deleted_or_gc}
+              {metaDownloaded} / {metaUploaded} / {metaDeletedOrGc}
             </div>
           </div>
         </div>

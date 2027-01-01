@@ -86,5 +86,8 @@ export const EXECUTION_MODE_FILTER_OPTIONS: { value: string; label: string }[] =
 ];
 
 export function getExecutionModeLabel(mode: string): string {
-  return EXECUTION_MODE_BADGE_MAP[mode]?.label ?? mode;
+  if (typeof mode !== 'string') return '';
+  return Object.prototype.hasOwnProperty.call(EXECUTION_MODE_BADGE_MAP, mode)
+    ? EXECUTION_MODE_BADGE_MAP[mode].label
+    : mode;
 }

@@ -345,4 +345,71 @@ describe('ErrorBoundary', () => {
       restore();
     }
   });
+
+  it('strips stack traces, redacts credentials, truncates long errors, and handles null-prototype or hostile thrown objects', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { unmount: unmountStack } = render(
+      <ErrorBoundary>
+        <ThrowingChild
+          error={
+            new Error(
+              'Request failed for https://api.example.com/sync?token=secret123&api_key=abc with Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig\n    at SyncPanel (https://app.example.com/assets/SyncPanel.js:42:11)\n    at renderWithHooks (react-dom.js:1:2)'
+            )
+          }
+        />
+      </ErrorBoundary>
+    );
+    expect(
+      screen.getByText(
+        'Request failed for https://api.example.com/sync?token=[REDACTED]&api_key=[REDACTED] with Bearer [REDACTED]'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/SyncPanel\.js/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/secret123/)).not.toBeInTheDocument();
+    unmountStack();
+
+    const { unmount: unmountWhitespace } = render(
+      <ErrorBoundary>
+        <ThrowingChild error={new Error('   \n  at hiddenStack (foo.js:1:1)')} />
+      </ErrorBoundary>
+    );
+    expect(screen.getByText('界面渲染发生未预期异常')).toBeInTheDocument();
+    unmountWhitespace();
+
+    const { unmount: unmountLong } = render(
+      <ErrorBoundary>
+        <ThrowingChild error={new Error('A'.repeat(300))} />
+      </ErrorBoundary>
+    );
+    expect(screen.getByText(`${'A'.repeat(240)}…`)).toBeInTheDocument();
+    unmountLong();
+
+    const nullProto = Object.create(null) as Record<string, unknown>;
+    const { unmount: unmountNullProto } = render(
+      <ErrorBoundary>
+        <ThrowingChild error={nullProto} />
+      </ErrorBoundary>
+    );
+    expect(screen.getByText('界面渲染发生未预期异常')).toBeInTheDocument();
+    unmountNullProto();
+
+    const hostile = Object.defineProperty({}, 'message', {
+      get() {
+        throw new Error('getter exploded');
+      },
+    });
+    expect(ErrorBoundary.getDerivedStateFromError(hostile)).toEqual({
+      hasError: true,
+      errorMessage: '界面渲染发生未预期异常',
+    });
+
+    const plainWithMessage = { message: '对象消息异常' };
+    render(
+      <ErrorBoundary>
+        <ThrowingChild error={plainWithMessage} />
+      </ErrorBoundary>
+    );
+    expect(screen.getByText('对象消息异常')).toBeInTheDocument();
+  });
 });

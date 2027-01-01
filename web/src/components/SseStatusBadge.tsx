@@ -34,7 +34,10 @@ const STATUS_META: Record<
 
 export function SseStatusBadge({ status: statusProp, variant = 'inline' }: SseStatusBadgeProps) {
   const storeStatus = useSseStatus();
-  const status = statusProp ?? storeStatus;
+  const rawStatus = statusProp ?? storeStatus;
+  const status: SseConnectionStatus = Object.prototype.hasOwnProperty.call(STATUS_META, rawStatus)
+    ? rawStatus
+    : 'disconnected';
   const meta = STATUS_META[status];
   const [liveReady, setLiveReady] = useState(false);
 

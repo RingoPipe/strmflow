@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -273,5 +273,40 @@ describe('MediaActivitiesTab', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('rejects unsafe emby_web_url and poster_url schemes, allows relative posters, and falls back when a poster fails to load', () => {
+    const activities: MediaActivityRecord[] = [
+      makeRecord({
+        id: 1,
+        media_title: 'Unsafe Link Item',
+        emby_web_url: 'javascript:alert(1)',
+        poster_url: 'javascript:alert(2)',
+      }),
+      makeRecord({
+        id: 2,
+        media_title: 'Protocol Relative Poster',
+        emby_web_url: 'data:text/html,<script>alert(1)</script>',
+        poster_url: '//evil.example.com/poster.jpg',
+      }),
+      makeRecord({
+        id: 3,
+        media_title: 'Relative Poster Item',
+        poster_url: '/api/posters/item-3.jpg',
+        emby_web_url: 'not-a-valid-url',
+      }),
+    ];
+
+    renderTab({ activities });
+
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByText('Unsafe Link Item')).toBeInTheDocument();
+    expect(screen.getByText('Protocol Relative Poster')).toBeInTheDocument();
+
+    const relPoster = screen.getByRole('img', { name: 'Relative Poster Item' });
+    expect(relPoster).toHaveAttribute('src', '/api/posters/item-3.jpg');
+
+    fireEvent.error(relPoster);
+    expect(screen.queryByRole('img', { name: 'Relative Poster Item' })).not.toBeInTheDocument();
   });
 });
