@@ -15,7 +15,7 @@ fn validate_local_root_with_policy_inner(
     extra_allowed_exact: Option<&Path>,
 ) -> Result<PathBuf> {
     let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
         bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
     }
     let path = Path::new(trimmed);
@@ -131,7 +131,7 @@ pub fn validate_log_dir_with_policy(
     default_log_dir: Option<&Path>,
 ) -> Result<PathBuf> {
     let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
         bail!("{}日志目录不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
     }
     let path = Path::new(trimmed);

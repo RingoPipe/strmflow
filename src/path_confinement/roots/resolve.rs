@@ -14,7 +14,7 @@ pub fn resolve_allowed_existing_path_with_roots_for_data_dir(
     allowed_roots: &[PathBuf],
 ) -> Result<PathBuf> {
     let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
         bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
     }
     let stripped = strip_trailing_separators(Path::new(trimmed));
@@ -61,7 +61,7 @@ pub fn resolve_allowed_target_path_with_roots_for_data_dir(
     allowed_roots: &[PathBuf],
 ) -> Result<PathBuf> {
     let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
         bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
     }
     let stripped = strip_trailing_separators(Path::new(trimmed));

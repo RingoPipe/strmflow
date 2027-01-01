@@ -1,6 +1,7 @@
 use crate::path_confinement::guard::{
     canonicalize_clean, is_in_data_dir_path, is_protected_canonical_path, is_protected_system_path,
-    lexical_normalize, strip_windows_verbatim_prefix, ACCESS_DENIED_PREFIX,
+    lexical_normalize, strip_trailing_separators, strip_windows_verbatim_prefix,
+    ACCESS_DENIED_PREFIX,
 };
 use crate::path_utils::{path_eq, path_eq_or_starts_with, to_windows_io_path};
 use anyhow::{anyhow, bail, Result};
@@ -83,9 +84,10 @@ pub fn check_symlink_confined_for_data_dir(
     p: &Path,
     allowed_roots: &[PathBuf],
 ) -> Result<bool> {
-    let meta = std::fs::symlink_metadata(to_windows_io_path(p))?;
+    let stripped = strip_trailing_separators(p);
+    let meta = std::fs::symlink_metadata(to_windows_io_path(&stripped))?;
     if meta.file_type().is_symlink() {
-        let canon = canonicalize_clean(p).map_err(|_| {
+        let canon = canonicalize_clean(&stripped).map_err(|_| {
             anyhow!(
                 "{}拒绝跟随无效或越界符号链接 '{}'",
                 ACCESS_DENIED_PREFIX,

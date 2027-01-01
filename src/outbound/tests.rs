@@ -1322,3 +1322,107 @@ async fn hardened_ssrf_boundaries_cover_alibaba_imds_ipv6_transitions_localhost_
     assert!(resolver.resolve(name).await.is_err());
     assert_eq!(lookup_calls.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn hardened_parser_differential_allowlist_and_log_sanitization_invariants() {
+    use super::allowlist::parse_allowlist_entry;
+    use super::ip::{classify_ip, IpClass};
+
+    let default_policy = OutboundPolicy::default();
+    let strict_policy = OutboundPolicy::from_options(true, &[]);
+
+    // SOCKS5 backslash parser-differential bypasses must be rejected even when
+    // the pre-backslash prefix looks like a harmless public host.
+    for bypass_proxy in [
+        r"socks5://good.example.com\@169.254.169.254:1080",
+        r"socks5h://good.example.com\@169.254.169.254:1080",
+        r"socks5://good.example.com\@127.0.0.1:1080",
+        r"socks5://good.example.com\169.254.169.254:1080",
+        "socks5://proxy.example.com:0",
+        "http://proxy.example.com:0",
+        "http://169.254.169.254..:80/",
+        "socks5://169.254.169.254..:1080",
+        "http://.example.com:80/",
+        "http://a..b.example.com:80/",
+    ] {
+        assert!(
+            default_policy.validate_proxy_url(bypass_proxy).is_err(),
+            "expected validate_proxy_url to reject {}",
+            bypass_proxy
+        );
+    }
+
+    assert!(strict_policy
+        .validate_proxy_url(r"socks5://good.example.com\@10.0.0.1:1080")
+        .is_err());
+
+    // Port 0 and empty-label / double-trailing-dot hosts must be rejected by validate_url.
+    for bad_url in [
+        "http://example.com:0/hook",
+        "https://93.184.216.34:0/hook",
+        "http://169.254.169.254../latest/meta-data/",
+        "http://127.0.0.1../",
+        "http://.example.com/",
+        "http://foo..bar.example.com/",
+    ] {
+        assert!(
+            default_policy.validate_url(bad_url).is_err(),
+            "expected validate_url to reject {}",
+            bad_url
+        );
+    }
+
+    // Wildcard suffix allowlist entries reject whitespace, control chars, empty labels, and unbalanced brackets.
+    for bad_entry in [
+        "*..lan",
+        "..lan",
+        "*.a..b",
+        ".a..b",
+        "*.bad host",
+        ".bad host",
+        "*.bad\0host",
+        "*.bad\rhost",
+        ".bad\nhost",
+        "[fd00::1",
+        "fd00::1]",
+        "[fd00::/8",
+        "fd00::]/8",
+        "[[fd00::1]]",
+    ] {
+        assert_eq!(
+            parse_allowlist_entry(bad_entry),
+            None,
+            "expected None for malformed allowlist entry {:?}",
+            bad_entry
+        );
+    }
+
+    // Direct classify_ip (without canonicalize_ip) still classifies IPv4-mapped/compatible IPv6 and 192.88.99.0/24 safely.
+    assert_eq!(
+        classify_ip("::ffff:169.254.169.254".parse().unwrap()),
+        IpClass::LinkLocalOrMetadata
+    );
+    assert_eq!(
+        classify_ip("::ffff:127.0.0.1".parse().unwrap()),
+        IpClass::Loopback
+    );
+    assert_eq!(
+        classify_ip("::ffff:10.0.0.1".parse().unwrap()),
+        IpClass::PrivateOrLocal
+    );
+    assert_eq!(
+        classify_ip("::169.254.169.254".parse().unwrap()),
+        IpClass::LinkLocalOrMetadata
+    );
+    assert_eq!(
+        classify_ip("192.88.99.1".parse().unwrap()),
+        IpClass::Reserved
+    );
+    assert!(default_policy.validate_url("http://192.88.99.1/").is_err());
+
+    // Log body truncation neutralizes ANSI escape and NUL/control characters.
+    assert_eq!(
+        truncate_body_for_log("ok\x1b[31mred\x00\x07\x7fend", 64),
+        "ok [31mred   end"
+    );
+}
