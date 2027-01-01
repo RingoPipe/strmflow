@@ -49,7 +49,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
     <PanelErrorBoundary
       key={activeTab}
       activeTab={activeTab}
-      panelLabel={MODULE_TAB_LABELS[activeTab]}
+      panelLabel={MODULE_TAB_LABELS[activeTab] ?? '当前模块'}
       onError={handlePanelError}
       onRetry={handlePanelRetry}
       onGoDashboard={handleGoDashboard}

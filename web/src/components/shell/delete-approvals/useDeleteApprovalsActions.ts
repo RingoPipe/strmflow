@@ -23,6 +23,7 @@ export function useDeleteApprovalsActions({ onClose }: UseDeleteApprovalsActions
   const [selectedByBatch, setSelectedByBatch] = useState<BatchSelectionMap>({});
   const { activeJobs, jobsFetchedAt } = useActiveJobsState();
   const mountedRef = useRef(true);
+  const busyRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -36,6 +37,24 @@ export function useDeleteApprovalsActions({ onClose }: UseDeleteApprovalsActions
       pruneRunningJobByBatch(prev, approvals, activeJobs, isTrackedJobPending)
     );
   }, [activeJobs, jobsFetchedAt, approvals]);
+
+  useEffect(() => {
+    setSelectedByBatch((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      const validIds = new Set(approvals.map((b) => b.id));
+      let changed = false;
+      const next: BatchSelectionMap = {};
+      for (const id of keys) {
+        if (validIds.has(id)) {
+          next[id] = prev[id];
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [approvals]);
 
   const runningBatchIds = useMemo(
     () => computeRunningBatchIds(approvals, activeJobs, runningJobByBatch),
@@ -76,6 +95,7 @@ export function useDeleteApprovalsActions({ onClose }: UseDeleteApprovalsActions
       setRunningJobByBatch((prev) => ({ ...prev, [batchId]: jobId }));
     },
     onClose,
+    busyRef,
   });
 
   return {

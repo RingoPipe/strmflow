@@ -122,5 +122,25 @@ describe('ToastItem', () => {
     rerender(<ToastItem toast={makeToast({ persistent: false, paused: true, closing: true })} />);
     expect(root).toHaveClass('animate-toast-out');
     expect(screen.queryByText('已暂停')).not.toBeInTheDocument();
+
+    // Closing toasts ignore hover/focus pause/resume and Escape dismissal.
+    fireEvent.mouseEnter(root);
+    fireEvent.mouseLeave(root);
+    fireEvent.focus(screen.getByRole('button', { name: '关闭通知' }));
+    fireEvent.blur(screen.getByRole('button', { name: '关闭通知' }), {
+      relatedTarget: document.body,
+    });
+    fireEvent.keyDown(root, { key: 'Escape' });
+    expect(toastActions.pauseToast).not.toHaveBeenCalled();
+    expect(toastActions.resumeToast).not.toHaveBeenCalled();
+    expect(toastActions.dismissToast).not.toHaveBeenCalled();
+  });
+
+  it('dismisses an active toast when Escape is pressed', () => {
+    const { container } = render(<ToastItem toast={makeToast({ id: 9 })} />);
+    const root = container.firstElementChild as HTMLElement;
+
+    fireEvent.keyDown(root, { key: 'Escape' });
+    expect(toastActions.dismissToast).toHaveBeenCalledWith(9);
   });
 });

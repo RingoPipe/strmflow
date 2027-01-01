@@ -414,4 +414,183 @@ describe('useAppSession', () => {
 
     unmount();
   });
+
+  it('ignores stale earlier bootstrap resolution when a newer bootstrap supersedes it', async () => {
+    const spies = stubStoresForSession();
+    let unauthorizedListener: (() => void) | null = null;
+    vi.spyOn(apiClient, 'subscribeUnauthorized').mockImplementation((listener) => {
+      unauthorizedListener = listener;
+      return () => {
+        unauthorizedListener = null;
+      };
+    });
+
+    type BootstrapRes = {
+      ok: boolean;
+      aborted: boolean;
+      unauthorized: boolean;
+      error: string | null;
+    };
+    const resolvers: Array<(val: BootstrapRes) => void> = [];
+    spies.bootstrapSpy.mockImplementation(
+      () =>
+        new Promise<BootstrapRes>((resolve) => {
+          resolvers.push(resolve);
+        })
+    );
+
+    const { result } = renderHook(() => useAppSession(makeOptions()));
+
+    act(() => {
+      unauthorizedListener?.();
+    });
+    expect(result.current.authRequired).toBe(true);
+
+    // Start two overlapping retries; the second fails and the first later resolves ok.
+    act(() => {
+      result.current.handleRetryBootstrap();
+      result.current.handleRetryBootstrap();
+    });
+    expect(resolvers).toHaveLength(3);
+
+    await act(async () => {
+      resolvers[2]({ ok: false, aborted: false, unauthorized: true, error: null });
+      resolvers[1]({ ok: true, aborted: false, unauthorized: false, error: null });
+      await Promise.resolve();
+    });
+
+    expect(result.current.authRequired).toBe(true);
+  });
+
+  it('aborts in-flight domain requests on logout, ignores retry while logging out, and survives confirmLeave rejection', async () => {
+    const spies = stubStoresForSession();
+    const confirmLeave = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('dialog failed'))
+      .mockResolvedValueOnce(true);
+
+    let resolveLogout!: (res: { ok: boolean }) => void;
+    vi.spyOn(authApi, 'logout').mockImplementationOnce(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveLogout = resolve;
+        })
+    );
+
+    const { result } = renderHook(() => useAppSession(makeOptions({ confirmLeave })));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Rejected confirmLeave must not hang logoutInFlight or leave authRequired set.
+    await act(async () => {
+      result.current.handleLogout();
+      await Promise.resolve();
+    });
+    expect(result.current.authRequired).toBe(false);
+
+    // Next logout proceeds, aborts domain requests immediately, and blocks retry bootstrap.
+    const bootstrapCountBefore = spies.bootstrapSpy.mock.calls.length;
+    await act(async () => {
+      result.current.handleLogout();
+      await Promise.resolve();
+    });
+    expect(spies.abortSpy).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.handleRetryBootstrap();
+    });
+    expect(spies.bootstrapSpy).toHaveBeenCalledTimes(bootstrapCountBefore);
+
+    await act(async () => {
+      resolveLogout({ ok: true });
+      await Promise.resolve();
+    });
+    expect(result.current.authRequired).toBe(true);
+  });
+
+  it('ignores completed-job refresh when polling is disabled or domains are empty, and ignores blank server builds', async () => {
+    const spies = stubStoresForSession();
+    let buildListener: ((nextBuild: string) => void) | null = null;
+    vi.spyOn(apiClient, 'subscribeServerBuildChange').mockImplementation((listener) => {
+      buildListener = listener;
+      return () => {
+        buildListener = null;
+      };
+    });
+    const reloadSpy = vi
+      .spyOn(apiClient, 'reloadForServerBuild')
+      .mockImplementation(() => undefined);
+
+    let capturedOnCompleted: ((kinds: string[]) => void) | undefined;
+    spies.pollJobsSpy.mockImplementation(async ({ onCompletedJobs }) => {
+      capturedOnCompleted = onCompletedJobs;
+    });
+    vi.spyOn(appDomainsStore, 'domainsForCompletedJobs').mockReturnValueOnce([]);
+
+    const { result, rerender } = renderHook(
+      ({ hasConfig }) => useAppSession(makeOptions({ hasConfig, hasUnsavedChanges: true })),
+      { initialProps: { hasConfig: true } }
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Empty domains list skips refreshDomains.
+    capturedOnCompleted?.(['unknown']);
+    expect(spies.refreshDomainsSpy).not.toHaveBeenCalled();
+
+    // Disabling polling blocks late onCompletedJobs callbacks.
+    rerender({ hasConfig: false });
+    capturedOnCompleted?.(['sync']);
+    expect(spies.refreshDomainsSpy).not.toHaveBeenCalled();
+
+    // Blank build IDs are ignored.
+    act(() => {
+      buildListener?.('   ');
+    });
+    expect(result.current.pendingServerBuild).toBeNull();
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
+  it('isolates throwing store resets so remaining session cleanup still executes', async () => {
+    const spies = stubStoresForSession();
+    let unauthorizedListener: (() => void) | null = null;
+    vi.spyOn(apiClient, 'subscribeUnauthorized').mockImplementation((listener) => {
+      unauthorizedListener = listener;
+      return () => {
+        unauthorizedListener = null;
+      };
+    });
+
+    spies.clearSseSpy.mockImplementationOnce(() => {
+      throw new Error('sse cleanup boom');
+    });
+    spies.abortSpy.mockImplementationOnce(() => {
+      throw new Error('abort boom');
+    });
+
+    const onResetUiState = vi.fn();
+    const { result, unmount } = renderHook(() => useAppSession(makeOptions({ onResetUiState })));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      unauthorizedListener?.();
+    });
+
+    expect(result.current.authRequired).toBe(true);
+    expect(spies.resetDomainsSpy).toHaveBeenCalledTimes(1);
+    expect(spies.resetOverviewSpy).toHaveBeenCalledTimes(1);
+    expect(spies.resetJobsSpy).toHaveBeenCalledTimes(1);
+    expect(spies.resetHandlersSpy).toHaveBeenCalledTimes(1);
+    expect(onResetUiState).toHaveBeenCalledTimes(1);
+
+    expect(() => unmount()).not.toThrow();
+    expect(spies.clearToastsSpy).toHaveBeenCalled();
+  });
 });

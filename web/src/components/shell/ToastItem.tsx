@@ -1,4 +1,4 @@
-import { type FocusEvent, useRef } from 'react';
+import { type FocusEvent, type KeyboardEvent, useRef } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { dismissToast, pauseToast, resumeToast, type ToastMsg } from '../../stores/toastStore';
 import { getToastProgressStyle, TOAST_VARIANT_STYLES } from './toastAppearance';
@@ -20,27 +20,38 @@ export function ToastItem({ toast }: { toast: ToastMsg }) {
 
   const handleMouseEnter = () => {
     isHoveredRef.current = true;
-    pauseToast(toast.id);
+    if (!toast.closing) {
+      pauseToast(toast.id);
+    }
   };
 
   const handleMouseLeave = () => {
     isHoveredRef.current = false;
-    if (!isFocusedRef.current) {
+    if (!isFocusedRef.current && !toast.closing) {
       resumeToast(toast.id);
     }
   };
 
   const handleFocus = () => {
     isFocusedRef.current = true;
-    pauseToast(toast.id);
+    if (!toast.closing) {
+      pauseToast(toast.id);
+    }
   };
 
   const handleBlur = (e: FocusEvent<HTMLDivElement>) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
       isFocusedRef.current = false;
-      if (!isHoveredRef.current) {
+      if (!isHoveredRef.current && !toast.closing) {
         resumeToast(toast.id);
       }
+    }
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape' && !toast.closing) {
+      e.preventDefault();
+      dismissToast(toast.id);
     }
   };
 
@@ -53,6 +64,7 @@ export function ToastItem({ toast }: { toast: ToastMsg }) {
       onMouseLeave={handleMouseLeave}
       onFocus={handleFocus}
       onBlur={handleBlur}
+      onKeyDown={handleKeyDown}
       data-toast-paused={toast.paused ? 'true' : 'false'}
       data-toast-persistent={toast.persistent ? 'true' : 'false'}
       className={`relative overflow-hidden pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] shadow-popover backdrop-blur-md ${

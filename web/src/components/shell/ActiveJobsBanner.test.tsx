@@ -311,4 +311,41 @@ describe('ActiveJobsBanner and JobStatusAnnouncer', () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it('prevents duplicate control requests per job and suppresses late side effects after unmount', async () => {
+    const user = userEvent.setup();
+    const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
+
+    let resolvePause!: (val: { ok: boolean }) => void;
+    const calls = installFetchRouter({
+      'POST /api/jobs/job-lock/pause': () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolvePause = resolve;
+        }),
+    });
+
+    setActiveJobsSnapshot([makeActiveJob({ id: 'job-lock', target_name: 'Lock Sync' })]);
+
+    const { unmount } = render(
+      <ConfirmProvider>
+        <ToastViewport />
+        <ActiveJobsBanner />
+      </ConfirmProvider>
+    );
+
+    const pauseBtn = screen.getByRole('button', { name: /暂停/ });
+    await user.click(pauseBtn);
+    expect(pauseBtn).toBeDisabled();
+    expect(pauseBtn).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(pauseBtn);
+    expect(calls).toHaveLength(1);
+
+    // Unmount before request resolves: no toast or poll trigger should fire.
+    unmount();
+    resolvePause({ ok: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onTriggerJobPoll).not.toHaveBeenCalled();
+  });
 });

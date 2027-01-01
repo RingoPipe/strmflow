@@ -143,4 +143,24 @@ describe('approvalFormatters', () => {
     expect(getApprovalsModalTitle(1, false, true)).toBe('防炸库熔断 · 待确认删除 (1)');
     expect(getApprovalsModalTitle(0, false, false)).toBe('防炸库熔断 · 待确认删除 (0)');
   });
+
+  it('handles non-finite byte sizes and malformed nullish batch path or reason fields safely', () => {
+    expect(formatByteSize(Number.NaN)).toBe('0 B');
+    expect(formatByteSize(Number.POSITIVE_INFINITY)).toBe('0 B');
+
+    const malformed = {
+      ...makeApproval(),
+      delete_folder_paths: undefined,
+      delete_strm_paths: null,
+      delete_meta_paths: undefined,
+      reason: undefined,
+    } as unknown as Parameters<typeof buildPendingDeletePaths>[0];
+
+    expect(buildPendingDeletePaths(malformed)).toEqual({
+      folderCount: 0,
+      fileCount: 0,
+      allPaths: [],
+    });
+    expect(isEmbyWebhookBatch(malformed)).toBe(false);
+  });
 });

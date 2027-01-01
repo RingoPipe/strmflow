@@ -203,11 +203,14 @@ describe('WorkspacePanelRouter', () => {
     act(() => {
       setAppDomainsStateForTest({
         config: null,
-        bootstrapError: '502 Bad Gateway',
+        bootstrapError: '   ',
         bootstrapping: true,
       });
     });
-    expect(await screen.findByRole('button', { name: '重试中...' })).toBeDisabled();
+    expect(await screen.findByText('未能从后端获取应用配置，请稍后重试')).toBeInTheDocument();
+    const retryingBtn = screen.getByRole('button', { name: '重试中...' });
+    expect(retryingBtn).toBeDisabled();
+    expect(retryingBtn).toHaveAttribute('aria-busy', 'true');
   });
 
   it('routes every ModuleTabKey to its lazy panel and forwards expected props', async () => {

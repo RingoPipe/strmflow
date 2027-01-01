@@ -140,4 +140,61 @@ describe('createApprovalBatchActions', () => {
     expect(getToasts()).toHaveLength(1);
     expect(getToasts()[0]).toMatchObject({ type: 'error', text: '审批执行失败' });
   });
+
+  it('guards concurrent mutations, empty inputs, nullish responses, and follow-up refresh failures', async () => {
+    let resolveFirst!: (val: { strm_deleted: number }) => void;
+    const calls = installFetchRouter({
+      'POST /api/approvals/del-1/approve': () =>
+        new Promise<{ strm_deleted: number }>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      'DELETE /api/approvals/b-1': () => ({ ok: true }),
+      'DELETE /api/approvals/b-2': () => jsonResponse({ error: 'second failed' }, 500),
+      'GET /api/approvals': () => jsonResponse({ error: 'refresh failed' }, 500),
+    });
+
+    const emptyActions = createApprovalBatchActions({
+      approvals: [],
+      isMounted: () => true,
+      setApprovalBusyId: vi.fn(),
+      clearBatchSelectionById: vi.fn(),
+      markBatchRunningJob: vi.fn(),
+      onClose: vi.fn(),
+    });
+
+    // Empty approvals and empty/blank selected keys or batch IDs are no-ops.
+    await emptyActions.rejectAllBatches();
+    await emptyActions.startApproveOversizedBatch(makeApproval({ id: 'm-1' }), ['', '   ']);
+    await emptyActions.rejectOversizedBatch(makeApproval({ id: '' }));
+    await emptyActions.approveDeleteBatch(makeApproval({ id: '' }));
+    await emptyActions.rejectDeleteBatch(makeApproval({ id: '' }));
+    expect(calls).toHaveLength(0);
+
+    // Concurrent calls while busyRef is active are dropped.
+    const batch = makeApproval({ id: 'del-1' });
+    const actions = createApprovalBatchActions({
+      approvals: [makeApproval({ id: 'b-1' }), makeApproval({ id: 'b-2' })],
+      isMounted: () => true,
+      setApprovalBusyId: vi.fn(),
+      clearBatchSelectionById: vi.fn(),
+      markBatchRunningJob: vi.fn(),
+      onClose: vi.fn(),
+    });
+
+    const firstPromise = actions.approveDeleteBatch(batch);
+    const secondPromise = actions.approveDeleteBatch(batch);
+    await vi.waitFor(() => {
+      expect(resolveFirst).toBeDefined();
+    });
+    resolveFirst(undefined as unknown as { strm_deleted: number });
+    await Promise.all([firstPromise, secondPromise]);
+
+    expect(calls.filter((c) => c.url === '/api/approvals/del-1/approve')).toHaveLength(1);
+    expect(getToasts()[0]?.text).toBe('已放行删除 0 个 STRM');
+
+    // Partial rejectAllBatches failure with failing follow-up refresh does not throw.
+    clearAllToasts();
+    await expect(actions.rejectAllBatches()).resolves.toBeUndefined();
+    expect(getToasts()[0]).toMatchObject({ type: 'error', text: 'second failed' });
+  });
 });

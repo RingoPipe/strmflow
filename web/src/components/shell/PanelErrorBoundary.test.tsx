@@ -149,4 +149,81 @@ describe('PanelErrorBoundary', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('dashboard-recovered')).toBeInTheDocument();
   });
+
+  it('normalizes whitespace, plain-object, and null-prototype errors safely', () => {
+    expect(PanelErrorBoundary.getDerivedStateFromError(new Error('   ')).errorMessage).toBe(
+      '模块渲染或资源加载发生未预期异常'
+    );
+    expect(PanelErrorBoundary.getDerivedStateFromError('  custom text  ').errorMessage).toBe(
+      'custom text'
+    );
+    expect(
+      PanelErrorBoundary.getDerivedStateFromError({ message: '  object error  ' }).errorMessage
+    ).toBe('object error');
+    expect(PanelErrorBoundary.getDerivedStateFromError({}).errorMessage).toBe(
+      '模块渲染或资源加载发生未预期异常'
+    );
+    expect(PanelErrorBoundary.getDerivedStateFromError(Object.create(null)).errorMessage).toBe(
+      '模块渲染或资源加载发生未预期异常'
+    );
+    expect(PanelErrorBoundary.getDerivedStateFromError(null).errorMessage).toBe(
+      '模块渲染或资源加载发生未预期异常'
+    );
+  });
+
+  it('isolates throwing onError/onRetry callbacks, falls back blank panelLabel, and resets on activeTab change', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    let shouldThrow = true;
+    function FlakyPanel() {
+      if (shouldThrow) {
+        throw { message: 'object payload crash' };
+      }
+      return <div data-testid="recovered-by-prop">Recovered</div>;
+    }
+
+    const { rerender } = render(
+      <PanelErrorBoundary
+        activeTab="tasks"
+        panelLabel="   "
+        onError={() => {
+          throw new Error('onError boom');
+        }}
+        onRetry={() => {
+          throw new Error('onRetry boom');
+        }}
+        onGoDashboard={vi.fn()}
+      >
+        <FlakyPanel />
+      </PanelErrorBoundary>
+    );
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: '当前模块 加载失败' })
+    ).toBeInTheDocument();
+    expect(screen.getByText('object payload crash')).toBeInTheDocument();
+
+    // Retry still recovers even if onRetry throws.
+    shouldThrow = false;
+    await user.click(screen.getByRole('button', { name: '重试加载' }));
+    expect(screen.getByTestId('recovered-by-prop')).toBeInTheDocument();
+
+    // Trigger another crash and verify changing activeTab resets error state without unmounting.
+    shouldThrow = true;
+    rerender(
+      <PanelErrorBoundary activeTab="tasks" panelLabel="同步任务" onGoDashboard={vi.fn()}>
+        <FlakyPanel />
+      </PanelErrorBoundary>
+    );
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    shouldThrow = false;
+    rerender(
+      <PanelErrorBoundary activeTab="drives" panelLabel="网盘列表" onGoDashboard={vi.fn()}>
+        <FlakyPanel />
+      </PanelErrorBoundary>
+    );
+    expect(screen.getByTestId('recovered-by-prop')).toBeInTheDocument();
+  });
 });

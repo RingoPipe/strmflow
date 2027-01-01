@@ -6,17 +6,25 @@ export function useServerBuildWatcher(hasUnsavedChanges: boolean) {
   const hasUnsavedChangesRef = useRef(hasUnsavedChanges);
   hasUnsavedChangesRef.current = hasUnsavedChanges;
   const autoReloadTriggeredRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    return subscribeServerBuildChange((nextBuild) => {
+    mountedRef.current = true;
+    const unsubscribe = subscribeServerBuildChange((nextBuild) => {
+      const normalizedBuild = nextBuild?.trim();
+      if (!normalizedBuild || !mountedRef.current) return;
       if (hasUnsavedChangesRef.current) {
-        setPendingServerBuild(nextBuild);
+        setPendingServerBuild(normalizedBuild);
         return;
       }
       if (autoReloadTriggeredRef.current) return;
       autoReloadTriggeredRef.current = true;
       reloadForServerBuild();
     });
+    return () => {
+      mountedRef.current = false;
+      unsubscribe();
+    };
   }, []);
 
   const clearPendingServerBuild = useCallback(() => {

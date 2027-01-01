@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { authApi } from '../../api/auth';
 import { subscribeUnauthorized } from '../../api/client';
-import { bootstrapAll } from '../../stores/appDomainsStore';
+import { abortAppDomainRequests, bootstrapAll } from '../../stores/appDomainsStore';
 import { syncSseConnection } from '../../stores/sseLogStore';
 import { cleanupAppSessionOnUnmount, resetAppSessionStores } from './sessionReset';
 
@@ -25,12 +25,14 @@ export function useSessionAuthLifecycle({
   const logoutInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const sessionEpochRef = useRef(0);
+  const bootstrapSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       sessionEpochRef.current += 1;
+      bootstrapSeqRef.current += 1;
       cleanupAppSessionOnUnmount();
     };
   }, []);
@@ -44,6 +46,7 @@ export function useSessionAuthLifecycle({
   const handleUnauthorized = useCallback(() => {
     if (authRequiredRef.current || loggingOutRef.current) return;
     sessionEpochRef.current += 1;
+    bootstrapSeqRef.current += 1;
     authRequiredRef.current = true;
     resetSessionState();
     if (mountedRef.current) {
@@ -57,11 +60,13 @@ export function useSessionAuthLifecycle({
 
   const loadBootstrap = useCallback(async () => {
     const epoch = sessionEpochRef.current;
+    const seq = ++bootstrapSeqRef.current;
     const result = await bootstrapAll();
     if (
       result.ok &&
       mountedRef.current &&
       sessionEpochRef.current === epoch &&
+      bootstrapSeqRef.current === seq &&
       !loggingOutRef.current
     ) {
       authRequiredRef.current = false;
@@ -75,6 +80,7 @@ export function useSessionAuthLifecycle({
   }, [loadBootstrap]);
 
   const handleRetryBootstrap = useCallback(() => {
+    if (loggingOutRef.current) return;
     void loadBootstrap();
   }, [loadBootstrap]);
 
@@ -92,12 +98,19 @@ export function useSessionAuthLifecycle({
     logoutInFlightRef.current = true;
     void (async () => {
       try {
-        const allowed = await confirmLeave();
+        let allowed = false;
+        try {
+          allowed = await confirmLeave();
+        } catch {
+          return;
+        }
         if (!allowed || !mountedRef.current) return;
         sessionEpochRef.current += 1;
+        bootstrapSeqRef.current += 1;
         loggingOutRef.current = true;
         setLoggingOut(true);
         syncSseConnection(false);
+        abortAppDomainRequests();
         try {
           await authApi.logout();
         } catch {

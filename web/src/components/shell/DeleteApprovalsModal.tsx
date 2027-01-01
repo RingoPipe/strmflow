@@ -50,7 +50,9 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
       }
     >
       {approvals.length === 0 ? (
-        <div className="py-8 text-center text-xs text-ink-muted">暂无待处理的审批批次</div>
+        <div role="status" className="py-8 text-center text-xs text-ink-muted">
+          暂无待处理的审批批次
+        </div>
       ) : (
         <div className="space-y-3 sf-max-h-62vh overflow-y-auto">
           {approvals.map((batch) => {

@@ -293,4 +293,51 @@ describe('CommandPalette', () => {
     expect(onNavigate).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalled();
   });
+
+  it('falls back to returnFocusRef when previously focused element becomes disabled before closing', async () => {
+    const user = userEvent.setup();
+
+    function DisabledFocusHarness() {
+      const [open, setOpen] = useState(false);
+      const [disablePrev, setDisablePrev] = useState(false);
+      const fallbackRef = useRef<HTMLButtonElement>(null);
+
+      return (
+        <div>
+          <button ref={fallbackRef} type="button">
+            回退按钮
+          </button>
+          <button
+            type="button"
+            disabled={disablePrev}
+            onClick={() => {
+              setOpen(true);
+              setDisablePrev(true);
+            }}
+          >
+            将被禁用的按钮
+          </button>
+          <CommandPalette
+            open={open}
+            onOpenChange={setOpen}
+            activeTab="dashboard"
+            theme="fog-light"
+            approvalCount={0}
+            onNavigate={vi.fn()}
+            onSelectTheme={vi.fn()}
+            onOpenApprovalsModal={vi.fn()}
+            returnFocusRef={fallbackRef}
+          />
+        </div>
+      );
+    }
+
+    render(<DisabledFocusHarness />);
+
+    await user.click(screen.getByRole('button', { name: '将被禁用的按钮' }));
+    expect(await screen.findByRole('combobox', { name: '搜索命令' })).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('button', { name: '回退按钮' })).toHaveFocus();
+  });
 });

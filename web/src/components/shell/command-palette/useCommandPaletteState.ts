@@ -91,6 +91,10 @@ export function useCommandPaletteState({
   }, [query]);
 
   useEffect(() => {
+    optionRefs.current.length = filtered.length;
+  }, [filtered.length]);
+
+  useEffect(() => {
     if (!open || activeIndex < 0) return;
     optionRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' });
   }, [activeIndex, open]);
@@ -153,7 +157,7 @@ export function useCommandPaletteState({
     const prev = previousFocusRef.current;
     previousFocusRef.current = null;
     if (shouldSkip) return;
-    if (prev?.isConnected) {
+    if (prev?.isConnected && !prev.hasAttribute('disabled')) {
       prev.focus();
       return;
     }

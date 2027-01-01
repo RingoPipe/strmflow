@@ -228,4 +228,30 @@ describe('LoginGate', () => {
       expect(screen.getByRole('button', { name: '登录' })).toBeEnabled();
     });
   });
+
+  it('restores focus to password or username input on login failure and marks fields aria-required', async () => {
+    const user = userEvent.setup();
+    installFetchRouter({
+      'POST /api/auth/login': () => jsonResponse({ error: '凭据无效' }, 400),
+    });
+
+    render(<LoginGate onLoginSuccess={vi.fn().mockResolvedValue(undefined)} />);
+
+    const userInput = screen.getByLabelText('用户名');
+    const passInput = screen.getByLabelText('密码');
+    expect(userInput).toHaveAttribute('aria-required', 'true');
+    expect(passInput).toHaveAttribute('aria-required', 'true');
+
+    await user.type(passInput, 'bad-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('凭据无效');
+    expect(passInput).toHaveFocus();
+
+    // When username is blank, focus returns to username input on error.
+    await user.clear(userInput);
+    await user.click(screen.getByRole('button', { name: '登录' }));
+    await waitFor(() => {
+      expect(userInput).toHaveFocus();
+    });
+  });
 });

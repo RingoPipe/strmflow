@@ -12,7 +12,7 @@ export interface PendingDeletePathsSummary {
 }
 
 export function formatByteSize(bytes: number): string {
-  const safe = Math.max(0, bytes || 0);
+  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
   const mb = safe / (1024 * 1024);
   if (mb >= 1024) {
     return `${(mb / 1024).toFixed(2)} GB`;
@@ -88,18 +88,23 @@ export function formatPendingPathsSummary(folderCount: number, fileCount: number
 }
 
 export function buildPendingDeletePaths(batch: PendingApprovalBatch): PendingDeletePathsSummary {
-  const folderCount = batch.delete_folder_paths.length;
-  const fileCount = batch.delete_strm_paths.length + (batch.delete_meta_paths?.length ?? 0);
+  const folderPaths = Array.isArray(batch.delete_folder_paths) ? batch.delete_folder_paths : [];
+  const strmPaths = Array.isArray(batch.delete_strm_paths) ? batch.delete_strm_paths : [];
+  const metaPaths = Array.isArray(batch.delete_meta_paths) ? batch.delete_meta_paths : [];
+  const folderCount = folderPaths.length;
+  const fileCount = strmPaths.length + metaPaths.length;
   const allPaths = [
-    ...batch.delete_folder_paths.map((p) => `[目录] ${p}`),
-    ...batch.delete_strm_paths.map((p) => `[STRM] ${p}`),
-    ...(batch.delete_meta_paths ?? []).map((p) => `[元数据] ${p}`),
+    ...folderPaths.map((p) => `[目录] ${p}`),
+    ...strmPaths.map((p) => `[STRM] ${p}`),
+    ...metaPaths.map((p) => `[元数据] ${p}`),
   ];
   return { folderCount, fileCount, allPaths };
 }
 
 export function isEmbyWebhookBatch(batch: PendingApprovalBatch): boolean {
-  return batch.breaker_meta?.source === 'emby_webhook' || batch.reason.startsWith('Emby Webhook');
+  return (
+    batch.breaker_meta?.source === 'emby_webhook' || (batch.reason ?? '').startsWith('Emby Webhook')
+  );
 }
 
 export function getApprovalsModalTitle(

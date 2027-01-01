@@ -88,6 +88,7 @@ describe('MediaMigrationBatchCard', () => {
 
     const selectAllBtn = screen.getByRole('button', { name: /全选 \(0\/1\)/ });
     expect(selectAllBtn).toBeEnabled();
+    expect(selectAllBtn).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByRole('button', { name: /放行迁移 \(0\)/ })).toBeDisabled();
 
     fireEvent.click(selectAllBtn);

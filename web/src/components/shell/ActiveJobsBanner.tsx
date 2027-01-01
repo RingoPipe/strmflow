@@ -1,4 +1,4 @@
-import { memo, useCallback, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Pause, Play, Square } from 'lucide-react';
 import type { ActiveJob } from '../../types/common';
 import { authApi } from '../../api/auth';
@@ -7,6 +7,7 @@ import { useActiveJobsState, useJobAnnouncement } from '../../stores/activeJobsS
 import { triggerJobPoll } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';
 import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
+import { useInert } from '../../hooks/useInert';
 import { useJobElapsed } from '../../hooks/useJobElapsed';
 import { useConfirm } from '../ui/confirmContext';
 
@@ -33,34 +34,59 @@ export const JobStatusAnnouncer = memo(function JobStatusAnnouncer() {
 export const ActiveJobsBanner = memo(function ActiveJobsBanner() {
   const { activeJobs, jobsFetchedAt } = useActiveJobsState();
   const confirmDialog = useConfirm();
+  const mountedRef = useRef(true);
+  const pendingJobIdsRef = useRef<Set<string>>(new Set());
+  const [pendingJobIds, setPendingJobIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const handleJobControl = useCallback(
     async (job: ActiveJob, action: 'pause' | 'resume' | 'cancel') => {
-      if (action === 'cancel') {
-        const ok = await confirmDialog({
-          title: '停止后台任务',
-          message: `确认停止「${job.target_name}」的${job.action_label}？\n已完成的进度会保留，不会影响现有数据。`,
-          confirmLabel: '确认停止',
-          danger: true,
-        });
-        if (!ok) {
-          return;
-        }
+      if (pendingJobIdsRef.current.has(job.id)) {
+        return;
       }
+      pendingJobIdsRef.current.add(job.id);
+      setPendingJobIds(new Set(pendingJobIdsRef.current));
       try {
+        if (action === 'cancel') {
+          const ok = await confirmDialog({
+            title: '停止后台任务',
+            message: `确认停止「${job.target_name}」的${job.action_label}？\n已完成的进度会保留，不会影响现有数据。`,
+            confirmLabel: '确认停止',
+            danger: true,
+          });
+          if (!ok || !mountedRef.current) {
+            return;
+          }
+        }
         if (action === 'pause') {
           await authApi.pauseJob(job.id);
+          if (!mountedRef.current) return;
           notify('info', `已暂停「${job.target_name}」`);
         } else if (action === 'resume') {
           await authApi.resumeJob(job.id);
+          if (!mountedRef.current) return;
           notify('info', `已继续「${job.target_name}」`);
         } else {
           await authApi.cancelJob(job.id);
+          if (!mountedRef.current) return;
           notify('info', `正在安全停止「${job.target_name}」...`);
         }
         triggerJobPoll();
       } catch (e: unknown) {
-        notify('error', getErrorMessage(e));
+        if (mountedRef.current) {
+          notify('error', getErrorMessage(e));
+        }
+      } finally {
+        pendingJobIdsRef.current.delete(job.id);
+        if (mountedRef.current) {
+          setPendingJobIds(new Set(pendingJobIdsRef.current));
+        }
       }
     },
     [confirmDialog]
@@ -76,16 +102,19 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner() {
     lastSnapshotRef.current = { activeJobs, jobsFetchedAt };
   }
 
+  const isClosing = state === 'closed';
+  const sectionRef = useInert(mounted && isClosing);
+
   if (!mounted) {
     return null;
   }
 
-  const isClosing = state === 'closed';
   const renderedJobs = hasActiveJobs ? activeJobs : lastSnapshotRef.current.activeJobs;
   const renderedFetchedAt = hasActiveJobs ? jobsFetchedAt : lastSnapshotRef.current.jobsFetchedAt;
 
   return (
     <section
+      ref={sectionRef}
       aria-label="后台运行任务"
       aria-hidden={isClosing || undefined}
       data-state={state}
@@ -98,6 +127,7 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner() {
         {renderedJobs.map((job) => {
           const isPaused = job.state === 'paused';
           const isCancelling = job.state === 'cancelling';
+          const isJobBusy = pendingJobIds.has(job.id);
           return (
             <div key={job.id} className="inline-flex items-center gap-2">
               {isPaused ? (
@@ -123,9 +153,10 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner() {
               {!isCancelling && job.can_pause && (
                 <button
                   type="button"
-                  disabled={isClosing}
+                  disabled={isClosing || isJobBusy}
+                  aria-busy={isJobBusy || undefined}
                   onClick={() => void handleJobControl(job, isPaused ? 'resume' : 'pause')}
-                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-border-default bg-surface-card px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle hover:border-border-strong hover:text-ink-primary active:scale-[0.97] transition-all duration-150"
+                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-border-default bg-surface-card px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle hover:border-border-strong hover:text-ink-primary active:scale-[0.97] transition-all duration-150 disabled:opacity-50"
                 >
                   {isPaused ? (
                     <>
@@ -141,9 +172,10 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner() {
               {!isCancelling && job.can_cancel && (
                 <button
                   type="button"
-                  disabled={isClosing}
+                  disabled={isClosing || isJobBusy}
+                  aria-busy={isJobBusy || undefined}
                   onClick={() => void handleJobControl(job, 'cancel')}
-                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-border-danger bg-surface-danger px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-danger hover:bg-surface-danger-hover active:scale-[0.97] transition-all duration-150"
+                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-border-danger bg-surface-danger px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-danger hover:bg-surface-danger-hover active:scale-[0.97] transition-all duration-150 disabled:opacity-50"
                 >
                   <Square className="h-2.5 w-2.5" aria-hidden="true" /> 停止
                 </button>
