@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { makeTask } from '../../../test/fixtures';
+import { makeDrive, makeTask } from '../../../test/fixtures';
 import {
   createEmptyFolderMapping,
   removeFolderMappingAt,
@@ -70,6 +70,82 @@ describe('taskDirsHelpers', () => {
     expect(explicit.effectiveMountRoot).toBe('/Y/Drama');
     expect(explicit.previewContent).toBe('/Y/Drama/示例剧集/S01E01.mkv');
     expect(explicit.hasDuplicateTrailingSegment).toBe(false);
+
+    // Windows backslash root + relative cloud path without drive prefix.
+    const winMapping = {
+      cloud_path: 'Movies/4K',
+      cloud_folder_id: 'f-win',
+      strm_sub_dir: '',
+      local_mount_path: '',
+    };
+    const winTask = makeTask({
+      strm_mode: 'local',
+      local_mount_root: 'Z:\\gdrive\\',
+      folder_mappings: [winMapping],
+    });
+    const winPreview = resolveMappingStrmPreview(winTask, 'Media', winMapping);
+    expect(winPreview.effectiveMountRoot).toBe('Z:\\gdrive\\Movies\\4K');
+    expect(winPreview.previewContent).toBe('Z:\\gdrive\\Movies\\4K\\示例剧集\\S01E01.mkv');
+    expect(winPreview.hasDuplicateTrailingSegment).toBe(false);
+
+    // Drive root mapping & empty cloud_path keep local_mount_root directly.
+    const driveRootPreview = resolveMappingStrmPreview(task, 'ansgwrt', {
+      cloud_path: '/ansgwrt',
+      cloud_folder_id: '',
+      strm_sub_dir: '',
+      local_mount_path: '',
+    });
+    expect(driveRootPreview.effectiveMountRoot).toBe('/Y/Drama');
+    expect(driveRootPreview.hasDuplicateTrailingSegment).toBe(false);
+
+    const emptyCloudPreview = resolveMappingStrmPreview(task, 'ansgwrt', {
+      cloud_path: '',
+      cloud_folder_id: '',
+      strm_sub_dir: '',
+      local_mount_path: '',
+    });
+    expect(emptyCloudPreview.effectiveMountRoot).toBe('/Y/Drama');
+
+    // Empty driveName (local-only task) and empty folder_mappings / empty mount root branches.
+    const localOnlyPreview = resolveMappingStrmPreview(task, '', {
+      cloud_path: '/Movies',
+      cloud_folder_id: '',
+      strm_sub_dir: '',
+      local_mount_path: '',
+    });
+    expect(localOnlyPreview.effectiveMountRoot).toBe('/Y/Drama/Movies');
+
+    const localOnlyRootPreview = resolveMappingStrmPreview(task, '', {
+      cloud_path: '',
+      cloud_folder_id: '',
+      strm_sub_dir: '',
+      local_mount_path: '',
+    });
+    expect(localOnlyRootPreview.effectiveMountRoot).toBe('/Y/Drama');
+
+    const emptyMappingsTask = makeTask({
+      strm_mode: 'local',
+      local_mount_root: '',
+      folder_mappings: [],
+    });
+    const emptyPreview = resolveMappingStrmPreview(emptyMappingsTask, 'ansgwrt', {
+      cloud_path: '/Movies',
+      cloud_folder_id: '',
+      strm_sub_dir: '',
+      local_mount_path: '',
+    });
+    expect(emptyPreview.effectiveMountRoot).toBe('');
+    expect(emptyPreview.previewContent).toBe('');
+
+    const undefinedMappingsTask = makeTask({ strm_mode: 'local', local_mount_root: '/Y/Movies' });
+    delete (undefinedMappingsTask as { folder_mappings?: unknown }).folder_mappings;
+    const undefinedMappingsPreview = resolveMappingStrmPreview(undefinedMappingsTask, 'ansgwrt', {
+      cloud_path: '/Movies',
+      cloud_folder_id: '',
+      strm_sub_dir: '',
+      local_mount_path: '',
+    });
+    expect(undefinedMappingsPreview.effectiveMountRoot).toBe('/Y/Movies');
   });
 
   it('preserves folder_mappings when previous local_mount_root has no matching override', () => {
@@ -113,6 +189,30 @@ describe('taskDirsHelpers', () => {
     expect(next.folder_mappings).toEqual([]);
     expect(next.cloud_monitor_path).toBe('/');
     expect(next.cloud_monitor_folder_id).toBe('');
+
+    const openListDrive = makeDrive({
+      drive_id: 'drv-ol',
+      provider_type: 'open_list',
+      provider_config_json: JSON.stringify({ host: 'https://alist.example.com' }),
+    });
+    const nextOlEmptyUrl = switchTaskDrive(
+      makeTask({ cloud_base_url: '' }),
+      'drv-ol',
+      openListDrive
+    );
+    expect(nextOlEmptyUrl).toMatchObject({
+      strm_mode: 'cloud',
+      cloud_link_type: 'alist',
+      cloud_base_url: 'https://alist.example.com',
+      poll_interval_seconds: 0,
+      realtime_webhook_enabled: false,
+    });
+    const nextOlKeepUrl = switchTaskDrive(
+      makeTask({ cloud_base_url: 'https://custom.example.com' }),
+      'drv-ol',
+      openListDrive
+    );
+    expect(nextOlKeepUrl.cloud_base_url).toBe('https://custom.example.com');
   });
 
   it('patches and removes folder mappings by index immutably', () => {
@@ -130,6 +230,9 @@ describe('taskDirsHelpers', () => {
         local_mount_path: '',
       },
     ];
+
+    expect(updateFolderMappingAt(mappings, -1, { cloud_path: '/X' })).toBe(mappings);
+    expect(updateFolderMappingAt(mappings, 9, { cloud_path: '/X' })).toBe(mappings);
 
     const patched = updateFolderMappingAt(mappings, 0, { cloud_path: '/A2', cloud_folder_id: '' });
     expect(patched[0]).toMatchObject({ cloud_path: '/A2', cloud_folder_id: '', strm_sub_dir: 'A' });

@@ -44,8 +44,8 @@ export function resolveMappingStrmPreview(
   driveName: string,
   mapping: TaskFolderMapping
 ): MappingStrmPreview {
-  const explicitMount = (mapping.local_mount_path ?? '').trim();
-  const baseRoot = (editing.local_mount_root ?? '').trim();
+  const explicitMount = mapping.local_mount_path.trim();
+  const baseRoot = editing.local_mount_root.trim();
   const trimmedBase = baseRoot.replace(/[/\\]+$/, '');
   const mappingsCount = Array.isArray(editing.folder_mappings) ? editing.folder_mappings.length : 0;
 
@@ -57,7 +57,7 @@ export function resolveMappingStrmPreview(
   } else if (mappingsCount === 0 || !baseRoot) {
     effectiveMountRoot = baseRoot;
   } else {
-    const prefix = normalizeMonitorPrefix(driveName, mapping.cloud_path ?? '');
+    const prefix = normalizeMonitorPrefix(driveName, mapping.cloud_path);
     const trimmedDrive = driveName.trim();
     const driveRoot = trimmedDrive ? `/${trimmedDrive}` : '';
     if (driveRoot && prefix === driveRoot) {
@@ -87,9 +87,9 @@ export function resolveMappingStrmPreview(
   if (!explicitMount && trimmedBase && relUnderDrive) {
     const baseParts = trimmedBase.replace(/\\/g, '/').split('/').filter(Boolean);
     const relParts = relUnderDrive.split('/').filter(Boolean);
-    const baseTail = baseParts[baseParts.length - 1]?.toLowerCase() ?? '';
-    const relTail = relParts[relParts.length - 1]?.toLowerCase() ?? '';
-    if (baseTail && relTail && baseTail === relTail) {
+    const baseTail = baseParts[baseParts.length - 1].toLowerCase();
+    const relTail = relParts[relParts.length - 1].toLowerCase();
+    if (baseTail === relTail) {
       hasDuplicateTrailingSegment = true;
     }
   }
