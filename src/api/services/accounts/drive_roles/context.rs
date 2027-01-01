@@ -3,6 +3,8 @@ use crate::api::services::{internal_service_err, ServiceError};
 use crate::drive_role::normalize_drive_role_target;
 use crate::engine::SyncCoordinator;
 
+const MAX_DRIVE_ROLE_UPDATE_DRIVES: usize = 500;
+
 pub(super) async fn load_and_validate_role_update_context(
     coord: &SyncCoordinator,
     target_id: &str,
@@ -17,10 +19,17 @@ pub(super) async fn load_and_validate_role_update_context(
         )
     })?;
 
-    if drive_ids.iter().all(|s| s.trim().is_empty()) {
+    let non_empty_drive_count = drive_ids.iter().filter(|s| !s.trim().is_empty()).count();
+    if non_empty_drive_count == 0 {
         return Err(ServiceError::BadRequest(
             "请至少选择一个目标共享盘".to_string(),
         ));
+    }
+    if non_empty_drive_count > MAX_DRIVE_ROLE_UPDATE_DRIVES {
+        return Err(ServiceError::BadRequest(format!(
+            "单次最多调整 {} 个共享盘的权限",
+            MAX_DRIVE_ROLE_UPDATE_DRIVES
+        )));
     }
 
     let target_id_trimmed = target_id.trim().to_string();

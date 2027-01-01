@@ -74,6 +74,8 @@ pub(super) struct CleanupInvalidAccountsReq {
     pub allow_bound_drives: bool,
 }
 
+const MAX_CLEANUP_ACCOUNT_IDS: usize = 5_000;
+
 fn default_cleanup_mode() -> String {
     "delete_accounts".to_string()
 }
@@ -90,6 +92,12 @@ pub(super) async fn cleanup_invalid_accounts(
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
             "无效的清理模式，仅支持 delete_accounts 或 remove_from_pool",
+        ));
+    }
+    if req.account_ids.len() > MAX_CLEANUP_ACCOUNT_IDS {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("单次最多清理 {} 个账号", MAX_CLEANUP_ACCOUNT_IDS),
         ));
     }
     let target_set: std::collections::HashSet<String> = req

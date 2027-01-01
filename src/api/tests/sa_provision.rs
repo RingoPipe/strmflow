@@ -330,3 +330,60 @@ async fn test_http_sa_provision_pool_resolution_and_query_params() {
         0
     );
 }
+
+#[tokio::test]
+async fn test_sa_provision_check_drives_enforces_input_bounds() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let token = db.load_config().unwrap().auth.api_token;
+
+    let too_many_drives: Vec<String> = (0..501).map(|i| format!("td-{}", i)).collect();
+    let drives_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sa-provision/check-drives")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(
+                    json!({
+                        "drive_admin_account_id": "admin-1",
+                        "drive_ids": too_many_drives,
+                        "pool_id": "",
+                        "candidate_emails": []
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(drives_resp.status(), StatusCode::BAD_REQUEST);
+
+    let too_many_emails: Vec<String> = (0..2001)
+        .map(|i| format!("sa-{}@demo.iam.gserviceaccount.com", i))
+        .collect();
+    let emails_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sa-provision/check-drives")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(
+                    json!({
+                        "drive_admin_account_id": "admin-1",
+                        "drive_ids": [],
+                        "pool_id": "",
+                        "candidate_emails": too_many_emails
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(emails_resp.status(), StatusCode::BAD_REQUEST);
+}

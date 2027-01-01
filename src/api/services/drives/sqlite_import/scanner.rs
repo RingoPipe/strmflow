@@ -9,6 +9,32 @@ use std::path::Path;
 
 pub(super) type ImportedDriveBatch = (Vec<(DriveRecord, Vec<CloudNode>)>, usize);
 
+const MAX_IMPORT_DRIVES: usize = 500;
+const MAX_IMPORT_NODES: usize = 500_000;
+
+fn ensure_base_table_exists(conn: &rusqlite::Connection, table_name: &str) -> anyhow::Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table_name],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        anyhow::bail!(
+            "外部 SQLite 快照缺少有效的数据表 '{}'（仅支持普通数据表，不支持视图或虚拟表）",
+            table_name
+        );
+    }
+    Ok(())
+}
+
+fn validate_imported_id(label: &str, raw: &str) -> anyhow::Result<()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || raw.chars().any(|c| c.is_control()) {
+        anyhow::bail!("外部快照包含非法的 {}（不能为空或包含控制字符）", label);
+    }
+    Ok(())
+}
+
 pub(super) fn scan_external_sqlite_snapshot(
     raw_sqlite_path: &str,
     import_root: &Path,
@@ -25,6 +51,9 @@ pub(super) fn scan_external_sqlite_snapshot(
         &canonical_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    src_conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;")?;
+    ensure_base_table_exists(&src_conn, "gd_drives")?;
+    ensure_base_table_exists(&src_conn, "gd_nodes")?;
     #[cfg(test)]
     if let Some(hook) = on_sqlite_scan {
         hook();
@@ -32,50 +61,65 @@ pub(super) fn scan_external_sqlite_snapshot(
 
     let mut d_stmt =
         src_conn.prepare("SELECT drive_id, drive_name, start_page_token FROM gd_drives")?;
-    let drives: Vec<(String, String, String)> = d_stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut drives: Vec<(String, String, String)> = Vec::new();
+    let mut d_rows = d_stmt.query([])?;
+    while let Some(r) = d_rows.next()? {
+        if drives.len() >= MAX_IMPORT_DRIVES {
+            anyhow::bail!(
+                "外部快照包含过多共享盘（超过上限 {} 个）",
+                MAX_IMPORT_DRIVES
+            );
+        }
+        drives.push((r.get(0)?, r.get(1)?, r.get(2)?));
+    }
 
     let mut seen_drive_ids: HashSet<&str> = HashSet::with_capacity(drives.len());
     let mut prepared: Vec<(DriveRecord, Vec<CloudNode>)> = Vec::with_capacity(drives.len());
     let mut total_imported = 0usize;
+    let mut n_stmt = src_conn.prepare(
+        "SELECT id, parent_id, name, is_dir, size FROM gd_nodes WHERE drive_id = ?1 AND id != ?1",
+    )?;
     for (did, dname, tok) in &drives {
+        validate_imported_id("drive_id", did)?;
         if !seen_drive_ids.insert(did.as_str()) {
             anyhow::bail!("外部快照包含重复的共享盘 drive_id: {}", did);
         }
         validate_imported_drive_name(dname)
             .map_err(|e| anyhow::anyhow!("导入的共享盘名称不合法 ({}): {}", did, e))?;
 
-        let mut n_stmt = src_conn.prepare(
-            "SELECT id, parent_id, name, is_dir, size FROM gd_nodes WHERE drive_id = ?1 AND id != ?1",
-        )?;
-        let nodes: Vec<CloudNode> = n_stmt
-            .query_map([did], |r| {
-                let is_dir = r.get::<_, i64>(3)? != 0;
-                Ok(CloudNode {
-                    id: r.get(0)?,
-                    drive_id: did.clone(),
-                    parent_id: r.get(1)?,
-                    name: r.get(2)?,
-                    mime_type: if is_dir {
-                        "application/vnd.google-apps.folder".into()
-                    } else {
-                        "application/octet-stream".into()
-                    },
-                    is_dir,
-                    size: r.get(4)?,
-                    md5_checksum: String::new(),
-                    modified_time: 0,
-                    shortcut_target_id: String::new(),
-                    shortcut_target_mime: String::new(),
-                    trashed: false,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        for node in &nodes {
-            validate_imported_drive_name(&node.name)
-                .map_err(|e| anyhow::anyhow!("导入的节点名称不合法 (id={}): {}", node.id, e))?;
+        let mut nodes: Vec<CloudNode> = Vec::new();
+        let mut n_rows = n_stmt.query([did])?;
+        while let Some(r) = n_rows.next()? {
+            if total_imported.saturating_add(nodes.len()) >= MAX_IMPORT_NODES {
+                anyhow::bail!(
+                    "外部快照包含过多目录树节点（超过上限 {} 条）",
+                    MAX_IMPORT_NODES
+                );
+            }
+            let node_id: String = r.get(0)?;
+            validate_imported_id("node.id", &node_id)?;
+            let node_name: String = r.get(2)?;
+            validate_imported_drive_name(&node_name)
+                .map_err(|e| anyhow::anyhow!("导入的节点名称不合法 (id={}): {}", node_id, e))?;
+            let is_dir = r.get::<_, i64>(3)? != 0;
+            nodes.push(CloudNode {
+                id: node_id,
+                drive_id: did.clone(),
+                parent_id: r.get(1)?,
+                name: node_name,
+                mime_type: if is_dir {
+                    "application/vnd.google-apps.folder".into()
+                } else {
+                    "application/octet-stream".into()
+                },
+                is_dir,
+                size: r.get(4)?,
+                md5_checksum: String::new(),
+                modified_time: 0,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            });
         }
 
         let rec = DriveRecord {
@@ -185,5 +229,26 @@ mod tests {
             &[("n1", "td-1", "td-1", "bad\0file.mkv", 0, 10)],
         );
         assert!(scan_external_sqlite_snapshot("bad_node.db", dir.path(), "acc-1", None).is_err());
+
+        let view_db = dir.path().join("view_attack.db");
+        {
+            let conn = rusqlite::Connection::open(&view_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE gd_drives (drive_id TEXT, drive_name TEXT, start_page_token TEXT);
+                 CREATE VIEW gd_nodes AS SELECT 'n1' AS id, 'td-1' AS drive_id, 'td-1' AS parent_id, 'a.mkv' AS name, 0 AS is_dir, 1 AS size;",
+            )
+            .unwrap();
+        }
+        assert!(
+            scan_external_sqlite_snapshot("view_attack.db", dir.path(), "acc-1", None).is_err()
+        );
+
+        let blank_id_db = dir.path().join("blank_id.db");
+        create_snapshot_db(
+            &blank_id_db,
+            &[("td-1", "Movies", "t1")],
+            &[("   ", "td-1", "td-1", "ok.mkv", 0, 10)],
+        );
+        assert!(scan_external_sqlite_snapshot("blank_id.db", dir.path(), "acc-1", None).is_err());
     }
 }

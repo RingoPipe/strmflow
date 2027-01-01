@@ -11,11 +11,18 @@ pub(super) async fn commit_imported_drive_trees(
         return Ok(0);
     }
 
+    if coord.is_shutting_down() {
+        return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+    }
+
     // Acquire maintenance_lock_for_drive before lock_for_drive in lexicographical drive_id
     // order to match SyncCoordinator's lock hierarchy and avoid AB-BA deadlocks.
     prepared.sort_by(|(a, _), (b, _)| a.drive_id.cmp(&b.drive_id));
     let mut maintenance_guards = Vec::with_capacity(prepared.len());
     for (rec, _) in &prepared {
+        if coord.is_shutting_down() {
+            return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+        }
         maintenance_guards.push(
             coord
                 .maintenance_lock_for_drive(&rec.drive_id)
@@ -25,7 +32,13 @@ pub(super) async fn commit_imported_drive_trees(
     }
     let mut drive_guards = Vec::with_capacity(prepared.len());
     for (rec, _) in &prepared {
+        if coord.is_shutting_down() {
+            return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+        }
         drive_guards.push(coord.lock_for_drive(&rec.drive_id).lock_owned().await);
+    }
+    if coord.is_shutting_down() {
+        return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
     }
 
     let write_res = coord

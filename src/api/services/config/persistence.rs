@@ -183,8 +183,10 @@ pub(super) async fn apply_committed_config_runtime(
     let final_validated_log_dir = if saved_cfg.logging.log_dir.trim() == validated_for_log_dir {
         validated_log_dir
     } else if saved_cfg.logging.log_dir.trim().is_empty() {
-        filemanager::validate_log_dir(&st.coord, &saved_cfg.logging.log_dir)
-            .map_err(|e| e.to_string())
+        Err(format!(
+            "{}日志目录不能为空或包含非法字符",
+            filemanager::ACCESS_DENIED_PREFIX
+        ))
     } else {
         let coord_for_log = st.coord.clone();
         let saved_log_dir = saved_cfg.logging.log_dir.clone();

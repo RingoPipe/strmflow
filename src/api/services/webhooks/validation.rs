@@ -37,9 +37,11 @@ pub(super) fn validate_gd_webhook_token(
     if let Some(suppressed) = suppressed_opt {
         let clamped_channel_id =
             clamp_log_field(&input.channel_id, WEBHOOK_LOG_CHANNEL_ID_MAX_CHARS);
+        let clamped_resource_state =
+            clamp_log_field(input.resource_state, WEBHOOK_LOG_CHANNEL_ID_MAX_CHARS);
         tracing::warn!(
             channel_id = %clamped_channel_id,
-            resource_state = %input.resource_state,
+            resource_state = %clamped_resource_state,
             token_present = !input.channel_token.trim().is_empty(),
             suppressed = suppressed,
             "Rejected Google Drive webhook request due to invalid X-Goog-Channel-Token"

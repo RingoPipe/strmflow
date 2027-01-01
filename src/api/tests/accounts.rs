@@ -1142,3 +1142,61 @@ async fn test_account_http_malformed_payload_and_delete_boundaries() {
     assert_eq!(del_resp.status(), StatusCode::OK);
     assert_eq!(read_json_body(del_resp).await["ok"], true);
 }
+
+#[tokio::test]
+async fn test_account_endpoints_enforce_batch_size_bounds() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let token = db.load_config().unwrap().auth.api_token;
+
+    let too_many_cleanup: Vec<String> = (0..5_001).map(|i| format!("acc-{}", i)).collect();
+    let cleanup_resp = app
+        .clone()
+        .oneshot(build_json_request(
+            "POST",
+            "/api/accounts/cleanup-invalid",
+            Some(&token),
+            json!({
+                "account_ids": too_many_cleanup,
+                "mode": "delete_accounts"
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cleanup_resp.status(), StatusCode::BAD_REQUEST);
+
+    let mut huge_rclone = String::new();
+    for i in 0..501 {
+        huge_rclone.push_str(&format!("[remote-{}]\ntype = drive\n", i));
+    }
+    let rclone_resp = app
+        .clone()
+        .oneshot(build_json_request(
+            "POST",
+            "/api/accounts/import-rclone",
+            Some(&token),
+            json!({ "rclone_conf": huge_rclone }).to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(rclone_resp.status(), StatusCode::BAD_REQUEST);
+
+    let too_many_drives: Vec<String> = (0..501).map(|i| format!("td-{}", i)).collect();
+    let roles_resp = app
+        .oneshot(build_json_request(
+            "POST",
+            "/api/accounts/acc-1/drive-roles",
+            Some(&token),
+            json!({
+                "admin_account_id": "admin-1",
+                "drive_ids": too_many_drives,
+                "role": "reader"
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(roles_resp.status(), StatusCode::BAD_REQUEST);
+}

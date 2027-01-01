@@ -24,11 +24,15 @@ pub(in crate::api) async fn import_existing_sqlite_tree_service(
     input: ImportSqliteTreeInput,
     #[cfg(test)] on_sqlite_scan: Option<Box<dyn FnOnce() + Send>>,
 ) -> Result<ImportSqliteTreeOutcome, ServiceError> {
+    if coord.is_shutting_down() {
+        return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+    }
     let raw_sqlite_path = input.sqlite_path;
     let import_root = input.import_root;
     let account_id = input.account_id;
     let sem = input.blocking_fs_semaphore;
     let fs_timeout = input.fs_timeout;
+    let shutdown_rx = coord.shutdown_rx();
 
     // Hold a single blocking_fs_semaphore permit across path confinement and the external
     // SQLite scan under a bounded timeout, then release it before awaiting any drive locks.
@@ -37,8 +41,14 @@ pub(in crate::api) async fn import_existing_sqlite_tree_service(
             .acquire_owned()
             .await
             .map_err(|_| ServiceError::ServiceUnavailable("文件系统并发队列已关闭".to_string()))?;
-        match tokio::task::spawn_blocking(move || -> anyhow::Result<ImportedDriveBatch> {
+        if *shutdown_rx.borrow() {
+            return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+        }
+        match tokio::task::spawn_blocking(move || -> Result<ImportedDriveBatch, ServiceError> {
             let _permit = fs_permit;
+            if *shutdown_rx.borrow() {
+                return Err(ServiceError::ServiceUnavailable("服务正在关闭".to_string()));
+            }
             scan_external_sqlite_snapshot(
                 &raw_sqlite_path,
                 &import_root,
@@ -46,11 +56,12 @@ pub(in crate::api) async fn import_existing_sqlite_tree_service(
                 #[cfg(test)]
                 on_sqlite_scan,
             )
+            .map_err(bad_request_service_err)
         })
         .await
         {
             Ok(Ok(batch)) => Ok(batch),
-            Ok(Err(e)) => Err(bad_request_service_err(e)),
+            Ok(Err(err)) => Err(err),
             Err(join_err) => Err(internal_service_err(format!(
                 "导入外部快照任务异常: {}",
                 join_err
