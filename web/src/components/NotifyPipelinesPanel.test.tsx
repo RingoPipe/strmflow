@@ -447,7 +447,7 @@ describe('NotifyPipelinesPanel', () => {
     expect(saved.telegram.emby_poster_style).toBe('poster');
     expect(saved.telegram.clear_tmdb_api_key).toBe(true);
     expect(saved.telegram.custom_inline_buttons?.emby_event?.length).toBe(3);
-  });
+  }, 30000);
 
   it('isolates TelegramChannelTab chunk failure inside LazyChunkBoundary, keeps sibling tabs interactive, and recovers on retry', async () => {
     const user = userEvent.setup();

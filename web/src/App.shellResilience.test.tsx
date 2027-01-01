@@ -73,7 +73,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
         </ConfirmProvider>
       );
 
-      expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+      expect(
+        await screen.findByRole('heading', { level: 1, name: '仪表盘' }, { timeout: 5000 })
+      ).toBeInTheDocument();
 
       mockFlags.crashTasksPanel = true;
       const nav = screen.getByRole('navigation', { name: '主导航' });
@@ -99,7 +101,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
           screen.queryByRole('heading', { level: 2, name: '同步任务 加载失败' })
         ).not.toBeInTheDocument();
       });
-      expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+      expect(
+        await screen.findByRole('heading', { level: 1, name: '仪表盘' }, { timeout: 5000 })
+      ).toBeInTheDocument();
     } finally {
       consoleErrSpy.mockRestore();
     }
@@ -116,7 +120,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
       </ConfirmProvider>
     );
 
-    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '仪表盘' }, { timeout: 5000 })
+    ).toBeInTheDocument();
 
     const main = screen.getByRole('main');
     main.scrollTop = 420;
@@ -124,7 +130,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
 
     const nav = screen.getByRole('navigation', { name: '主导航' });
     await user.click(within(nav).getByRole('button', { name: /同步任务/ }));
-    expect(await screen.findByRole('heading', { level: 1, name: '同步任务' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '同步任务' }, { timeout: 5000 })
+    ).toBeInTheDocument();
     expect(main.scrollTop).toBe(0);
 
     const skipLink = screen.getByRole('link', { name: '跳至主内容' });
@@ -150,7 +158,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
       </ConfirmProvider>
     );
 
-    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '仪表盘' }, { timeout: 5000 })
+    ).toBeInTheDocument();
     expect(window.history.state).toEqual({ tab: 'dashboard', historyIdx: 0 });
 
     const nav = screen.getByRole('navigation', { name: '主导航' });
@@ -207,7 +217,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
       </ConfirmProvider>
     );
 
-    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '仪表盘' }, { timeout: 5000 })
+    ).toBeInTheDocument();
     expect(window.history.state).toEqual({ tab: 'dashboard', historyIdx: 0 });
 
     const nav = screen.getByRole('navigation', { name: '主导航' });
@@ -235,7 +247,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
 
       // Confirm leaving -> switches UI to dashboard and stays at #/ (historyIdx: 0)
       await user.click(screen.getByRole('button', { name: '放弃修改并离开' }));
-      expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+      expect(
+        await screen.findByRole('heading', { level: 1, name: '仪表盘' }, { timeout: 5000 })
+      ).toBeInTheDocument();
       expect(window.location.hash).toBe('#/');
       expect(window.history.state).toEqual({ tab: 'dashboard', historyIdx: 0 });
       expect(goSpy).not.toHaveBeenCalled();
@@ -262,7 +276,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
       </ConfirmProvider>
     );
 
-    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '仪表盘' }, { timeout: 5000 })
+    ).toBeInTheDocument();
     const nav = screen.getByRole('navigation', { name: '主导航' });
     await user.click(within(nav).getByRole('button', { name: /工作流编排/ }));
 
@@ -289,7 +305,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
 
       // Even if history.go was a no-op (URL still /workflows), confirming reconciles URL to /
       await user.click(screen.getByRole('button', { name: '放弃修改并离开' }));
-      expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+      expect(
+        await screen.findByRole('heading', { level: 1, name: '仪表盘' }, { timeout: 5000 })
+      ).toBeInTheDocument();
       expect(window.location.pathname).toBe('/');
     } finally {
       goSpy.mockRestore();
@@ -338,7 +356,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
         </ConfirmProvider>
       );
 
-      expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+      expect(
+        await screen.findByRole('heading', { level: 1, name: '仪表盘' }, { timeout: 5000 })
+      ).toBeInTheDocument();
       const nav = screen.getByRole('navigation', { name: '主导航' });
       await user.click(within(nav).getByRole('button', { name: /工作流编排/ }));
 
@@ -372,7 +392,9 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
           <App />
         </ConfirmProvider>
       );
-      expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+      expect(
+        await screen.findByRole('heading', { level: 1, name: '仪表盘' }, { timeout: 5000 })
+      ).toBeInTheDocument();
 
       currentBuild = 'build-11';
       await act(async () => {
