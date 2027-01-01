@@ -31,32 +31,122 @@ pub(crate) fn select_drives_by_ids(
 /// consumer `@gmail.com` / `@googlemail.com` personal inbox.
 pub(crate) fn is_valid_group_email_for_revoke(email: &str) -> bool {
     let trimmed = email.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+    if trimmed.is_empty()
+        || trimmed.len() > 254
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_control() || matches!(b, b'/' | b'\\' | b'?' | b'#'))
+    {
         return false;
     }
     let Some((local, domain)) = trimmed.split_once('@') else {
         return false;
     };
     let domain = domain.to_ascii_lowercase();
+    let domain_labels_valid = !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains("..")
+        && domain.split('.').all(|lbl| !lbl.is_empty());
     !local.is_empty()
         && !domain.is_empty()
         && domain.contains('.')
+        && domain_labels_valid
         && !domain.contains('@')
         && domain != "gmail.com"
         && domain != "googlemail.com"
 }
 
-/// Redacts private keys, bearer tokens, and OAuth/IAM secret fields from error strings before
-/// they are recorded into reports or emitted to logs.
+/// Validates a Cloud Identity / Google Workspace org group email (non-consumer, non-free-group).
+pub(crate) fn validate_org_group_email(email: &str) -> Result<String> {
+    let trimmed = email.trim();
+    if trimmed.is_empty() {
+        bail!("域名组织群组模式必须填写目标群组邮箱（例如 sa-pool@your-domain.com）");
+    }
+    if crate::gdrive::is_free_google_group_email(trimmed) {
+        bail!(
+            "域名组织群组模式不支持免费 @googlegroups.com 地址 '{}'，请改用「免费群组」模式",
+            trimmed
+        );
+    }
+    if !is_valid_group_email_for_revoke(trimmed) {
+        bail!(
+            "域名群组邮箱 '{}' 格式无效（请填写有效的组织域名群组邮箱，不可使用个人 Gmail）",
+            trimmed
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates an existing GCP project ID input before passing it to GCP APIs.
+pub(crate) fn validate_gcp_project_id_input(raw: &str) -> Result<String> {
+    let pid = raw.trim();
+    if pid.is_empty() {
+        bail!("请选择已有 GCP 项目或勾选「新建 GCP 项目」");
+    }
+    if pid.len() > 63
+        || !pid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        bail!("无效的 GCP 项目 ID（仅允许字母、数字、连字符或下划线，且不超过 63 个字符）");
+    }
+    Ok(pid.to_string())
+}
+
+/// Validates an explicitly supplied project ID for creating a new GCP project (`6..=30` chars).
+pub(crate) fn validate_new_gcp_project_id(raw: &str) -> Result<String> {
+    let pid = raw.trim().to_ascii_lowercase();
+    let valid_chars = pid
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let starts_lower = pid.bytes().next().is_some_and(|b| b.is_ascii_lowercase());
+    let ends_dash = pid.ends_with('-');
+    if pid.len() < 6 || pid.len() > 30 || !valid_chars || !starts_lower || ends_dash {
+        bail!(
+            "新建 GCP 项目 ID 无效（需为 6~30 位小写字母/数字/连字符，以小写字母开头且不能以连字符结尾）"
+        );
+    }
+    Ok(pid)
+}
+
+/// Validates an SA name prefix before planning service account IDs.
+pub(crate) fn validate_sa_name_prefix(raw: &str) -> Result<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("sf-sa");
+    }
+    if trimmed.len() > 64 || trimmed.bytes().any(|b| b.is_ascii_control()) {
+        bail!("SA 名称前缀无效（长度不能超过 64 个字符且不能包含控制字符）");
+    }
+    Ok(trimmed)
+}
+
+/// Returns true when an upstream error indicates the target cloud resource is already absent (HTTP 404).
+pub(crate) fn is_not_found_error(err_msg: &str) -> bool {
+    let low = err_msg.to_ascii_lowercase();
+    low.contains("http 404")
+        || low.contains("404 not found")
+        || low.contains("\"code\": 404")
+        || low.contains("\"code\":404")
+        || low.contains("\"status\": \"not_found\"")
+        || low.contains("\"status\":\"not_found\"")
+        || low.contains("resource not found")
+}
+
+/// Redacts private keys, bearer/basic tokens, JWTs, and OAuth/IAM secret fields from error strings
+/// before they are recorded into reports or emitted to logs.
 pub(crate) fn sanitize_error_for_log(raw: &str) -> String {
     use regex::Regex;
     use std::sync::OnceLock;
 
     static PEM_RE: OnceLock<Option<Regex>> = OnceLock::new();
-    static BEARER_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static AUTH_HEADER_RE: OnceLock<Option<Regex>> = OnceLock::new();
     static ESCAPED_JSON_SECRET_RE: OnceLock<Option<Regex>> = OnceLock::new();
     static JSON_SECRET_RE: OnceLock<Option<Regex>> = OnceLock::new();
     static KV_SECRET_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static GOOGLE_TOKEN_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static JWT_RE: OnceLock<Option<Regex>> = OnceLock::new();
 
     let mut out = raw.to_string();
 
@@ -68,15 +158,15 @@ pub(crate) fn sanitize_error_for_log(raw: &str) -> String {
             .into_owned();
     }
 
-    if let Some(re) =
-        BEARER_RE.get_or_init(|| Regex::new(r#"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}"#).ok())
+    if let Some(re) = AUTH_HEADER_RE
+        .get_or_init(|| Regex::new(r#"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"#).ok())
     {
         out = re.replace_all(&out, "$1 [REDACTED]").into_owned();
     }
 
     if let Some(re) = ESCAPED_JSON_SECRET_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(\\"(?:private_key|privateKeyData|access_token|refresh_token|client_secret|id_token)\\"\s*:\s*\\")(?:[^"\\]|\\[^"])*(\\")"#,
+            r#"(?i)(\\"(?:private_key|privateKeyData|access_token|refresh_token|client_secret|id_token|api_key|authorization|assertion|client_assertion)\\"\s*:\s*\\")(?:[^"\\]|\\[^"])*(\\"|$)"#,
         )
         .ok()
     }) {
@@ -85,7 +175,7 @@ pub(crate) fn sanitize_error_for_log(raw: &str) -> String {
 
     if let Some(re) = JSON_SECRET_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)("(?:private_key|privateKeyData|access_token|refresh_token|client_secret|id_token)"\s*:\s*")(?:[^"\\]|\\.)*(")"#,
+            r#"(?i)("(?:private_key|privateKeyData|access_token|refresh_token|client_secret|id_token|api_key|authorization|assertion|client_assertion)"\s*:\s*")(?:[^"\\]|\\.)*("|$)"#,
         )
         .ok()
     }) {
@@ -94,11 +184,23 @@ pub(crate) fn sanitize_error_for_log(raw: &str) -> String {
 
     if let Some(re) = KV_SECRET_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)((?:\b(?:access_token|refresh_token|client_secret|id_token|private_key|api_key)|[?&]key)=)[^&\s"',;}]+"#,
+            r#"(?i)((?:\b(?:access_token|refresh_token|client_secret|id_token|private_key|api_key|assertion|client_assertion|password|secret|token)|[?&]key)=)[^&\s"',;}]+"#,
         )
         .ok()
     }) {
         out = re.replace_all(&out, "${1}[REDACTED]").into_owned();
+    }
+
+    if let Some(re) = GOOGLE_TOKEN_RE.get_or_init(|| {
+        Regex::new(r#"(?:ya29\.[A-Za-z0-9._~+/-]{10,}|1//[A-Za-z0-9._~+/-]{10,})"#).ok()
+    }) {
+        out = re.replace_all(&out, "[REDACTED_TOKEN]").into_owned();
+    }
+
+    if let Some(re) = JWT_RE.get_or_init(|| {
+        Regex::new(r#"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"#).ok()
+    }) {
+        out = re.replace_all(&out, "[REDACTED_JWT]").into_owned();
     }
 
     out

@@ -1,6 +1,8 @@
 use super::super::{CleanupJobCtx, CleanupRunOutput, CleanupTargets};
 use crate::models::{GoogleAccount, OrgGroupCleanupMemberItem, SaProvisionStepLog};
-use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
+use crate::sa_provision::helpers::{
+    gentle_throttle_sleep, is_not_found_error, sanitize_error_for_log,
+};
 use crate::sa_provision::SaProvisionService;
 
 impl SaProvisionService {
@@ -32,11 +34,20 @@ impl SaProvisionService {
         {
             Ok(m) => m,
             Err(e) => {
+                let raw_err = format!("{:#}", e);
+                if is_not_found_error(&raw_err) {
+                    out.report.steps.push(SaProvisionStepLog {
+                        stage: "org_group_members".into(),
+                        ok: true,
+                        message: format!("域名群组 {} 已不存在，跳过成员移出", ge_trimmed),
+                    });
+                    return;
+                }
                 out.failure_tracker.block_all_accounts();
                 let msg = format!(
                     "查询域名群组 {} 成员失败: {}",
                     ge_trimmed,
-                    sanitize_error_for_log(&e.to_string())
+                    sanitize_error_for_log(&raw_err)
                 );
                 out.report.errors.push(msg.clone());
                 out.report.steps.push(SaProvisionStepLog {

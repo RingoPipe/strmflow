@@ -6,7 +6,9 @@ mod sa_creation;
 use self::key_issuance::{ChunkKeyOutcome, KeyIssuanceState};
 use super::ProvisionJobCtx;
 use crate::models::{GoogleAccount, SaProvisionRunReport, SaProvisionRunReq};
-use crate::sa_provision::helpers::{gentle_throttle_sleep, sanitize_error_for_log};
+use crate::sa_provision::helpers::{
+    gentle_throttle_sleep, sanitize_error_for_log, validate_sa_name_prefix,
+};
 use crate::sa_provision::SaProvisionService;
 use anyhow::Result;
 use std::collections::HashSet;
@@ -43,6 +45,7 @@ impl SaProvisionService {
             )
             .await?;
         let sa_count = req.sa_count.clamp(1, 100);
+        let sa_prefix = validate_sa_name_prefix(&req.sa_name_prefix)?;
 
         if ctx.ctrl.wait_if_paused_or_cancelled().await {
             report.cancelled = true;
@@ -66,8 +69,12 @@ impl SaProvisionService {
         }
 
         let planned_ids = self
-            .plan_project_sa_ids(req, &gcp_acc, &project_id, sa_count, ctx)
+            .plan_project_sa_ids(sa_prefix, &gcp_acc, &project_id, sa_count, ctx)
             .await;
+        if ctx.ctrl.wait_if_paused_or_cancelled().await {
+            report.cancelled = true;
+            return Ok((Vec::new(), false));
+        }
 
         let batch = SaCreationBatchCtx {
             gcp_acc: &gcp_acc,
@@ -110,7 +117,7 @@ impl SaProvisionService {
 
     async fn plan_project_sa_ids(
         &self,
-        req: &SaProvisionRunReq,
+        prefix: &str,
         gcp_acc: &GoogleAccount,
         project_id: &str,
         sa_count: usize,
@@ -132,18 +139,13 @@ impl SaProvisionService {
             Err(err) => {
                 tracing::warn!(
                     project_id = %project_id,
-                    error = %sanitize_error_for_log(&err.to_string()),
+                    error = %sanitize_error_for_log(&format!("{:#}", err)),
                     "Failed to list existing project service accounts before planning SA IDs"
                 );
                 Vec::new()
             }
         };
         let existing_set: HashSet<String> = existing_sas.into_iter().collect();
-        let prefix = if req.sa_name_prefix.trim().is_empty() {
-            "sf-sa"
-        } else {
-            req.sa_name_prefix.trim()
-        };
         let planned_ids = crate::gdrive::plan_next_sa_ids(prefix, sa_count, &existing_set);
 
         self.emit_log(

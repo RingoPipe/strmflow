@@ -967,3 +967,293 @@ async fn test_cleanup_cancel_during_stage2_skips_stage4_when_stage3_disabled() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_grant_or_update_drive_entity_respects_cancel_and_redacts_secrets() {
+    let post_hits = Arc::new(AtomicUsize::new(0));
+    let post_hits_c = Arc::clone(&post_hits);
+
+    let router = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": "mock-token",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/drive/v3/files/drv_1/permissions",
+            get(|| async { (StatusCode::OK, Json(json!({ "permissions": [] }))) }).post(
+                move || {
+                    let hits = Arc::clone(&post_hits_c);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({
+                                "error": {
+                                    "message": "Authorization: Bearer ya29.grant-secret-token"
+                                }
+                            })),
+                        )
+                    }
+                },
+            ),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let (tmp_dir, _db, _bdb, _gdrive, svc, _runtime) =
+        new_mock_http_service("strmflow_sa_grant_cancel_redact", &base_url);
+    let admin = make_oauth_admin("admin_1", "admin@example.com");
+
+    let ctrl = crate::job_control::JobControl::new();
+    ctrl.cancel();
+    let mut cancel_report = crate::models::SaProvisionRunReport::default();
+    svc.grant_or_update_drive_entity(
+        &admin,
+        crate::sa_provision::permissions::DriveEntityGrant {
+            drive_id: "drv_1",
+            drive_name: "Drive 1",
+            perm_type: "user",
+            email: "sa1@demo.iam.gserviceaccount.com",
+            target_role: "reader",
+        },
+        Some(&ctrl),
+        &mut cancel_report,
+    )
+    .await
+    .unwrap();
+    assert!(cancel_report.cancelled);
+    assert_eq!(post_hits.load(Ordering::SeqCst), 0);
+
+    let mut err_report = crate::models::SaProvisionRunReport::default();
+    let err = svc
+        .grant_or_update_drive_entity(
+            &admin,
+            crate::sa_provision::permissions::DriveEntityGrant {
+                drive_id: "drv_1",
+                drive_name: "Drive 1",
+                perm_type: "user",
+                email: "sa1@demo.iam.gserviceaccount.com",
+                target_role: "reader",
+            },
+            None,
+            &mut err_report,
+        )
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("ya29.grant-secret-token"),
+        "grant error leaked token: {}",
+        msg
+    );
+    assert!(
+        msg.contains("[REDACTED]"),
+        "expected [REDACTED] in grant error: {}",
+        msg
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_cleanup_org_group_404_members_is_idempotent_and_allows_local_cleanup() {
+    let router = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": "mock-token",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/admin/directory/v1/groups/:group_email/members",
+            get(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "error": {
+                            "code": 404,
+                            "message": "Resource Not Found: groupKey"
+                        }
+                    })),
+                )
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let (tmp_dir, _db, bdb, _gdrive, svc, _runtime) =
+        new_mock_http_service("strmflow_sa_org_404_idem", &base_url);
+
+    bdb.upsert_account(&make_oauth_admin("admin_1", "admin@example.com"))
+        .unwrap();
+    bdb.upsert_account(&make_test_account(
+        "sa_1",
+        "sa1@demo.iam.gserviceaccount.com",
+        true,
+        "demo",
+    ))
+    .unwrap();
+    bdb.upsert_pool(&AccountPool {
+        id: "pool_1".into(),
+        name: "Pool 1".into(),
+        description: String::new(),
+        account_ids: vec!["sa_1".into()],
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 0,
+        cooldown_base_secs: 15,
+        created_at: Utc::now(),
+    })
+    .unwrap();
+
+    let mut req = blank_cleanup_req();
+    req.dry_run = false;
+    req.pool_id = "pool_1".into();
+    req.group_email = "already-deleted@example.com".into();
+    req.org_group_account_id = "admin_1".into();
+    req.remove_from_org_group = true;
+    req.delete_local_sas = true;
+    req.delete_pool = true;
+
+    let report = svc.run_sa_cleanup(&req).await.unwrap();
+    assert!(
+        report.errors.is_empty(),
+        "unexpected errors: {:?}",
+        report.errors
+    );
+    assert_eq!(report.local_sas_deleted, 1);
+    assert!(report.pool_deleted);
+    assert!(bdb.get_account("sa_1").unwrap().is_none());
+    assert!(bdb.get_pool("pool_1").unwrap().is_none());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_hardened_input_validation_across_provision_cleanup_and_groups() {
+    let (tmp_dir, db, svc, _runtime) = new_test_service("strmflow_sa_input_validation");
+    db.upsert_account(&make_oauth_admin("admin_1", "admin@example.com"))
+        .unwrap();
+    db.upsert_account(&make_test_account(
+        "sa_1",
+        "sa1@demo.iam.gserviceaccount.com",
+        true,
+        "demo",
+    ))
+    .unwrap();
+    db.upsert_drive(&make_test_drive("drv_1", "Drive 1", "admin_1", "", ""))
+        .unwrap();
+
+    let sa_list_err = svc.list_org_groups_for_account("sa_1").await.unwrap_err();
+    assert!(sa_list_err.to_string().contains("OAuth"));
+
+    let mut bad_proj = blank_provision_req("direct_sa");
+    bad_proj.generate_sas = true;
+    bad_proj.gcp_account_id = "admin_1".into();
+    bad_proj.project_id = "../evil-proj".into();
+    bad_proj.sa_count = 1;
+    let err = svc.run_sa_provision(&bad_proj).await.unwrap_err();
+    assert!(err.to_string().contains("GCP 项目 ID"));
+
+    let mut bad_new_proj = blank_provision_req("direct_sa");
+    bad_new_proj.generate_sas = true;
+    bad_new_proj.create_new_project = true;
+    bad_new_proj.gcp_account_id = "admin_1".into();
+    bad_new_proj.project_id = "Bad_ID".into();
+    bad_new_proj.sa_count = 1;
+    let err = svc.run_sa_provision(&bad_new_proj).await.unwrap_err();
+    assert!(err.to_string().contains("新建 GCP 项目 ID"));
+
+    let mut bad_prefix = blank_provision_req("direct_sa");
+    bad_prefix.generate_sas = true;
+    bad_prefix.gcp_account_id = "admin_1".into();
+    bad_prefix.project_id = "demo-proj".into();
+    bad_prefix.sa_name_prefix = "x".repeat(65);
+    bad_prefix.sa_count = 1;
+    let err = svc.run_sa_provision(&bad_prefix).await.unwrap_err();
+    assert!(err.to_string().contains("SA 名称前缀"));
+
+    let mut bad_org_group = blank_provision_req("org_group");
+    bad_org_group.account_ids = vec!["sa_1".into()];
+    bad_org_group.org_group_account_id = "admin_1".into();
+    bad_org_group.group_email = "free-pool@googlegroups.com".into();
+    let err = svc.run_sa_provision(&bad_org_group).await.unwrap_err();
+    assert!(err.to_string().contains("googlegroups.com"));
+
+    let mut bad_free_group = blank_provision_req("free_group");
+    bad_free_group.account_ids = vec!["sa_1".into()];
+    bad_free_group.drive_admin_account_id = "admin_1".into();
+    bad_free_group.drive_ids = vec!["drv_1".into()];
+    bad_free_group.group_email = "not-a-group@gmail.com".into();
+    let err = svc.run_sa_provision(&bad_free_group).await.unwrap_err();
+    assert!(err.to_string().contains("Gmail"));
+
+    let mut bad_cleanup_group = blank_cleanup_req();
+    bad_cleanup_group.dry_run = false;
+    bad_cleanup_group.account_ids = vec!["sa_1".into()];
+    bad_cleanup_group.org_group_account_id = "admin_1".into();
+    bad_cleanup_group.group_email = "not-a-group@gmail.com".into();
+    bad_cleanup_group.remove_from_org_group = true;
+    let err = svc.run_sa_cleanup(&bad_cleanup_group).await.unwrap_err();
+    assert!(err.to_string().contains("Gmail"));
+
+    let revoke_err = svc
+        .revoke_sa_drive_permissions(&SaProvisionRevokeReq {
+            drive_admin_account_id: "admin_1".into(),
+            drive_ids: vec!["   ".into()],
+            account_ids: vec!["sa_1".into()],
+            pool_id: String::new(),
+            group_email: String::new(),
+            dry_run: false,
+        })
+        .await
+        .unwrap_err();
+    assert!(revoke_err.to_string().contains("目标共享盘"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_free_group_history_read_caps_and_deduplicates_stored_entries() {
+    let (tmp_dir, db, svc, _runtime) = new_test_service("strmflow_sa_fg_hist_cap");
+
+    let mut raw: Vec<String> = (0..45)
+        .map(|i| format!("group-{}@googlegroups.com", i))
+        .collect();
+    raw.insert(0, "GROUP-0@GOOGLEGROUPS.COM".into());
+    raw.insert(1, "not-a-free-group@example.com".into());
+    db.set_kv("free_group_history", &serde_json::to_string(&raw).unwrap())
+        .unwrap();
+
+    let list = svc.list_free_group_history().await.unwrap();
+    assert_eq!(list.len(), 30);
+    assert_eq!(list[0], "group-0@googlegroups.com");
+    assert!(!list.iter().any(|e| e.contains("example.com")));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
