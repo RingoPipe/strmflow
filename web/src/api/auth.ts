@@ -1,5 +1,6 @@
 import type { ActiveJob } from '../types/common';
 import type { DashboardMediaResp, OverviewResp } from '../types/dashboard';
+import type { DashboardLayoutConfig } from '../types/dashboardLayout';
 import type { AppConfig, UpdateApplyResult, UpdateStatusSnapshot } from '../types/config';
 import { type ApiRequestOptions, pickRequestOptions, purgeLegacyStoredToken, req } from './client';
 
@@ -70,6 +71,17 @@ export const authApi = {
       pickRequestOptions(opts)
     );
   },
+  getDashboardLayout: (opts?: ApiRequestOptions) =>
+    req<{ layout: DashboardLayoutConfig | null }>('/api/dashboard/layout', {
+      skipUnauthorizedHandler: true,
+      ...pickRequestOptions(opts),
+    }),
+  saveDashboardLayout: (layout: DashboardLayoutConfig, opts?: ApiRequestOptions) =>
+    req<{ layout: DashboardLayoutConfig }>('/api/dashboard/layout', {
+      method: 'PUT',
+      body: JSON.stringify(layout),
+      ...pickRequestOptions(opts),
+    }),
   getUpdateStatus: (opts?: ApiRequestOptions & { channel?: string }) => {
     const qs = opts?.channel ? `?channel=${encodeURIComponent(opts.channel)}` : '';
     return req<UpdateStatusSnapshot>(`/api/system/update/status${qs}`, pickRequestOptions(opts));

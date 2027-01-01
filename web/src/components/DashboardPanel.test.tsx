@@ -5,9 +5,9 @@ import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
 import { setOverviewSnapshot } from '../stores/overviewStore';
 
 const sectionRenderCounts = vi.hoisted(() => ({
-  kpiGrid: 0,
+  heroWidget: 0,
   posterWall: 0,
-  activitySection: 0,
+  recentAdded: 0,
 }));
 
 async function wrapTrackedMemo<P extends object>(
@@ -22,29 +22,29 @@ async function wrapTrackedMemo<P extends object>(
   });
 }
 
-vi.mock('./dashboard/DashboardKpiGrid', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./dashboard/DashboardKpiGrid')>();
+vi.mock('./dashboard/widgets/HeroWidget', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dashboard/widgets/HeroWidget')>();
   return {
-    DashboardKpiGrid: await wrapTrackedMemo(actual.DashboardKpiGrid, () => {
-      sectionRenderCounts.kpiGrid += 1;
+    HeroWidget: await wrapTrackedMemo(actual.HeroWidget, () => {
+      sectionRenderCounts.heroWidget += 1;
     }),
   };
 });
 
-vi.mock('./dashboard/MediaPosterWall', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./dashboard/MediaPosterWall')>();
+vi.mock('./dashboard/widgets/PosterWallWidget', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dashboard/widgets/PosterWallWidget')>();
   return {
-    MediaPosterWall: await wrapTrackedMemo(actual.MediaPosterWall, () => {
+    PosterWallWidget: await wrapTrackedMemo(actual.PosterWallWidget, () => {
       sectionRenderCounts.posterWall += 1;
     }),
   };
 });
 
-vi.mock('./dashboard/MediaActivitySection', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./dashboard/MediaActivitySection')>();
+vi.mock('./dashboard/widgets/RecentAddedWidget', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dashboard/widgets/RecentAddedWidget')>();
   return {
-    MediaActivitySection: await wrapTrackedMemo(actual.MediaActivitySection, () => {
-      sectionRenderCounts.activitySection += 1;
+    RecentAddedWidget: await wrapTrackedMemo(actual.RecentAddedWidget, () => {
+      sectionRenderCounts.recentAdded += 1;
     }),
   };
 });
@@ -91,9 +91,15 @@ describe('DashboardPanel visibility-aware media polling', () => {
   });
 
   it('aborts in-flight getDashboardMedia requests on unmount', () => {
-    const signals: (AbortSignal | null | undefined)[] = [];
-    fetchMock.mockImplementation((_input, init) => {
-      signals.push(init?.signal);
+    const mediaSignals: (AbortSignal | null | undefined)[] = [];
+    const layoutSignals: (AbortSignal | null | undefined)[] = [];
+    fetchMock.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      if (url.includes('/api/dashboard/layout')) {
+        layoutSignals.push(init?.signal);
+      } else {
+        mediaSignals.push(init?.signal);
+      }
       return new Promise<Response>(() => {});
     });
 
@@ -104,24 +110,31 @@ describe('DashboardPanel visibility-aware media polling', () => {
     });
     const { unmount } = render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(signals[0]).toBeInstanceOf(AbortSignal);
-    expect(signals[0]?.aborted).toBe(false);
+    expect(mediaSignals).toHaveLength(1);
+    expect(mediaSignals[0]).toBeInstanceOf(AbortSignal);
+    expect(mediaSignals[0]?.aborted).toBe(false);
+    expect(layoutSignals).toHaveLength(1);
+    expect(layoutSignals[0]?.aborted).toBe(false);
 
     unmount();
 
-    expect(signals[0]?.aborted).toBe(true);
+    expect(mediaSignals[0]?.aborted).toBe(true);
+    expect(layoutSignals[0]?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('aborts in-flight requests on tab hide, skips 30s ticks while hidden, and refreshes on restore', async () => {
     const signals: (AbortSignal | null | undefined)[] = [];
-    let callCount = 0;
+    let mediaCallCount = 0;
 
-    fetchMock.mockImplementation((_input, init) => {
-      callCount++;
+    fetchMock.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      if (url.includes('/api/dashboard/layout')) {
+        return Promise.resolve(jsonResponse({ layout: null }));
+      }
+      mediaCallCount++;
       signals.push(init?.signal);
-      if (callCount === 1) {
+      if (mediaCallCount === 1) {
         return new Promise<Response>(() => {});
       }
       return Promise.resolve(jsonResponse(makeMediaResp()));
@@ -134,7 +147,7 @@ describe('DashboardPanel visibility-aware media polling', () => {
     });
     render(<DashboardPanel overview={makeOverview()} onNavigate={vi.fn()} />);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mediaCallCount).toBe(1);
     expect(signals[0]?.aborted).toBe(false);
 
     // Tab hides: abort in-flight request and skip 30s ticks
@@ -146,20 +159,20 @@ describe('DashboardPanel visibility-aware media polling', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(90000);
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mediaCallCount).toBe(1);
 
     // Tab becomes visible again: refreshes immediately once
     await act(async () => {
       setVisibilityState('visible');
       await Promise.resolve();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mediaCallCount).toBe(2);
 
     // Next 30s tick fires normally while visible
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30000);
     });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(mediaCallCount).toBe(3);
   });
 
   it('triggers centralized unauthorized listener on HTTP 401 from getDashboardMedia', async () => {
@@ -237,10 +250,14 @@ describe('DashboardPanel accessibility', () => {
   });
 
   it('announces media load failures in a role="alert" banner and recovers via retry button', async () => {
-    let attempt = 0;
-    fetchMock.mockImplementation(() => {
-      attempt += 1;
-      if (attempt === 1) {
+    let mediaAttempt = 0;
+    fetchMock.mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      if (url.includes('/api/dashboard/layout')) {
+        return Promise.resolve(jsonResponse({ layout: null }));
+      }
+      mediaAttempt += 1;
+      if (mediaAttempt === 1) {
         return Promise.reject(new Error('Emby gateway timeout'));
       }
       return Promise.resolve(jsonResponse(makeMediaResp()));
@@ -462,9 +479,10 @@ describe('DashboardPanel decomposed sections', () => {
 
 describe('DashboardPanel overview render isolation', () => {
   beforeEach(() => {
-    sectionRenderCounts.kpiGrid = 0;
+    window.localStorage.clear();
+    sectionRenderCounts.heroWidget = 0;
     sectionRenderCounts.posterWall = 0;
-    sectionRenderCounts.activitySection = 0;
+    sectionRenderCounts.recentAdded = 0;
   });
 
   it('skips child commits across 10 idle uptime_seconds polls and keeps media sections idle across 5 uptime_display ticks', async () => {
@@ -513,11 +531,10 @@ describe('DashboardPanel overview render isolation', () => {
     expect(await screen.findByText('连续运行 1h 0m')).toBeInTheDocument();
 
     const baseline = { ...sectionRenderCounts };
-    expect(baseline.kpiGrid).toBeGreaterThan(0);
+    expect(baseline.heroWidget).toBeGreaterThan(0);
     expect(baseline.posterWall).toBeGreaterThan(0);
-    expect(baseline.activitySection).toBeGreaterThan(0);
+    expect(baseline.recentAdded).toBeGreaterThan(0);
 
-    // 10 idle polls where only uptime_seconds increments produce 0 post-initial commits
     for (let i = 1; i <= 10; i += 1) {
       act(() => {
         setOverviewSnapshot(
@@ -532,7 +549,6 @@ describe('DashboardPanel overview render isolation', () => {
 
     expect(sectionRenderCounts).toEqual(baseline);
 
-    // 5 uptime_display ticks update DashboardKpiGrid while MediaPosterWall and MediaActivitySection stay idle
     for (let i = 1; i <= 5; i += 1) {
       act(() => {
         setOverviewSnapshot(
@@ -546,8 +562,8 @@ describe('DashboardPanel overview render isolation', () => {
     }
 
     expect(screen.getByText('连续运行 1h 5m')).toBeInTheDocument();
-    expect(sectionRenderCounts.kpiGrid).toBe(baseline.kpiGrid + 5);
+    expect(sectionRenderCounts.heroWidget).toBe(baseline.heroWidget + 5);
     expect(sectionRenderCounts.posterWall).toBe(baseline.posterWall);
-    expect(sectionRenderCounts.activitySection).toBe(baseline.activitySection);
+    expect(sectionRenderCounts.recentAdded).toBe(baseline.recentAdded);
   });
 });

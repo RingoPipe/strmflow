@@ -1,4 +1,4 @@
-use super::{ClearedWatchChannel, ClearedWatchTarget};
+use super::{ClearedWatchChannel, ClearedWatchTarget, DeleteDriveOutcome};
 use crate::db::schema::{
     should_use_bulk_fts5_rebuild_for_delete, DROP_GD_NODES_FTS5_TRIGGERS_SQL,
     GD_NODES_FTS5_TRIGGERS_SQL,
@@ -68,21 +68,32 @@ fn load_cleared_watch_target(
 }
 
 impl BlockingWriteDb {
-    pub fn delete_drive(&self, drive_id: &str) -> Result<Option<ClearedWatchTarget>> {
+    pub fn delete_drive(&self, drive_id: &str) -> Result<DeleteDriveOutcome> {
         let mut conn = self.lock_writer();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let drive_name: Option<String> = tx
+            .query_row(
+                "SELECT drive_name FROM gd_drives WHERE drive_id = ?1",
+                params![drive_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
         let cleared_watch = load_cleared_watch_target(&tx, drive_id)?;
 
-        let task_ids: Vec<String> = {
+        let task_rows: Vec<(String, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT id FROM sync_tasks
+                "SELECT id, COALESCE(json_extract(json, '$.name'), id) FROM sync_tasks
                  WHERE json_valid(json) AND json_extract(json, '$.drive_id') = ?1",
             )?;
-            let rows = stmt.query_map(params![drive_id], |r| r.get::<_, String>(0))?;
+            let rows = stmt.query_map(params![drive_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
+        let deleted_task_names: Vec<String> =
+            task_rows.iter().map(|(_, name)| name.clone()).collect();
 
-        let approval_counts = if !task_ids.is_empty() {
+        let approval_counts = if !task_rows.is_empty() {
             let mut del_task_stmt = tx.prepare("DELETE FROM sync_tasks WHERE id = ?1")?;
             let mut del_ignored_stmt =
                 tx.prepare("DELETE FROM ignored_oversized_meta WHERE task_id = ?1")?;
@@ -92,7 +103,7 @@ impl BlockingWriteDb {
                 "DELETE FROM pending_approvals
                  WHERE json_valid(json) AND json_extract(json, '$.task_id') = ?1",
             )?;
-            for task_id in &task_ids {
+            for (task_id, _) in &task_rows {
                 del_task_stmt.execute(params![task_id])?;
                 del_ignored_stmt.execute(params![task_id])?;
                 del_events_stmt.execute(params![task_id])?;
@@ -145,6 +156,10 @@ impl BlockingWriteDb {
             crate::metrics::set_pending_approval_batches(delete_batches);
             crate::metrics::set_pending_oversized_meta_batches(oversized_batches);
         }
-        Ok(cleared_watch)
+        Ok(DeleteDriveOutcome {
+            drive_name,
+            cleared_watch,
+            deleted_task_names,
+        })
     }
 }

@@ -66,7 +66,7 @@ export function PosterWallCard({
           : 'border-border-default hover:border-border-strong hover:shadow-card-hover'
       )}
     >
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface-subtle">
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-md bg-surface-subtle">
         <div
           role="button"
           tabIndex={0}
@@ -78,7 +78,7 @@ export function PosterWallCard({
               onOpenDetail(card);
             }
           }}
-          className="h-full w-full cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink-primary"
+          className="h-full w-full cursor-pointer select-none focus-visible:outline-offset-[-2px]"
         >
           {posterSrc && !imgFailed ? (
             <img
@@ -102,7 +102,7 @@ export function PosterWallCard({
 
           <span
             className={cn(
-              'absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-semibold shadow-sm backdrop-blur-sm',
+              'absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-[4px] px-1.5 py-0.5 text-[10px] leading-none font-semibold shadow-sm backdrop-blur-sm',
               statusBadge.tone
             )}
           >
@@ -131,7 +131,7 @@ export function PosterWallCard({
           aria-label={selected ? `取消选择 ${displayTitle}` : `选择 ${displayTitle}`}
           onClick={() => onToggleSelect(card.folder_id)}
           className={cn(
-            'absolute right-1.5 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-1 focus-visible:ring-offset-black/40',
+            'absolute right-1.5 top-1.5 z-10 flex h-6 w-6 max-lg:h-8 max-lg:w-8 items-center justify-center rounded-full border transition-colors focus-visible:outline-offset-2',
             selected
               ? 'border-border-success bg-indicator-good text-white shadow-sm'
               : 'border-white/55 bg-surface-scrim/45 dark:bg-surface-scrim/65 text-transparent hover:bg-surface-scrim/70 hover:border-white'
@@ -169,7 +169,7 @@ export function PosterWallCard({
           <button
             type="button"
             onClick={() => onOpenDetail(card)}
-            className="shrink-0 rounded px-0.5 font-medium text-ink-secondary hover:text-ink-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-primary"
+            className="shrink-0 inline-flex items-center min-h-6 max-lg:min-h-[36px] rounded px-1 font-medium text-ink-secondary hover:text-ink-primary transition-colors"
           >
             详情与迁移
           </button>

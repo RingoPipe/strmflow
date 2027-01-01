@@ -52,31 +52,31 @@ export function ExecutionDetailModal({
             <ExecutionModeBadge mode={detail.st.mode} dryRun={detail.st.dry_run} />
             <span className="font-mono tabular-nums">{formattedTimestamp}</span>
           </div>
-          <span className="font-mono tabular-nums">
-            耗时 {formatDuration(detail.st.duration_ms)}
-          </span>
+          <span className="tabular-nums">耗时 {formatDuration(detail.st.duration_ms)}</span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center font-mono tabular-nums">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center tabular-nums">
           <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">新增 STRM</div>
-            <div className="mt-1 text-base font-bold text-ink-success">
+            <div className="mt-1 font-mono text-base font-bold text-ink-success">
               +{detail.st.strm_created}
             </div>
           </div>
           <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">改写 STRM</div>
-            <div className="mt-1 text-base font-bold text-ink-info">~{detail.st.strm_updated}</div>
+            <div className="mt-1 font-mono text-base font-bold text-ink-info">
+              ~{detail.st.strm_updated}
+            </div>
           </div>
           <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">删除 STRM</div>
-            <div className="mt-1 text-base font-bold text-ink-danger">
+            <div className="mt-1 font-mono text-base font-bold text-ink-danger">
               -{detail.st.strm_deleted}
             </div>
           </div>
           <div className="rounded-lg border border-border-default p-2.5">
             <div className="text-[11px] text-ink-muted">元数据 下/传/GC</div>
-            <div className="mt-1 text-base font-bold text-ink-primary">
+            <div className="mt-1 font-mono text-base font-bold text-ink-primary">
               {detail.st.meta_downloaded} / {detail.st.meta_uploaded} /{' '}
               {detail.st.meta_deleted_or_gc}
             </div>
@@ -89,9 +89,7 @@ export function ExecutionDetailModal({
           <div className="rounded-lg border border-border-warning bg-surface-warning/50 overflow-hidden">
             <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border-warning text-xs font-medium text-ink-warning">
               <span className="tabular-nums">已跳过 {oversizedCount} 个超大元数据</span>
-              <span className="font-mono tabular-nums text-[11px]">
-                {oversizedItems.length} 项明细
-              </span>
+              <span className="tabular-nums text-[11px]">{oversizedItems.length} 项明细</span>
             </div>
             {oversizedItems.length > 0 && (
               <ScrollableRegion
@@ -131,14 +129,14 @@ export function ExecutionDetailModal({
                   key={idx}
                   className={`break-all ${
                     line.startsWith('[+STRM]')
-                      ? 'text-emerald-700 dark:text-emerald-400'
+                      ? 'text-ink-success'
                       : line.startsWith('[~STRM]')
                         ? 'text-ink-info'
                         : line.startsWith('[-')
-                          ? 'text-rose-700 dark:text-rose-400'
+                          ? 'text-ink-danger'
                           : line.startsWith('[同名保护]') || line.startsWith('[跳过超大元数据]')
-                            ? 'text-amber-700 dark:text-amber-300'
-                            : 'text-slate-700 dark:text-slate-200'
+                            ? 'text-ink-warning'
+                            : 'text-ink-primary'
                   }`}
                 >
                   {line}

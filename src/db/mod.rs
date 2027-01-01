@@ -185,10 +185,15 @@ impl Database {
         Self::open_internal(path, Some(cfg))
     }
 
-    fn open_internal(path: &Path, initial_config_override: Option<&AppConfig>) -> Result<Self> {
-        if let Some(parent) = path.parent() {
+    fn ensure_parent_dir(path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
+        Ok(())
+    }
+
+    fn open_internal(path: &Path, initial_config_override: Option<&AppConfig>) -> Result<Self> {
+        Self::ensure_parent_dir(path)?;
         let mut writer = open_writer_connection(path)?;
         let fts5_trigram_enabled = Self::migrate_on_conn(&mut writer)?;
 
@@ -338,11 +343,6 @@ impl Database {
         F: FnOnce(BlockingWriteDb) -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
-        #[cfg(test)]
-        self.inner
-            .query_stats
-            .blocking_write_calls
-            .fetch_add(1, Ordering::Relaxed);
         let wait_start = Instant::now();
         let permit = self
             .inner
@@ -351,7 +351,15 @@ impl Database {
             .acquire_owned()
             .await
             .map_err(|_| anyhow::anyhow!("SQLite writer semaphore closed"))?;
+        if self.inner.writer_sem.is_closed() {
+            anyhow::bail!("SQLite writer semaphore closed");
+        }
         crate::metrics::record_sqlite_writer_wait(wait_start.elapsed());
+        #[cfg(test)]
+        self.inner
+            .query_stats
+            .blocking_write_calls
+            .fetch_add(1, Ordering::Relaxed);
         let db = BlockingWriteDb {
             read: BlockingReadDb {
                 inner: Arc::clone(&self.inner),
@@ -392,3 +400,35 @@ impl BlockingReadDb {
 pub(super) mod test_helpers;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn ensure_parent_dir_handles_single_component_and_nested_paths() {
+        Database::ensure_parent_dir(Path::new("local.db"))
+            .expect("single-component relative path must not fail create_dir_all");
+
+        let tmp = TempDir::new().expect("tempdir");
+        let nested = tmp.path().join("a").join("b").join("strmflow.db");
+        Database::ensure_parent_dir(&nested).expect("nested parent dir creation");
+        assert!(nested.parent().is_some_and(Path::is_dir));
+    }
+
+    #[tokio::test]
+    async fn run_blocking_write_rejects_closed_writer_semaphore_without_counting_call() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("closed_writer.db")).expect("open db");
+        db.reset_query_stats();
+        db.inner.writer_sem.close();
+
+        let err = db
+            .run_blocking_write(|_w| Ok(()))
+            .await
+            .expect_err("closed writer semaphore must fail");
+        assert!(err.to_string().contains("semaphore closed"));
+        assert_eq!(db.query_stats().blocking_write_calls, 0);
+    }
+}

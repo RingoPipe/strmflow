@@ -107,15 +107,21 @@ impl BlockingWriteDb {
         let mut cfg = serde_json::from_str::<AppConfig>(&s)
             .context("Failed to deserialize persisted AppConfig from app_kv")?;
         let normalized = normalize_loaded_config_secrets(&mut cfg);
+        let normalized_snapshot = normalized.then(|| cfg.clone());
         let (changed, out) = mutate(&mut cfg)?;
         if changed || normalized {
-            let serialized = serde_json::to_string(&cfg)?;
+            let to_persist = if changed {
+                &cfg
+            } else {
+                normalized_snapshot.as_ref().unwrap_or(&cfg)
+            };
+            let serialized = serde_json::to_string(to_persist)?;
             tx.execute(
                 "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
                 params![serialized],
             )?;
             tx.commit()?;
-            *self.inner.config_cache.write() = Ok(cfg.clone());
+            *self.inner.config_cache.write() = Ok(to_persist.clone());
         }
         Ok((cfg, out))
     }

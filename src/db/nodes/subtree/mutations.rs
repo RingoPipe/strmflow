@@ -51,6 +51,9 @@ impl BlockingWriteDb {
         {
             let mut stmt = tx.prepare_cached(UPSERT_GD_NODE_SQL)?;
             for n in live_children {
+                if n.id.is_empty() || n.id == drive_id {
+                    continue;
+                }
                 stmt.execute(params![
                     n.id,
                     drive_id,
@@ -172,5 +175,23 @@ mod tests {
                 .total_nodes,
             3
         );
+
+        // Empty IDs and entries whose id equals drive_id must be ignored so the root cannot self-loop.
+        let corrupt_live = [
+            sample_node("", "drv_rc", "d1", "BlankId.mkv", false),
+            sample_node("drv_rc", "drv_rc", "d1", "CorruptRoot", true),
+            sample_node("f_new_1", "drv_rc", "d1", "new1.mkv", false),
+        ];
+        db.blocking()
+            .replace_folder_direct_children("drv_rc", "d1", &corrupt_live)
+            .expect("reconcile ignoring corrupt entries");
+        let root = db
+            .blocking()
+            .get_node("drv_rc")
+            .expect("get root")
+            .expect("root exists");
+        assert!(root.parent_id.is_empty());
+        assert_eq!(root.name, "ReplaceDrive");
+        assert!(db.blocking().get_node("").expect("get empty id").is_none());
     }
 }

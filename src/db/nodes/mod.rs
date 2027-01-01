@@ -16,7 +16,7 @@ pub(in crate::db::nodes) fn build_in_placeholders(start_index: usize, count: usi
         if offset > 0 {
             out.push_str(", ");
         }
-        let _ = write!(&mut out, "?{}", start_index + offset);
+        let _ = write!(&mut out, "?{}", start_index.saturating_add(offset));
     }
     out
 }

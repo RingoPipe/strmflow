@@ -20,6 +20,7 @@ use crate::engine::SyncCoordinator;
 use crate::models::MediaMigrationGranularity;
 use anyhow::Result;
 use context::prepare_migration_context;
+use std::time::Instant;
 use transfer::{migrate_season_item, migrate_series_item};
 use version::migrate_version_item;
 
@@ -63,7 +64,16 @@ pub async fn execute_catalog_migration(
     if req.items.is_empty() {
         return Ok(MediaCatalogMigrateResp::default());
     }
+    let started = Instant::now();
     let ctx = prepare_migration_context(coord, req).await?;
+    tracing::info!(
+        src_task = %ctx.req.src_task_id,
+        dst_task = %ctx.req.dst_task_id,
+        src_drive = %ctx.src_drive.drive_name,
+        dst_drive = %ctx.dst_drive.drive_name,
+        items = req.items.len(),
+        "开始执行媒体无损迁移"
+    );
 
     let mut out = MediaCatalogMigrateResp::default();
     for item in &req.items {
@@ -122,6 +132,29 @@ pub async fn execute_catalog_migration(
                 migrate_version_item(&ctx, item, &show_node, &mut out).await;
             }
         }
+    }
+
+    if out.errors.is_empty() {
+        tracing::info!(
+            src_task = %ctx.req.src_task_id,
+            dst_task = %ctx.req.dst_task_id,
+            migrated = out.migrated_items,
+            moved_meta = out.moved_meta_files,
+            rebuilt_strms = out.regenerated_strms,
+            skipped = out.skipped_conflicts,
+            latency_ms = started.elapsed().as_millis() as u64,
+            "媒体无损迁移完成"
+        );
+    } else {
+        tracing::warn!(
+            src_task = %ctx.req.src_task_id,
+            dst_task = %ctx.req.dst_task_id,
+            migrated = out.migrated_items,
+            errors = out.errors.len(),
+            first_error = %out.errors[0],
+            latency_ms = started.elapsed().as_millis() as u64,
+            "媒体无损迁移完成但存在告警"
+        );
     }
 
     Ok(out)

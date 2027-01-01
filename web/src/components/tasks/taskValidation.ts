@@ -6,6 +6,7 @@ export type TaskFieldErrors = Partial<
   Record<
     | 'name'
     | 'strm_output_dir'
+    | 'local_mount_root'
     | 'mount_check_group_id'
     | 'folder_mappings'
     | 'poll_interval_seconds'
@@ -22,6 +23,7 @@ export type TaskFieldErrors = Partial<
 export const TASK_FIELD_TAB_MAP: Record<keyof TaskFieldErrors, TaskEditTab> = {
   name: 'dirs',
   strm_output_dir: 'dirs',
+  local_mount_root: 'dirs',
   mount_check_group_id: 'dirs',
   folder_mappings: 'dirs',
   poll_interval_seconds: 'schedule',
@@ -47,6 +49,27 @@ function hasControlChar(value: string): boolean {
 
 function hasNullByte(value: string): boolean {
   return value.includes('\0');
+}
+
+function normalizeComparablePath(raw: string): string {
+  const collapsed = raw.trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (!collapsed) return '';
+  const trimmed = collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed;
+  return /^[a-zA-Z]:/.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+function pathsOverlapOrContain(aRaw: string, bRaw: string): boolean {
+  const a = normalizeComparablePath(aRaw);
+  const b = normalizeComparablePath(bRaw);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const isParent = (parent: string, child: string) =>
+    parent === '/' ? child.startsWith('/') : child.startsWith(`${parent}/`);
+  return isParent(a, b) || isParent(b, a);
+}
+
+function isAbsoluteSubDir(sub: string): boolean {
+  return sub.startsWith('/') || sub.startsWith('\\') || /^[a-zA-Z]:/.test(sub);
 }
 
 export function getMissingMountCheckError(
@@ -118,6 +141,41 @@ export function validateTaskFields(
   if (!task.strm_mode) {
     errors.strm_mode = '请选择内容生成模式';
   }
+  const mountRoot = (task.local_mount_root ?? '').trim();
+  if (task.strm_mode === 'local') {
+    const missingMount =
+      mappings.length > 0
+        ? mappings.some((m) => !(m?.local_mount_path ?? '').trim() && !mountRoot)
+        : !mountRoot;
+    if (missingMount) {
+      errors.local_mount_root = '本地路径模式下请填写本地挂载根目录，或在目录映射中填写独立挂载路径';
+    }
+  }
+  if (!errors.strm_output_dir && outputDir) {
+    const outputRoots: string[] = [outputDir];
+    for (const m of mappings) {
+      const sub = (m?.strm_sub_dir ?? '').trim();
+      if (!sub) continue;
+      if (isAbsoluteSubDir(sub)) {
+        outputRoots.push(sub);
+      } else {
+        outputRoots.push(`${outputDir.replace(/[/\\]+$/, '')}/${sub.replace(/^[/\\]+/, '')}`);
+      }
+    }
+    const mountRoots: string[] = [];
+    if (mountRoot) mountRoots.push(mountRoot);
+    for (const m of mappings) {
+      const mp = (m?.local_mount_path ?? '').trim();
+      if (mp) mountRoots.push(mp);
+    }
+    for (const outPath of outputRoots) {
+      if (mountRoots.some((mntPath) => pathsOverlapOrContain(outPath, mntPath))) {
+        errors.strm_output_dir =
+          'STRM 输出目录不能与本地挂载目录重合或互相包含，否则会导致 .strm 写入网盘挂载盘并误上传至云端';
+        break;
+      }
+    }
+  }
   if (task.strm_mode === 'cloud') {
     const rawBaseUrl = task.cloud_base_url ?? '';
     if (!rawBaseUrl.trim()) {
@@ -161,8 +219,22 @@ export function reconcileTaskFieldErrors(
     delete nextErrors.name;
     changed = true;
   }
-  if (nextErrors.strm_output_dir && prev.strm_output_dir !== next.strm_output_dir) {
+  if (
+    nextErrors.strm_output_dir &&
+    (prev.strm_output_dir !== next.strm_output_dir ||
+      prev.local_mount_root !== next.local_mount_root ||
+      prev.folder_mappings !== next.folder_mappings)
+  ) {
     delete nextErrors.strm_output_dir;
+    changed = true;
+  }
+  if (
+    nextErrors.local_mount_root &&
+    (prev.local_mount_root !== next.local_mount_root ||
+      prev.folder_mappings !== next.folder_mappings ||
+      prev.strm_mode !== next.strm_mode)
+  ) {
+    delete nextErrors.local_mount_root;
     changed = true;
   }
   if (prev.mount_check_group_id !== next.mount_check_group_id) {

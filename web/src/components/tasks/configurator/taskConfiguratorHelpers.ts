@@ -18,6 +18,7 @@ export function getTaskConfiguratorTabErrors(
   const hasDirsError = Boolean(
     fieldErrors.name ||
     fieldErrors.strm_output_dir ||
+    fieldErrors.local_mount_root ||
     fieldErrors.mount_check_group_id ||
     fieldErrors.folder_mappings
   );

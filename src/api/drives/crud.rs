@@ -407,7 +407,7 @@ pub(super) async fn delete_drive(
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
     let drive_id = validate_drive_id(&id)?;
-    let cleared_watch = st
+    let outcome = st
         .coord
         .db
         .delete_drive(drive_id)
@@ -415,8 +415,32 @@ pub(super) async fn delete_drive(
         .map_err(drive_internal_err)?;
     crate::engine::clear_watch_renewal_throttle(&st.coord, drive_id);
     st.coord.clear_watch_health(drive_id);
-    if let Some(target) = cleared_watch {
+    if let Some(target) = outcome.cleared_watch {
         stop_cleared_watch_targets(&st.coord, &[target]).await;
     }
-    Ok(Json(json!({ "ok": true })))
+    let drive_label = outcome.drive_name.as_deref().unwrap_or(drive_id);
+    if !outcome.deleted_task_names.is_empty() {
+        st.coord.emit_log(
+            "WARN",
+            "Drive",
+            format!(
+                "已移除网盘 '{}' ({})，同时级联删除 {} 个绑定同步任务: {}",
+                drive_label,
+                drive_id,
+                outcome.deleted_task_names.len(),
+                outcome.deleted_task_names.join("、")
+            ),
+        );
+    } else if outcome.drive_name.is_some() {
+        st.coord.emit_log(
+            "INFO",
+            "Drive",
+            format!("已移除网盘 '{}' ({})", drive_label, drive_id),
+        );
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "deleted_task_count": outcome.deleted_task_names.len(),
+        "deleted_task_names": outcome.deleted_task_names,
+    })))
 }

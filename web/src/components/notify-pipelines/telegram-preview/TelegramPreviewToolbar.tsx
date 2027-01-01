@@ -28,16 +28,18 @@ export function TelegramPreviewToolbar({
   isBackdrop,
   onPosterStyleChange,
 }: TelegramPreviewToolbarProps) {
-  const groupCls = `inline-flex items-center rounded-lg border p-0.5 text-[11px] ${
+  const groupCls = `inline-flex items-center h-7 max-lg:h-10 rounded-lg border p-[2px] text-[11px] ${
     isDark
       ? 'border-white/10 bg-[#16221c]/90 text-zinc-300'
       : 'border-emerald-950/10 bg-white/80 text-zinc-600'
   }`;
 
-  const activeBtnCls = isDark ? 'bg-white/15 text-[#ebecf0]' : 'bg-white text-slate-900 shadow-2xs';
+  const activeBtnCls = isDark
+    ? 'bg-white/15 text-[#ebecf0]'
+    : 'bg-white text-slate-900 shadow-card';
   const inactiveBtnCls = 'opacity-75 hover:opacity-100';
   const baseBtnCls =
-    'inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors';
+    'inline-flex items-center justify-center gap-1 h-full rounded-[6px] px-2 leading-none font-medium transition-colors';
 
   return (
     <div className="mb-2.5 shrink-0 flex flex-wrap items-center justify-between gap-1.5">

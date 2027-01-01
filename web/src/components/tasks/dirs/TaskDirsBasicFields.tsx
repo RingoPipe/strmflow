@@ -68,7 +68,11 @@ export function TaskDirsBasicFields({
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>
-      <FormRow label="本地挂载根目录" tip="本地路径模式或本地扫描时填写挂载根路径">
+      <FormRow
+        label="本地挂载根目录"
+        error={fieldErrors.local_mount_root}
+        tip="本地模式填写挂载根路径；若每行目录映射留空独立挂载路径，将自动拼接云端相对路径"
+      >
         <FieldInput
           value={editing.local_mount_root}
           onChange={(e) => onChange(updateLocalMountRoot(editing, e.target.value))}

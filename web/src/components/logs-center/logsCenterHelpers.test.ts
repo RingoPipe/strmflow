@@ -7,6 +7,7 @@ import {
   EXECUTION_MODE_FILTER_OPTIONS,
   buildLogExportFilename,
   cleanActionPreview,
+  collectActiveLogScopes,
   computeExecutionSummary,
   filterExecutionHistory,
   filterLiveLogs,
@@ -93,22 +94,21 @@ describe('logsCenterHelpers', () => {
     );
   });
 
-  it('maps log level badge classes with standard Tailwind v3 opacity modifiers and builds export filenames', () => {
+  it('maps log level badge classes to semantic surface and ink tokens and builds export filenames', () => {
     const cases: [string, string, string][] = [
-      ['error', 'bg-rose-500/10', 'dark:bg-rose-400/15'],
-      ['WARN', 'bg-amber-500/15', 'dark:bg-amber-400/15'],
-      ['WARNING', 'bg-amber-500/15', 'dark:bg-amber-400/15'],
-      ['SUCCESS', 'bg-emerald-500/10', 'dark:bg-emerald-400/15'],
-      ['DEBUG', 'bg-slate-500/10', 'dark:bg-zinc-400/15'],
-      ['TRACE', 'bg-slate-400/10', 'dark:bg-zinc-500/15'],
-      ['INFO', 'bg-teal-500/10', 'dark:bg-teal-400/15'],
+      ['error', 'bg-surface-danger', 'text-ink-danger'],
+      ['WARN', 'bg-surface-warning', 'text-ink-warning'],
+      ['WARNING', 'bg-surface-warning', 'text-ink-warning'],
+      ['SUCCESS', 'bg-surface-success', 'text-ink-success'],
+      ['DEBUG', 'bg-surface-subtle', 'text-ink-secondary'],
+      ['TRACE', 'bg-surface-subtle', 'text-ink-muted'],
+      ['INFO', 'bg-surface-info', 'text-ink-info'],
     ];
 
-    for (const [level, lightBg, darkBg] of cases) {
+    for (const [level, bgCls, inkCls] of cases) {
       const cls = logLevelBadgeClass(level);
-      expect(cls).toContain(lightBg);
-      expect(cls).toContain(darkBg);
-      expect(cls).not.toMatch(/\/(?:12|14)\b/);
+      expect(cls).toContain(bgCls);
+      expect(cls).toContain(inkCls);
     }
 
     expect(buildLogExportFilename(new Date(2026, 0, 2, 3, 4, 5))).toBe(
@@ -128,6 +128,11 @@ describe('logsCenterHelpers', () => {
     expect(filterLiveLogs(logs, 'ERROR', 'strm', false).map((l) => l.id)).toEqual([2]);
     expect(filterLiveLogs(logs, 'WARN', '', false).map((l) => l.id)).toEqual([3]);
     expect(filterLiveLogs(logs, 'DEBUG', '', false).map((l) => l.id)).toEqual([4]);
+    expect(filterLiveLogs(logs, 'ALL', '', false, 'strm_sync').map((l) => l.id)).toEqual([2]);
+    expect(collectActiveLogScopes(logs)).toEqual([
+      { scope: 'gd_webhook', count: 3 },
+      { scope: 'strm_sync', count: 1 },
+    ]);
   });
 
   it('filters execution history and computes execution summary totals', () => {

@@ -1,6 +1,7 @@
 import { Bug } from 'lucide-react';
 import type { LogLevelStatus } from '../../../api/logs';
 import { FilterSelect, SearchField } from '../../ui/FormControls';
+import type { LogScopeOption } from '../logsCenterHelpers';
 import {
   COMPACT_ACCENT_DISABLED_BTN_CLS,
   COMPACT_BTN_CLS,
@@ -10,24 +11,31 @@ import {
 
 interface LiveLogsFilterBarProps {
   level: string;
+  scope?: string;
+  availableScopes?: readonly LogScopeOption[];
   keyword: string;
   logLevelStatus: LogLevelStatus | null;
   logLevelBusy: boolean;
   onLevelChange: (level: string) => void;
+  onScopeChange?: (scope: string) => void;
   onKeywordChange: (keyword: string) => void;
   onChangeRuntimeLogLevel?: (level: string) => void;
 }
 
 export function LiveLogsFilterBar({
   level,
+  scope = 'ALL',
+  availableScopes = [],
   keyword,
   logLevelStatus,
   logLevelBusy,
   onLevelChange,
+  onScopeChange,
   onKeywordChange,
   onChangeRuntimeLogLevel,
 }: LiveLogsFilterBarProps) {
   const debugMeta = getRuntimeDebugButtonMeta(logLevelStatus);
+  const hasSelectedScope = scope === 'ALL' || availableScopes.some((item) => item.scope === scope);
 
   return (
     <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 w-full sm:w-auto">
@@ -44,6 +52,23 @@ export function LiveLogsFilterBar({
           </option>
         ))}
       </FilterSelect>
+      {onScopeChange && (
+        <FilterSelect
+          label="按模块筛选"
+          size="compact"
+          value={scope}
+          onChange={(e) => onScopeChange(e.target.value)}
+          className="lg:h-8 max-lg:min-h-[44px] rounded-lg px-2.5 w-36"
+        >
+          <option value="ALL">全部模块</option>
+          {!hasSelectedScope && <option value={scope}>{scope}</option>}
+          {availableScopes.map((item) => (
+            <option key={item.scope} value={item.scope}>
+              {item.scope} ({item.count})
+            </option>
+          ))}
+        </FilterSelect>
+      )}
       {onChangeRuntimeLogLevel && (
         <button
           type="button"

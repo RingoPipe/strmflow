@@ -65,6 +65,9 @@ impl BlockingWriteDb {
 
 impl BlockingReadDb {
     pub fn is_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<bool> {
+        if file_id.is_empty() {
+            return Ok(false);
+        }
         let conn = self.read_conn()?;
         let mut stmt =
             conn.prepare_cached("SELECT md5_checksum FROM self_uploads WHERE file_id = ?1")?;

@@ -4,13 +4,6 @@ pub(in super::super) const FIND_FOLDER_CHILD_EXACT_SQL: &str = "SELECT id FROM g
        AND is_dir = 1 AND trashed = 0
      LIMIT 1";
 
-pub(in super::super) const FIND_FOLDER_CHILD_WITH_SLASH_FALLBACK_SQL: &str =
-    "SELECT id FROM gd_nodes
-     WHERE drive_id = ?1 AND parent_id = ?2
-       AND (name = ?3 OR REPLACE(name, '/', '／') = ?3)
-       AND is_dir = 1 AND trashed = 0
-     LIMIT 1";
-
 pub(super) const FIND_FOLDER_CHILDREN_BY_PARENT_SQL: &str = "SELECT id, name FROM gd_nodes
      WHERE drive_id = ?1 AND parent_id = ?2
        AND is_dir = 1 AND trashed = 0";

@@ -17,7 +17,7 @@ pub(in super::super) fn count_standalone_zero_byte_files(
            AND mime_type NOT GLOB 'application/vnd.google-apps.*'",
     )?;
     let cnt: i64 = stmt.query_row(params![drive_id], |r| r.get(0))?;
-    Ok(cnt.max(0) as usize)
+    Ok(usize::try_from(cnt.max(0)).unwrap_or(usize::MAX))
 }
 
 #[cfg(test)]

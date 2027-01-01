@@ -45,13 +45,14 @@ function buildBootstrapRoutes(overrides: Record<string, MockRouteHandler> = {}) 
       recent_deleted: [],
       generated_at: '2026-01-01T00:00:00Z',
     }),
+    'GET /api/dashboard/layout': () => ({ layout: null }),
     ...overrides,
   };
 }
 
 describe('App auth gate, SSE connection, logout, and circuit-breaker approvals', () => {
   beforeAll(async () => {
-    await import('./components/workflows');
+    await Promise.all([import('./components/DashboardPanel'), import('./components/workflows')]);
   }, 30_000);
 
   it('shows login gate on HTTP 401, surfaces login errors, connects SSE on login, and logs out via API', async () => {
@@ -1180,7 +1181,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
 
 describe('App shell ARIA landmarks, skip link, headings, and persistent live regions', () => {
   beforeAll(async () => {
-    await import('./components/workflows');
+    await Promise.all([import('./components/DashboardPanel'), import('./components/workflows')]);
   }, 30_000);
 
   it('focuses the skip link on first Tab, moves focus to main, and updates landmarks/headings/document.title on navigation', async () => {

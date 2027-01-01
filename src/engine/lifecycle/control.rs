@@ -148,13 +148,15 @@ impl SyncCoordinator {
     }
 
     pub async fn drain_background_tasks(&self, timeout: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = tokio::time::Instant::now().checked_add(timeout);
         loop {
             let mut pending = std::mem::take(&mut *self.background_tasks.lock());
             if pending.is_empty() {
                 return true;
             }
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let remaining = deadline
+                .map(|d| d.saturating_duration_since(tokio::time::Instant::now()))
+                .unwrap_or(timeout);
             if !crate::metrics::drain_join_set(&mut pending, remaining, "background", Some(self))
                 .await
             {

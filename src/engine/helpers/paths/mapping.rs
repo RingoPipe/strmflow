@@ -89,3 +89,86 @@ impl SyncCoordinator {
         safe_join_under_root_async(base, rel).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_mapping_strm_root_handles_empty_relative_absolute_and_traversal() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let base = tmp.path().join("strm_base");
+        std::fs::create_dir_all(&base).unwrap();
+
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_strm_root(&base, "   "),
+            base
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_strm_root(&base, "movies/4k"),
+            base.join("movies").join("4k")
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_strm_root(&base, "../escape"),
+            base
+        );
+
+        let abs = tmp.path().join("override_abs");
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_strm_root(&base, abs.to_string_lossy().as_ref()),
+            abs
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_mapping_strm_root_async_rejects_traversal_and_joins_safe_subpath() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let base = tmp.path().join("strm_async");
+        std::fs::create_dir_all(&base).unwrap();
+
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_strm_root_async(&base, "../escape").await,
+            base
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_strm_root_async(&base, "tv/season1").await,
+            base.join("tv").join("season1")
+        );
+    }
+
+    #[test]
+    fn resolve_mapping_mount_root_handles_explicit_unix_and_windows_roots() {
+        let mapping = TaskFolderMapping {
+            cloud_path: "/Media/Movies/4K".to_string(),
+            cloud_folder_id: String::new(),
+            strm_sub_dir: String::new(),
+            local_mount_path: String::new(),
+        };
+        let mut task = SyncTask {
+            local_mount_root: "/mnt/gdrive/".to_string(),
+            folder_mappings: vec![mapping.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_mount_root(&task, "Media", &mapping),
+            "/mnt/gdrive/Movies/4K"
+        );
+
+        task.local_mount_root = r"Z:\gdrive\".to_string();
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_mount_root(&task, "Media", &mapping),
+            r"Z:\gdrive\Movies\4K"
+        );
+
+        let explicit = TaskFolderMapping {
+            cloud_path: "/Media/Movies".to_string(),
+            cloud_folder_id: String::new(),
+            strm_sub_dir: String::new(),
+            local_mount_path: "  /custom/mount  ".to_string(),
+        };
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_mount_root(&task, "Media", &explicit),
+            "/custom/mount"
+        );
+    }
+}

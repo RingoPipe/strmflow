@@ -49,6 +49,10 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/system/update/apply", post(updater::apply_system_update))
         .route("/dashboard/media", get(dashboard::get_dashboard_media))
         .route(
+            "/dashboard/layout",
+            get(dashboard::get_dashboard_layout).put(dashboard::put_dashboard_layout),
+        )
+        .route(
             "/emby/poster/:server_id/:item_id",
             get(dashboard::proxy_emby_poster),
         )

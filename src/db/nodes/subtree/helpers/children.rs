@@ -6,11 +6,12 @@ use crate::models::CloudNode;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 
-pub(in super::super) fn find_folder_child_with_windows_fallback(
+pub(in super::super) fn find_folder_child_with_sanitize_fallback(
     conn: &Connection,
     drive_id: &str,
     parent_id: &str,
     seg: &str,
+    windows_fallback: bool,
 ) -> Result<Option<String>> {
     let mut stmt = conn.prepare_cached(FIND_FOLDER_CHILDREN_BY_PARENT_SQL)?;
     let rows = stmt.query_map(params![drive_id, parent_id], |r| {
@@ -18,7 +19,7 @@ pub(in super::super) fn find_folder_child_with_windows_fallback(
     })?;
     for row in rows {
         let (id, name) = row?;
-        if node_name_matches_segment(&name, seg, true) {
+        if node_name_matches_segment(&name, seg, windows_fallback) {
             return Ok(Some(id));
         }
     }

@@ -87,6 +87,41 @@ describe('RulePreviewModal', () => {
     expect(alert).toHaveTextContent('TMDB 限流');
   });
 
+  it('renders approval badge and long connector-cluster summary without collapsing title', () => {
+    render(
+      <RulePreviewModal
+        report={{
+          ...BASE_REPORT,
+          matched_count: 1,
+          candidates: [
+            {
+              item_key: 'series:ranma',
+              folder_id: 'ranma',
+              title: '乱马½',
+              granularity: 'series',
+              season_number: null,
+              season_folder_id: '',
+              season_folder_name: '',
+              requires_approval: true,
+              has_connector_cluster: true,
+              summary:
+                '整部完结（3 季 / 34 集） · 同源连接词拆分（待确认命名，建议 喵萌奶茶屋&LoliHouse）',
+            },
+          ],
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('乱马½')).toBeInTheDocument();
+    expect(screen.getByText('降级审批')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '整部完结（3 季 / 34 集） · 同源连接词拆分（待确认命名，建议 喵萌奶茶屋&LoliHouse）'
+      )
+    ).toBeInTheDocument();
+  });
+
   it('handles malformed non-array candidates and errors gracefully without crashing', () => {
     const malformedReport = {
       ...BASE_REPORT,

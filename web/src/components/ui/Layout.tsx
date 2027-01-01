@@ -68,7 +68,9 @@ export function Panel({
   const isCollapsed = Boolean(collapsed);
   const containerClass =
     `w-full rounded-xl border border-border-default surface-card transition-shadow duration-200 ${className}`.trim();
-  const bodyClass = noPad ? `overflow-hidden ${hasHeader ? 'rounded-b-xl' : 'rounded-xl'}` : 'p-5';
+  const bodyClass = noPad
+    ? `overflow-hidden ${hasHeader ? 'rounded-b-[11px]' : 'rounded-[11px]'}`
+    : 'p-5';
 
   const content = (
     <>
@@ -89,7 +91,7 @@ export function Panel({
                 </HeadingTag>
               )}
               {count !== undefined && (
-                <span className="inline-flex items-center rounded-full bg-surface-subtle border border-border-subtle px-2 py-0.5 font-mono text-[11px] leading-none text-ink-secondary tabular-nums">
+                <span className="inline-flex items-center rounded-full bg-surface-subtle border border-border-subtle px-2 py-0.5 text-[11px] leading-none text-ink-secondary tabular-nums">
                   {typeof count === 'number' ? `${count} 项` : count}
                 </span>
               )}

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 const MAX_PENDING_POOL_ERRORS: usize = 256;
+const MAX_TRACKED_RESOURCES: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountProbeStatus {
@@ -146,6 +147,16 @@ impl HealthMonitor {
         cooldown: Duration,
     ) -> HealthTransition {
         let mut guard = self.inner.lock();
+        if !guard.resources.contains_key(key) && guard.resources.len() >= MAX_TRACKED_RESOURCES {
+            guard
+                .resources
+                .retain(|_, entry| entry.unhealthy || entry.alert_active);
+            if guard.resources.len() >= MAX_TRACKED_RESOURCES {
+                if let Some(evict_key) = guard.resources.keys().next().cloned() {
+                    guard.resources.remove(&evict_key);
+                }
+            }
+        }
         let entry = if let Some(existing) = guard.resources.get_mut(key) {
             existing
         } else {
@@ -423,14 +434,18 @@ impl SyncCoordinator {
         let now = Instant::now();
         let now_iso = Utc::now().to_rfc3339();
         let kind_label = kind.as_metric_label();
-        let reason = if raw_err.trim().is_empty() {
+        let safe_raw_err = crate::engine::logging::redact_sensitive_text(raw_err.trim());
+        let reason = if safe_raw_err.is_empty() {
             kind_label.to_string()
         } else {
-            format!("{}: {}", kind_label, raw_err.trim())
+            format!("{}: {}", kind_label, safe_raw_err)
         };
 
         let accounts = self.db.list_accounts().await.unwrap_or_default();
         let pools = self.db.list_pools().await.unwrap_or_default();
+        if self.is_shutting_down() {
+            return;
+        }
         let account_name = accounts
             .iter()
             .find(|a| a.id == account_id)
@@ -503,13 +518,14 @@ impl SyncCoordinator {
         now: Instant,
         now_iso: &str,
     ) {
-        if accounts.is_empty() {
+        if accounts.is_empty() || self.is_shutting_down() {
             return;
         }
-        let threshold = cfg.health_monitor.pool_healthy_ratio_threshold;
-        if !threshold.is_finite() || threshold <= 0.0 {
+        let raw_threshold = cfg.health_monitor.pool_healthy_ratio_threshold;
+        if !raw_threshold.is_finite() || raw_threshold <= 0.0 {
             return;
         }
+        let threshold = raw_threshold.min(1.0);
         let cooldown = cooldown_from_config(cfg);
         let snapshots = self.gdrive.pool().get_account_health_snapshots(accounts);
         let status_by_id: HashMap<&str, &str> = snapshots
@@ -543,6 +559,9 @@ impl SyncCoordinator {
         }
 
         for pool in pools {
+            if self.is_shutting_down() {
+                return;
+            }
             let member_ids: HashSet<&str> = pool.account_ids.iter().map(String::as_str).collect();
             let (healthy, total_enabled) =
                 count_pool_health(accounts, Some(&member_ids), &status_by_id);
@@ -676,8 +695,9 @@ impl SyncCoordinator {
             let Ok(pools) = self.db.list_pools().await else {
                 return;
             };
-            let threshold = cfg.health_monitor.pool_healthy_ratio_threshold;
-            let threshold_valid = threshold.is_finite();
+            let raw_threshold = cfg.health_monitor.pool_healthy_ratio_threshold;
+            let threshold_valid = raw_threshold.is_finite();
+            let threshold = raw_threshold.min(1.0);
             for key in unhealthy_pools {
                 if self.is_shutting_down() {
                     return;
@@ -756,12 +776,13 @@ impl SyncCoordinator {
         drive_name: &str,
         public_url: &str,
     ) {
-        let reason = if public_url.trim().is_empty() {
+        let safe_url = crate::engine::logging::redact_sensitive_text(public_url.trim());
+        let reason = if safe_url.is_empty() {
             "未配置 HTTPS 公网地址 (public_url)，已跳过 Watch 通道自动续期".to_string()
         } else {
             format!(
                 "公网地址 '{}' 非 HTTPS，已跳过 Watch 通道自动续期",
-                public_url.trim()
+                safe_url
             )
         };
         self.report_watch_issue(drive_id, drive_name, "non_https_skipped", &reason)
@@ -775,8 +796,12 @@ impl SyncCoordinator {
         status: &str,
         reason: &str,
     ) {
+        let safe_reason = crate::engine::logging::redact_sensitive_text(reason);
         self.health_monitor
-            .record_watch_failure(drive_id, drive_name, status, reason);
+            .record_watch_failure(drive_id, drive_name, status, &safe_reason);
+        if self.is_shutting_down() {
+            return;
+        }
         let Ok(cfg) = self.db.load_config() else {
             return;
         };
@@ -784,14 +809,14 @@ impl SyncCoordinator {
         let transition = self.health_monitor.evaluate_transition(
             &key,
             true,
-            Some(reason.to_string()),
+            Some(safe_reason.clone()),
             Instant::now(),
             cooldown_from_config(&cfg),
         );
         if transition == HealthTransition::Triggered {
             let body = format!(
                 "网盘 '{}' ({}) Push Watch 通道续期异常：{}",
-                drive_name, drive_id, reason
+                drive_name, drive_id, safe_reason
             );
             let _ = self
                 .dispatcher
@@ -813,7 +838,7 @@ impl SyncCoordinator {
                     "drive_id": drive_id,
                     "drive_name": drive_name,
                     "status": status,
-                    "reason": reason,
+                    "reason": safe_reason,
                     "timestamp": Utc::now().to_rfc3339(),
                     "recovered": false,
                 }),
@@ -823,6 +848,9 @@ impl SyncCoordinator {
 
     pub async fn report_watch_renewal_recovered(&self, drive_id: &str, drive_name: &str) {
         self.health_monitor.clear_watch_failure(drive_id);
+        if self.is_shutting_down() {
+            return;
+        }
         let Ok(cfg) = self.db.load_config() else {
             return;
         };
@@ -873,6 +901,9 @@ impl SyncCoordinator {
                     error: None,
                     checked_at: now_iso,
                 });
+                if self.is_shutting_down() {
+                    return;
+                }
                 if self
                     .health_monitor
                     .evaluate_transition(&key, false, None, now, cooldown)
@@ -893,7 +924,7 @@ impl SyncCoordinator {
                 }
             }
             Err(err) => {
-                let err_msg = err.to_string();
+                let err_msg = crate::engine::logging::redact_sensitive_text(&err.to_string());
                 self.health_monitor.record_mount_probe(MountProbeStatus {
                     rule_id: rule.id.clone(),
                     rule_name: rule.name.clone(),
@@ -901,6 +932,9 @@ impl SyncCoordinator {
                     error: Some(err_msg.clone()),
                     checked_at: now_iso.clone(),
                 });
+                if self.is_shutting_down() {
+                    return;
+                }
                 if self.health_monitor.evaluate_transition(
                     &key,
                     true,
@@ -950,11 +984,15 @@ impl SyncCoordinator {
         group_id: &str,
         alert: &str,
     ) {
+        if self.is_shutting_down() {
+            return;
+        }
+        let safe_alert = crate::engine::logging::redact_sensitive_text(alert);
         let key = format!("mount_guard:{}:{}", task_id, group_id);
         if self.health_monitor.evaluate_transition(
             &key,
             true,
-            Some(alert.to_string()),
+            Some(safe_alert.clone()),
             Instant::now(),
             cooldown_from_config(cfg),
         ) == HealthTransition::Triggered
@@ -966,7 +1004,7 @@ impl SyncCoordinator {
                     &self.gdrive.get_client(),
                     "system_health",
                     "StrmFlow 掉盘拦截告警",
-                    alert,
+                    &safe_alert,
                 )
                 .await;
         }
@@ -1833,6 +1871,82 @@ mod tests {
             .iter()
             .any(|a| a.drive_id == "drv-sd" && a.status == "renewal_failed"));
         assert_eq!(notify_hits.load(Ordering::SeqCst), 4);
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[test]
+    fn test_health_monitor_bounds_tracked_resources() {
+        let monitor = HealthMonitor::new();
+        let t0 = Instant::now();
+        let cooldown = Duration::from_secs(60);
+
+        for i in 0..(MAX_TRACKED_RESOURCES + 128) {
+            let key = format!("res:{:05}", i);
+            monitor.evaluate_transition(&key, false, None, t0, cooldown);
+        }
+        assert!(monitor.inner.lock().resources.len() <= MAX_TRACKED_RESOURCES);
+    }
+
+    #[tokio::test]
+    async fn test_health_monitor_redacts_secrets_and_gates_shutdown_notifications() {
+        let (url, notify_hits) = spawn_notify_sink().await;
+        let (coord, _dir, events) = build_test_coord(&url).await;
+        let cfg = coord.db.load_config().unwrap();
+
+        coord
+            .report_watch_non_https_skipped(
+                "drv-secret",
+                "SecretDrive",
+                "http://alice:supersecret@example.com/hook?token=tok_secret_123",
+            )
+            .await;
+        let watch_alerts = coord.collect_watch_alerts(&[], 12);
+        let secret_alert = watch_alerts
+            .iter()
+            .find(|a| a.drive_id == "drv-secret")
+            .expect("watch alert should be recorded");
+        let alert_err = secret_alert.error.as_deref().unwrap_or_default();
+        assert!(!alert_err.contains("supersecret"));
+        assert!(!alert_err.contains("tok_secret_123"));
+        assert!(alert_err.contains("http://***@example.com"));
+        assert!(alert_err.contains("token=[REDACTED]"));
+
+        let captured = events.lock().clone();
+        let watch_ev = captured
+            .iter()
+            .find(|(et, _)| et == "watch_renewal_failed")
+            .expect("watch_renewal_failed event should be emitted");
+        let ev_reason = watch_ev.1.get("reason").and_then(|v| v.as_str()).unwrap();
+        assert!(!ev_reason.contains("supersecret"));
+        assert!(!ev_reason.contains("tok_secret_123"));
+
+        // Direct report calls during shutdown must update probe state without sending notifications.
+        let hits_before_shutdown = notify_hits.load(Ordering::SeqCst);
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        let shutting = coord.clone().with_shutdown_rx(rx);
+        let rule = CloudStatusRule {
+            id: "mount-sd".to_string(),
+            name: "ShutdownMount".to_string(),
+            enabled: true,
+            sign_file: String::new(),
+            sign_file_url: "https://user:pass@mount.local/sign?api_key=k999".to_string(),
+        };
+        shutting
+            .report_mount_probe_result(
+                &cfg,
+                &rule,
+                Err(anyhow::anyhow!(
+                    "failed https://user:pass@mount.local/sign?api_key=k999"
+                )),
+            )
+            .await;
+        assert_eq!(notify_hits.load(Ordering::SeqCst), hits_before_shutdown);
+        let failed = shutting.failed_mount_probes();
+        assert_eq!(failed.len(), 1);
+        let probe_err = failed[0].error.as_deref().unwrap_or_default();
+        assert!(!probe_err.contains("pass"));
+        assert!(!probe_err.contains("k999"));
 
         coord.shutdown_log_writer().await;
     }

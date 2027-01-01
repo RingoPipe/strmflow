@@ -8,19 +8,24 @@ use std::collections::HashMap;
 impl BlockingWriteDb {
     pub fn recover_interrupted_workflow_runs(&self) -> Result<WorkflowRecoveryReport> {
         self.with_immediate_tx(|tx| {
-            let rows: Vec<(String, String)> = {
+            let rows: Vec<(String, String, String)> = {
                 let mut stmt = tx.prepare(
-                    "SELECT id, json FROM workflow_runs ORDER BY created_at ASC, rowid ASC",
+                    "SELECT id, workflow_id, json FROM workflow_runs ORDER BY created_at ASC, rowid ASC",
                 )?;
-                let mapped =
-                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                let mapped = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?;
                 mapped.collect::<std::result::Result<Vec<_>, _>>()?
             };
 
             let mut report = WorkflowRecoveryReport::default();
             let mut latest_by_workflow: HashMap<String, WorkflowRunRecord> = HashMap::new();
 
-            for (id, raw) in rows {
+            for (id, sql_workflow_id, raw) in rows {
                 let Some(mut rec) =
                     crate::db::deserialize_json_row::<WorkflowRunRecord>("workflow_runs", &id, &raw)
                 else {
@@ -45,6 +50,9 @@ impl BlockingWriteDb {
                     .filter(|r| r.status == "skipped")
                     .count();
                 rec.id = id.clone();
+                if !sql_workflow_id.is_empty() {
+                    rec.workflow_id = sql_workflow_id;
+                }
                 rec.status = "interrupted".to_string();
                 rec.summary = format!(
                     "服务重启中断（已记录节点：成功 {} / 失败 {} / 跳过 {}）",

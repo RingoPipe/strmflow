@@ -332,6 +332,7 @@ async fn test_http_task_folder_mapping_local_mount_path_confinement() {
     base_task.strm_mode = StrmMode::Local;
     base_task.meta_download_source = MetaDownloadSource::LocalMount;
     base_task.meta_exts = ".txt;.nfo".into();
+    base_task.folder_mappings[0].local_mount_path = valid_mount_dir.to_string_lossy().to_string();
 
     // Seed a valid task so PUT /api/tasks/:id tests update an existing record.
     let seed_resp = app

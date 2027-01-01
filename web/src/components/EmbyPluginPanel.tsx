@@ -72,7 +72,7 @@ function EmbyPluginPanelContent({
   useSubPageTitle(TAB_LABELS[state.tab]);
 
   return (
-    <div className="space-y-5">
+    <div className="max-w-[1440px] mx-auto w-full space-y-5">
       <PageHeader
         title="媒体服务器"
         count={config.emby_servers.length}

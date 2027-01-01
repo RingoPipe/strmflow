@@ -29,7 +29,7 @@ export function OAuthStudioPanel({ activeJobs: activeJobsProp }: OAuthStudioPane
   if (!config) return null;
 
   return (
-    <div className="space-y-5 min-w-0 w-full max-w-full">
+    <div className="max-w-[1440px] mx-auto space-y-5 min-w-0 w-full">
       <PageHeader
         title="账号授权"
         count={accounts.length}

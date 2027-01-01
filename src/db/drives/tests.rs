@@ -714,9 +714,11 @@ fn test_delete_drive_cleans_dependent_tasks_approvals_and_returns_watch_target()
 
     assert_eq!(db.get_overview_counts().unwrap().pending_approvals, 3);
 
-    let cleared = db
-        .delete_drive("drv_del")
-        .unwrap()
+    let outcome = db.delete_drive("drv_del").unwrap();
+    assert_eq!(outcome.drive_name.as_deref(), Some("DeleteDrive"));
+    assert_eq!(outcome.deleted_task_names.len(), 2);
+    let cleared = outcome
+        .cleared_watch
         .expect("active watch channel metadata must be returned");
     assert_eq!(cleared.drive_id, "drv_del");
     assert_eq!(cleared.watch.account_id, "acc_watch_owner");
@@ -1019,7 +1021,10 @@ fn test_clear_drive_watch_channel_and_delete_drive_edge_cases() {
         .clear_drive_watch_channel("drv_missing")
         .unwrap()
         .is_none());
-    assert!(db.delete_drive("drv_missing").unwrap().is_none());
+    let missing_outcome = db.delete_drive("drv_missing").unwrap();
+    assert!(missing_outcome.drive_name.is_none());
+    assert!(missing_outcome.cleared_watch.is_none());
+    assert!(missing_outcome.deleted_task_names.is_empty());
 
     // Drive without watch returns cleared_watch = None.
     let drv_plain = sample_drive("drv_plain", "PlainDrive");
@@ -1100,6 +1105,7 @@ fn test_clear_drive_watch_channel_and_delete_drive_edge_cases() {
     let del_target = db
         .delete_drive("drv_bulk_del")
         .unwrap()
+        .cleared_watch
         .expect("watch target must be returned");
     assert_eq!(del_target.watch.account_id, "acc_ghost");
     assert!(del_target.account.is_none());

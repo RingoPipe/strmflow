@@ -72,6 +72,10 @@ pub(super) fn build_sync_coordinator(
     } else {
         coord = coord.with_log_filter_reloader(log_filter_reloader);
     }
+    let bridge_coord = coord.clone();
+    strmflow::logging::register_realtime_log_bridge(Arc::new(move |level, scope, message| {
+        bridge_coord.emit_bridged_tracing_log(level, scope, message);
+    }));
     coord
 }
 

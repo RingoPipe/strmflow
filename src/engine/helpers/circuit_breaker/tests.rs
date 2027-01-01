@@ -84,6 +84,15 @@ fn scan_requirement_handles_count_exceeded_nan_negative_and_overflow_bounds() {
         SyncCoordinator::circuit_breaker_scan_requirement(true, usize::MAX, 0.5, usize::MAX, 0),
         CircuitBreakerScanRequirement::Unbounded
     );
+    // Infinite ratios disable the ratio guard just like evaluate_circuit_breaker_with_window
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, f64::NEG_INFINITY, 60, 0),
+        CircuitBreakerScanRequirement::Bounded(61)
+    );
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, f64::INFINITY, 60, 0),
+        CircuitBreakerScanRequirement::Bounded(61)
+    );
 }
 
 #[test]

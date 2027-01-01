@@ -13,6 +13,7 @@ use crate::models::{
 use anyhow::{anyhow, Result};
 use chrono::Utc;
 use futures::stream::{self, StreamExt};
+use std::time::Instant;
 use uuid::Uuid;
 
 const RULE_EVAL_CONCURRENCY: usize = 6;
@@ -122,6 +123,7 @@ pub async fn run_media_migration_rule(
     rule_id: &str,
     dry_run: bool,
 ) -> Result<RuleEvalReport> {
+    let started = Instant::now();
     let mut rule = coord
         .db
         .get_media_migration_rule(rule_id)
@@ -140,6 +142,7 @@ pub async fn run_media_migration_rule(
         .ok_or_else(|| anyhow!("源网盘不存在: {}", src_task.drive_id))?;
 
     let scanned = scan_task_media_entries(coord, &cfg, &src_drive, &src_task, None).await?;
+    let scanned_count = scanned.len();
     let overrides = coord
         .db
         .list_media_series_overrides()
@@ -185,6 +188,14 @@ pub async fn run_media_migration_rule(
             rule.last_summary = "扫描完成，暂无符合归档条件的条目".to_string();
             let _ = coord.db.upsert_media_migration_rule(&rule).await;
         }
+        tracing::info!(
+            rule = %rule.name,
+            dry_run = dry_run,
+            scanned = scanned_count,
+            matched = report.matched_count,
+            latency_ms = started.elapsed().as_millis() as u64,
+            "自动归档规则评估完成"
+        );
         return Ok(report);
     }
 
@@ -213,5 +224,16 @@ pub async fn run_media_migration_rule(
             }
         }
     }
+    tracing::info!(
+        rule = %rule.name,
+        dry_run = dry_run,
+        scanned = scanned_count,
+        matched = report.matched_count,
+        executed = report.executed_count,
+        approval_batch = ?report.approval_batch_id,
+        errors = report.errors.len(),
+        latency_ms = started.elapsed().as_millis() as u64,
+        "自动归档规则执行完成"
+    );
     Ok(report)
 }

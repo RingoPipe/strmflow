@@ -40,6 +40,14 @@ where
                 else {
                     return Ok((resp, pending));
                 };
+                tracing::debug!(
+                    target = ?target,
+                    status = resp.status().as_u16(),
+                    attempt,
+                    max_attempts,
+                    delay_ms = %delay.as_millis(),
+                    "外部 HTTP 请求返回可重试状态码，退避重试"
+                );
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err(RetrySendError::Cancelled),
@@ -54,6 +62,14 @@ where
                     return Err(RetrySendError::Transport(err));
                 }
                 let delay = compute_backoff_delay(policy, attempt);
+                tracing::debug!(
+                    target = ?target,
+                    attempt,
+                    max_attempts,
+                    delay_ms = %delay.as_millis(),
+                    error = %err,
+                    "外部 HTTP 请求传输失败，退避重试"
+                );
                 if !cancel.sleep_cancellable(delay).await {
                     return Err(RetrySendError::Cancelled);
                 }
@@ -82,7 +98,14 @@ where
     let permit = dispatcher
         .circuit_breakers
         .acquire(target, &breaker_key, policy.breaker)
-        .map_err(|retry_after| RetrySendError::CircuitOpen { retry_after })?;
+        .map_err(|retry_after| {
+            tracing::warn!(
+                target = ?target,
+                retry_after_ms = %retry_after.as_millis(),
+                "外部集成熔断器开启，已短路请求"
+            );
+            RetrySendError::CircuitOpen { retry_after }
+        })?;
 
     let max_attempts = if permit.is_half_open() {
         1
@@ -131,6 +154,14 @@ where
                 }
                 let delay =
                     retry_after.unwrap_or_else(|| compute_backoff_delay(policy.retry, attempt));
+                tracing::debug!(
+                    target = ?target,
+                    status = status.as_u16(),
+                    attempt,
+                    max_attempts,
+                    delay_ms = %delay.as_millis(),
+                    "外部集成请求返回可重试状态码，退避重试"
+                );
                 if !cancel.sleep_cancellable(delay).await {
                     return Err(RetrySendError::Cancelled);
                 }
@@ -150,6 +181,14 @@ where
                     return Err(RetrySendError::Transport(err));
                 }
                 let delay = compute_backoff_delay(policy.retry, attempt);
+                tracing::debug!(
+                    target = ?target,
+                    attempt,
+                    max_attempts,
+                    delay_ms = %delay.as_millis(),
+                    error = %err,
+                    "外部集成请求网络异常，退避重试"
+                );
                 if !cancel.sleep_cancellable(delay).await {
                     return Err(RetrySendError::Cancelled);
                 }

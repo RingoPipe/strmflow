@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { drivesApi } from '../../../api/drives';
+import { getTasksSnapshot } from '../../../stores/appDomainsStore';
 import type { DriveRecord } from '../../../types/drives';
 import { getErrorMessage } from '../../../utils/error';
 import { runMutation } from '../../../utils/runMutation';
@@ -144,17 +145,30 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
     inFlightActionsRef.current.add(actionKey);
 
     try {
+      const boundTasks = getTasksSnapshot().filter((t) => t.drive_id === drive.drive_id);
+      const hasBoundTasks = boundTasks.length > 0;
+      const previewNames = boundTasks
+        .slice(0, 5)
+        .map((t) => `「${t.name || t.id}」`)
+        .join('、');
+      const taskSummary =
+        boundTasks.length > 5 ? `${previewNames} 等共 ${boundTasks.length} 个` : previewNames;
+      const message = hasBoundTasks
+        ? `移除网盘「${drive.drive_name}」将同时永久删除绑定的 ${boundTasks.length} 个同步任务（${taskSummary}）！\n\n若为更换新盘，请先编辑任务切换目标网盘，再删除旧盘。确认继续移除？`
+        : `确认移除网盘「${drive.drive_name}」？`;
+
       const confirmed = await confirmDialog({
         title: '移除网盘',
-        message: `确认移除网盘「${drive.drive_name}」？`,
-        confirmLabel: '确认移除',
+        message,
+        confirmLabel: hasBoundTasks ? '确认移除网盘与任务' : '确认移除',
+        danger: hasBoundTasks,
       });
       if (!confirmed || !isMountedRef.current) {
         return;
       }
       await runMutation(async () => {
         await drivesApi.deleteDrive(drive.drive_id);
-        await onRefreshAll(['accounts']);
+        await onRefreshAll(hasBoundTasks ? ['accounts', 'tasks', 'approvals'] : ['accounts']);
       }, notify);
     } finally {
       inFlightActionsRef.current.delete(actionKey);

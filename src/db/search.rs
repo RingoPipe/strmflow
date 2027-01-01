@@ -10,6 +10,13 @@ const SUB_EXTS: &[&str] = &[".ass", ".srt", ".ssa", ".sup", ".sub", ".vtt"];
 const IMG_EXTS: &[&str] = &[".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
 const META_EXTS: &[&str] = &[".nfo", ".xml", ".json", ".txt"];
 
+/// Upper bound on raw keyword byte length so escaped `LIKE` patterns stay well below
+/// SQLite's default `SQLITE_MAX_LIKE_PATTERN_LENGTH` (50,000 bytes).
+const MAX_SEARCH_KEYWORD_BYTES: usize = 4096;
+/// Upper bound on FTS5 trigram query character length to prevent excessive trigram expansion.
+const MAX_FTS5_KEYWORD_CHARS: usize = 256;
+const FTS5_BROAD_MATCH_THRESHOLD: i64 = 2000;
+
 impl BlockingReadDb {
     fn escape_fts5_trigram_query(kw: &str) -> String {
         format!("\"{}\"", kw.replace('"', "\"\""))
@@ -40,6 +47,99 @@ impl BlockingReadDb {
         })
     }
 
+    fn query_drive_nodes_like(
+        conn: &rusqlite::Connection,
+        drive_id: &str,
+        pattern: &str,
+        dir_only: bool,
+        fetch_cap: i64,
+    ) -> Result<Vec<CloudNode>> {
+        let sql = if dir_only {
+            "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+             FROM gd_nodes
+             WHERE drive_id = ?1 AND id != ?1 AND trashed = 0 AND is_dir = 1
+               AND name LIKE ?2 ESCAPE '\\'
+             ORDER BY is_dir DESC, name ASC
+             LIMIT ?3"
+        } else {
+            "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+             FROM gd_nodes
+             WHERE drive_id = ?1 AND id != ?1 AND trashed = 0
+               AND name LIKE ?2 ESCAPE '\\'
+             ORDER BY is_dir DESC, name ASC
+             LIMIT ?3"
+        };
+        let mut stmt = conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(
+            params![drive_id, pattern, fetch_cap],
+            super::nodes::map_cloud_node_row,
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    fn try_query_drive_nodes_fts5(
+        conn: &rusqlite::Connection,
+        drive_id: &str,
+        kw: &str,
+        pattern: &str,
+        fetch_cap: i64,
+    ) -> Option<Vec<CloudNode>> {
+        let candidate = Self::escape_fts5_trigram_query(kw);
+        let probe_res = conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM gd_nodes_fts WHERE name MATCH ?1 LIMIT 1 OFFSET ?2)",
+            )
+            .and_then(|mut probe_stmt| {
+                probe_stmt.query_row(params![&candidate, FTS5_BROAD_MATCH_THRESHOLD], |r| {
+                    r.get::<_, i64>(0)
+                })
+            });
+        let is_broad = match probe_res {
+            Ok(flag) => flag != 0,
+            Err(err) => {
+                tracing::warn!(
+                    drive_id = drive_id,
+                    error = %err,
+                    "FTS5 search probe failed; falling back to LIKE scan"
+                );
+                return None;
+            }
+        };
+        if is_broad {
+            return None;
+        }
+
+        let sql = "SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
+                          g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+                   FROM gd_nodes_fts f
+                   CROSS JOIN gd_nodes g ON g.rowid = f.rowid
+                   WHERE f.name MATCH ?1
+                     AND g.drive_id = ?2 AND g.id != ?2 AND g.trashed = 0
+                     AND g.name LIKE ?3 ESCAPE '\\'
+                   ORDER BY g.is_dir DESC, g.name ASC
+                   LIMIT ?4";
+        let query_res = conn.prepare_cached(sql).and_then(|mut stmt| {
+            let rows = stmt.query_map(
+                params![candidate, drive_id, pattern, fetch_cap],
+                super::nodes::map_cloud_node_row,
+            )?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+        });
+        match query_res {
+            Ok(nodes) => Some(nodes),
+            Err(err) => {
+                tracing::warn!(
+                    drive_id = drive_id,
+                    error = %err,
+                    "FTS5 search query failed; falling back to LIKE scan"
+                );
+                None
+            }
+        }
+    }
+
     /// Fast indexed search across `gd_nodes` inside a drive.
     /// `kind_filter`: "all" | "dir" | "video" | "subtitle" | "meta" | "image"
     pub fn search_drive_nodes(
@@ -49,8 +149,11 @@ impl BlockingReadDb {
         kind_filter: &str,
         limit: usize,
     ) -> Result<Vec<(CloudNode, String)>> {
+        if drive_id.trim().is_empty() {
+            return Ok(Vec::new());
+        }
         let kw = keyword.trim();
-        if kw.is_empty() {
+        if kw.is_empty() || kw.len() > MAX_SEARCH_KEYWORD_BYTES {
             return Ok(Vec::new());
         }
         let pattern = Self::escape_like_pattern(kw);
@@ -60,73 +163,24 @@ impl BlockingReadDb {
         let fetch_cap = if kind_filter == "all" || kind_filter.is_empty() || dir_only {
             cap
         } else {
-            (cap * 4).min(2000)
+            cap.saturating_mul(4).min(2000)
         };
-        const FTS5_BROAD_MATCH_THRESHOLD: i64 = 2000;
+        let kw_chars = kw.chars().count();
         let use_fts5 = self.inner.fts5_trigram_enabled
             && !dir_only
-            && kw.chars().count() >= 3
-            && !kw.contains('\0');
+            && (3..=MAX_FTS5_KEYWORD_CHARS).contains(&kw_chars)
+            && !kw.chars().any(|c| c == '\0' || c.is_control());
 
         let conn = self.read_conn()?;
-        let fts_query = if use_fts5 {
-            let candidate = Self::escape_fts5_trigram_query(kw);
-            let mut probe_stmt = conn.prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM gd_nodes_fts WHERE name MATCH ?1 LIMIT 1 OFFSET ?2)",
-            )?;
-            let is_broad: bool =
-                probe_stmt.query_row(params![&candidate, FTS5_BROAD_MATCH_THRESHOLD], |r| {
-                    r.get::<_, i64>(0)
-                })? != 0;
-            if is_broad {
-                None
-            } else {
-                Some(candidate)
+        let nodes = if use_fts5 {
+            match Self::try_query_drive_nodes_fts5(&conn, drive_id, kw, &pattern, fetch_cap) {
+                Some(nodes) => nodes,
+                None => {
+                    Self::query_drive_nodes_like(&conn, drive_id, &pattern, dir_only, fetch_cap)?
+                }
             }
         } else {
-            None
-        };
-
-        let nodes: Vec<CloudNode> = if let Some(fts_query) = fts_query {
-            let sql = "SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
-                              g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
-                       FROM gd_nodes_fts f
-                       CROSS JOIN gd_nodes g ON g.rowid = f.rowid
-                       WHERE f.name MATCH ?1
-                         AND g.drive_id = ?2 AND g.id != ?2 AND g.trashed = 0
-                         AND g.name LIKE ?3 ESCAPE '\\'
-                       ORDER BY g.is_dir DESC, g.name ASC
-                       LIMIT ?4";
-            let mut stmt = conn.prepare_cached(sql)?;
-            let rows = stmt.query_map(
-                params![fts_query, drive_id, pattern, fetch_cap],
-                super::nodes::map_cloud_node_row,
-            )?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()?
-        } else {
-            let sql = if dir_only {
-                "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
-                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-                 FROM gd_nodes
-                 WHERE drive_id = ?1 AND id != ?1 AND trashed = 0 AND is_dir = 1
-                   AND name LIKE ?2 ESCAPE '\\'
-                 ORDER BY is_dir DESC, name ASC
-                 LIMIT ?3"
-            } else {
-                "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
-                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-                 FROM gd_nodes
-                 WHERE drive_id = ?1 AND id != ?1 AND trashed = 0
-                   AND name LIKE ?2 ESCAPE '\\'
-                 ORDER BY is_dir DESC, name ASC
-                 LIMIT ?3"
-            };
-            let mut stmt = conn.prepare_cached(sql)?;
-            let rows = stmt.query_map(
-                params![drive_id, pattern, fetch_cap],
-                super::nodes::map_cloud_node_row,
-            )?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()?
+            Self::query_drive_nodes_like(&conn, drive_id, &pattern, dir_only, fetch_cap)?
         };
 
         let mut matched: Vec<CloudNode> = Vec::with_capacity(nodes.len().min(cap_usize));
@@ -430,5 +484,71 @@ mod tests {
             .search_drive_nodes("drv_esc", "100%_", "subtitle", 10)
             .expect("empty filtered search");
         assert!(empty_res.is_empty());
+    }
+
+    #[test]
+    fn search_drive_nodes_handles_oversized_control_chars_empty_drive_and_fts5_fallback() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db = Database::open(&tmp.path().join("search_harden.db")).expect("open db");
+        let drive = sample_drive("drv_hard", "HardDrive");
+        db.blocking().upsert_drive(&drive).expect("upsert drive");
+
+        let long_token = "L".repeat(MAX_FTS5_KEYWORD_CHARS + 20);
+        let long_name = format!("{long_token}.mkv");
+        db.blocking()
+            .replace_drive_tree(
+                &drive,
+                &[
+                    sample_node("f_long", "drv_hard", "drv_hard", &long_name, false),
+                    sample_node("f_ctrl", "drv_hard", "drv_hard", "Line1\nLine2.mkv", false),
+                    sample_node(
+                        "f_fallback",
+                        "drv_hard",
+                        "drv_hard",
+                        "FallbackTarget.mkv",
+                        false,
+                    ),
+                ],
+            )
+            .expect("replace drive tree");
+
+        let read = db.blocking();
+        assert!(read
+            .search_drive_nodes("   ", "Fallback", "all", 10)
+            .expect("empty drive_id")
+            .is_empty());
+
+        // Oversized keyword (> MAX_SEARCH_KEYWORD_BYTES) must return empty without SQLite LIKE errors.
+        let huge_kw = "%".repeat(MAX_SEARCH_KEYWORD_BYTES + 1);
+        assert!(read
+            .search_drive_nodes("drv_hard", &huge_kw, "all", 10)
+            .expect("oversized keyword")
+            .is_empty());
+
+        // Keywords longer than MAX_FTS5_KEYWORD_CHARS bypass FTS5 and still match via LIKE.
+        let long_res = read
+            .search_drive_nodes("drv_hard", &long_token, "video", 10)
+            .expect("long keyword like fallback");
+        assert_eq!(long_res.len(), 1);
+        assert_eq!(long_res[0].0.id, "f_long");
+
+        // Control characters bypass FTS5 cleanly and match via LIKE.
+        let ctrl_res = read
+            .search_drive_nodes("drv_hard", "Line1\nLine2", "video", 10)
+            .expect("control char search");
+        assert_eq!(ctrl_res.len(), 1);
+        assert_eq!(ctrl_res[0].0.id, "f_ctrl");
+
+        // Dropping gd_nodes_fts simulates an FTS5 failure; search must fall back to LIKE cleanly.
+        {
+            let conn = db.lock_writer_raw();
+            conn.execute_batch("DROP TABLE IF EXISTS gd_nodes_fts;")
+                .expect("drop fts table");
+        }
+        let fallback_res = read
+            .search_drive_nodes("drv_hard", "FallbackTarget", "video", 10)
+            .expect("fts5 failure fallback to like");
+        assert_eq!(fallback_res.len(), 1);
+        assert_eq!(fallback_res[0].0.id, "f_fallback");
     }
 }

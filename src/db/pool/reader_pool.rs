@@ -118,21 +118,27 @@ impl DerefMut for ReaderGuard<'_> {
 impl Drop for ReaderGuard<'_> {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            let dropped_conn = {
+            let closing_conn = {
                 let mut guard = self.pool.state.lock();
-                guard.checked_out = guard.checked_out.saturating_sub(1);
                 if guard.closing {
-                    if guard.checked_out == 0 {
-                        self.pool.drained.notify_all();
-                    }
+                    // Keep checked_out incremented until the SQLite connection is actually
+                    // closed outside the mutex so close_and_drain cannot return early.
                     Some(conn)
                 } else {
+                    guard.checked_out = guard.checked_out.saturating_sub(1);
                     guard.conns.push(conn);
                     self.pool.available.notify_one();
                     None
                 }
             };
-            drop(dropped_conn);
+            if let Some(conn) = closing_conn {
+                drop(conn);
+                let mut guard = self.pool.state.lock();
+                guard.checked_out = guard.checked_out.saturating_sub(1);
+                if guard.checked_out == 0 {
+                    self.pool.drained.notify_all();
+                }
+            }
             if self.track_active {
                 crate::metrics::dec_sqlite_active_readers();
             }

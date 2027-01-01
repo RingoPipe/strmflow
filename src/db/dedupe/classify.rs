@@ -34,12 +34,13 @@ pub(super) fn classify_duplicate_groups(
             continue;
         }
         let (conflict_kind, prio) = if is_dir {
-            summary.duplicate_dir_groups += 1;
+            summary.duplicate_dir_groups = summary.duplicate_dir_groups.saturating_add(1);
             ("dir_duplicate", 0u8)
         } else {
             let has_zero = members.iter().any(DuplicateMemberRow::is_zero_byte);
             if has_zero {
-                summary.duplicate_file_zero_groups += 1;
+                summary.duplicate_file_zero_groups =
+                    summary.duplicate_file_zero_groups.saturating_add(1);
                 ("file_has_zero_byte", 2u8)
             } else {
                 let first_size = members[0].size;
@@ -54,10 +55,12 @@ pub(super) fn classify_duplicate_groups(
                         .iter()
                         .all(|n| n.md5_checksum.is_empty() || n.md5_checksum == first_md5);
                 if same_size && same_md5 {
-                    summary.duplicate_file_identical_groups += 1;
+                    summary.duplicate_file_identical_groups =
+                        summary.duplicate_file_identical_groups.saturating_add(1);
                     ("file_identical", 3u8)
                 } else {
-                    summary.duplicate_file_mismatch_groups += 1;
+                    summary.duplicate_file_mismatch_groups =
+                        summary.duplicate_file_mismatch_groups.saturating_add(1);
                     ("file_size_mismatch", 1u8)
                 }
             }

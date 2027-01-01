@@ -91,7 +91,7 @@ impl StagedTreeOverlay {
                     self.resolved_children
                         .entry(parent_id)
                         .or_default()
-                        .push(nid);
+                        .insert(nid);
                 }
                 Ok(Some(acc))
             }

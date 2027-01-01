@@ -62,8 +62,9 @@ fn attach_imported_accounts_to_pool(
 ) -> Result<Option<String>> {
     if !pool_id.is_empty() {
         if let Some(mut pool) = load_pool_in_tx(tx, pool_id)? {
+            let mut existing_ids: HashSet<String> = pool.account_ids.iter().cloned().collect();
             for aid in added_ids {
-                if !pool.account_ids.contains(aid) {
+                if existing_ids.insert(aid.clone()) {
                     pool.account_ids.push(aid.clone());
                 }
             }

@@ -6,7 +6,7 @@ import {
   useSseStatus,
   type DisplayLogEvent,
 } from '../../../stores/sseLogStore';
-import { filterLiveLogs } from '../logsCenterHelpers';
+import { collectActiveLogScopes, filterLiveLogs } from '../logsCenterHelpers';
 import { useLiveLogsVirtualScroll } from '../useLiveLogsVirtualScroll';
 
 export function useLiveLogsState() {
@@ -14,6 +14,7 @@ export function useLiveLogsState() {
   const arrivalCount = useSseLogArrivalCount();
   const sseStatus = useSseStatus();
   const [level, setLevel] = useState('ALL');
+  const [scope, setScope] = useState('ALL');
   const [keyword, setKeyword] = useState('');
   const [newestFirst, setNewestFirst] = useState(true);
   const [autoScrollLock, setAutoScrollLock] = useState(false);
@@ -35,9 +36,11 @@ export function useLiveLogsState() {
 
   const pausedDelta = paused ? Math.max(0, arrivalCount - pausedAtCount) : 0;
 
+  const availableScopes = useMemo(() => collectActiveLogScopes(frozen), [frozen]);
+
   const filteredLogs = useMemo(
-    () => filterLiveLogs(frozen, level, keyword, newestFirst),
-    [frozen, level, keyword, newestFirst]
+    () => filterLiveLogs(frozen, level, keyword, newestFirst, scope),
+    [frozen, level, keyword, newestFirst, scope]
   );
 
   const handleUnlockAutoScroll = useCallback(() => {
@@ -88,6 +91,8 @@ export function useLiveLogsState() {
   return {
     sseStatus,
     level,
+    scope,
+    availableScopes,
     keyword,
     newestFirst,
     autoScrollLock,
@@ -98,6 +103,7 @@ export function useLiveLogsState() {
     rowVirtualizer,
     handleScroll,
     setLevel,
+    setScope,
     setKeyword,
     handleToggleSortOrder,
     handleToggleAutoScrollLock,

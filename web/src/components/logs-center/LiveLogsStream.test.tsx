@@ -1,5 +1,6 @@
 import { createRef } from 'react';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { Virtualizer } from '@tanstack/react-virtual';
 import { describe, expect, it, vi } from 'vitest';
 import type { DisplayLogEvent } from '../../stores/sseLogStore';
@@ -17,7 +18,9 @@ function makeLog(id: number): DisplayLogEvent {
 }
 
 describe('LiveLogsStream', () => {
-  it('renders valid virtual rows and skips stale out-of-bounds virtual indices', () => {
+  it('renders valid virtual rows and skips stale out-of-bounds virtual indices', async () => {
+    const user = userEvent.setup();
+    const onSelectScope = vi.fn();
     const scrollContainerRef = createRef<HTMLDivElement>();
     const rowVirtualizer = {
       getTotalSize: () => 88,
@@ -36,6 +39,8 @@ describe('LiveLogsStream', () => {
         scrollContainerRef={scrollContainerRef}
         rowVirtualizer={rowVirtualizer}
         onScroll={vi.fn()}
+        activeScope="sync"
+        onSelectScope={onSelectScope}
       />
     );
 
@@ -45,5 +50,10 @@ describe('LiveLogsStream', () => {
       'aria-live',
       'polite'
     );
+
+    const scopeBtn = screen.getByRole('button', { name: '[sync]' });
+    expect(scopeBtn).toHaveAttribute('aria-pressed', 'true');
+    await user.click(scopeBtn);
+    expect(onSelectScope).toHaveBeenCalledWith('sync');
   });
 });

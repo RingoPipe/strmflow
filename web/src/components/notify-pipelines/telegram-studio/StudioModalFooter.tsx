@@ -54,7 +54,7 @@ export function StudioModalFooter({
             type="button"
             disabled={isBusy}
             onClick={onOpenSaveAsBar}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary disabled:opacity-50 transition-colors"
+            className={btnSecondaryCls}
           >
             <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
             另存为模板
@@ -64,7 +64,7 @@ export function StudioModalFooter({
           type="button"
           disabled={isBusy}
           onClick={onResetCurrent}
-          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-muted hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50 transition-colors"
+          className="inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] rounded-lg px-3 text-[13px] leading-none font-medium text-ink-muted hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-50 transition-colors shrink-0"
         >
           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           恢复预设
