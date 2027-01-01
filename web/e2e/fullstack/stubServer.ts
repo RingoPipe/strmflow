@@ -51,6 +51,21 @@ export interface RecordedEmbyUpdate {
   updateType?: string;
 }
 
+export interface StubOpenListEntry {
+  name: string;
+  size?: number;
+  is_dir: boolean;
+  modified?: string;
+  md5?: string;
+}
+
+export interface StubEmbyLibraryItem {
+  Id: string;
+  Name: string;
+  Path: string;
+  Type?: string;
+}
+
 export interface RecordedRequest {
   method: string;
   pathname: string;
@@ -74,6 +89,12 @@ export interface UpstreamStubServer {
   stageDriveChanges(changes: StubDriveChange[]): void;
   setGitHubRelease(release: StubGitHubRelease): void;
   setEmbyVirtualFolders(locations: string[]): void;
+  setEmbyItems(items: StubEmbyLibraryItem[]): void;
+  setOpenListTree(
+    tree: Record<string, StubOpenListEntry[]>,
+    opts?: { version?: string; requiredToken?: string }
+  ): void;
+  setProbeStatus(pathname: string, status: number): void;
   close(): Promise<void>;
 }
 
@@ -116,6 +137,11 @@ export async function startUpstreamStubServer(): Promise<UpstreamStubServer> {
   let currentChangeToken = 1;
   let nextCreatedId = 1;
   let embyLocations = ['/media/strm'];
+  let embyItems: StubEmbyLibraryItem[] = [];
+  let openListTree: Record<string, StubOpenListEntry[]> = {};
+  let openListVersion = 'v3.42.0';
+  let openListRequiredToken = '';
+  const probeStatuses = new Map<string, number>();
 
   let githubRelease: StubGitHubRelease = {
     tagName: 'v9.9.9',
@@ -361,12 +387,70 @@ export async function startUpstreamStubServer(): Promise<UpstreamStubServer> {
         }
       }
 
-      // Emby stub endpoints (Rust client uses /emby/... prefix)
-      const embyPath = url.pathname.startsWith('/emby/') ? url.pathname.slice(5) : url.pathname;
+      // OpenList / Alist stub endpoints
+      if (method === 'GET' && url.pathname === '/api/public/settings') {
+        sendJson(res, 200, {
+          code: 200,
+          message: 'success',
+          data: { version: openListVersion, site_title: 'Stub OpenList' },
+        });
+        return;
+      }
+
+      if (method === 'POST' && url.pathname === '/api/fs/list') {
+        if (
+          openListRequiredToken &&
+          (req.headers.authorization || '').trim() !== openListRequiredToken
+        ) {
+          sendJson(res, 200, {
+            code: 401,
+            message: 'token is invalidated',
+            data: null,
+          });
+          return;
+        }
+        const payload = body ? (JSON.parse(body) as { path?: string }) : {};
+        const rawPath = (payload.path || '/').trim();
+        const normalizedPath =
+          rawPath === '' || rawPath === '/' ? '/' : rawPath.replace(/\/+$/, '');
+        const entries = openListTree[normalizedPath] || [];
+        sendJson(res, 200, {
+          code: 200,
+          message: 'success',
+          data: {
+            content: entries.map((e) => ({
+              name: e.name,
+              size: e.size ?? 0,
+              is_dir: e.is_dir,
+              modified: e.modified ?? '2026-12-20T00:00:00Z',
+              hash_info: e.md5 ? { md5: e.md5 } : null,
+            })),
+            total: entries.length,
+          },
+        });
+        return;
+      }
+
+      // HTTP HEAD/GET probe stub for 302 link auditing
+      if ((method === 'HEAD' || method === 'GET') && probeStatuses.has(url.pathname)) {
+        const status = probeStatuses.get(url.pathname) ?? 200;
+        res.writeHead(status, { 'content-length': '0' });
+        res.end();
+        return;
+      }
+
+      // Emby / Jellyfin stub endpoints (Emby uses /emby/..., Jellyfin uses /... or /jellyfin/...)
+      const embyPath = url.pathname.startsWith('/emby/')
+        ? url.pathname.slice(5)
+        : url.pathname.startsWith('/jellyfin/')
+          ? url.pathname.slice(9)
+          : url.pathname;
       if (method === 'GET' && embyPath === '/System/Info') {
         sendJson(res, 200, {
-          ServerName: 'Stub Emby Server',
-          Version: '4.8.10.0',
+          ServerName: url.pathname.startsWith('/jellyfin/')
+            ? 'Stub Jellyfin Server'
+            : 'Stub Emby Server',
+          Version: url.pathname.startsWith('/jellyfin/') ? '10.10.3' : '4.8.10.0',
           OperatingSystem: 'Linux',
         });
         return;
@@ -399,7 +483,13 @@ export async function startUpstreamStubServer(): Promise<UpstreamStubServer> {
       }
 
       if (method === 'GET' && embyPath === '/Items') {
-        sendJson(res, 200, { Items: [], TotalRecordCount: 0 });
+        const startIdx = Math.max(0, Number.parseInt(query.StartIndex || '0', 10) || 0);
+        const limit = Math.max(1, Number.parseInt(query.Limit || '500', 10) || 500);
+        const sliced = embyItems.slice(startIdx, startIdx + limit).map((item) => ({
+          Type: 'Movie',
+          ...item,
+        }));
+        sendJson(res, 200, { Items: sliced, TotalRecordCount: embyItems.length });
         return;
       }
 
@@ -533,6 +623,19 @@ export async function startUpstreamStubServer(): Promise<UpstreamStubServer> {
     },
     setEmbyVirtualFolders(locations) {
       embyLocations = locations;
+    },
+    setEmbyItems(items) {
+      embyItems = items;
+    },
+    setOpenListTree(tree, opts) {
+      openListTree = tree;
+      if (opts?.version) {
+        openListVersion = opts.version;
+      }
+      openListRequiredToken = opts?.requiredToken ?? '';
+    },
+    setProbeStatus(pathname, status) {
+      probeStatuses.set(pathname, status);
     },
     close() {
       if (closePromise) {
