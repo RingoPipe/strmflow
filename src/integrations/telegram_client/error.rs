@@ -75,20 +75,42 @@ pub(super) fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap, body:
     3
 }
 
+fn redact_url_userinfo(raw: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(https?|socks5h?)://[^/\s@]+@").expect("valid url userinfo regex")
+    });
+    re.replace_all(raw, "$1://***@").into_owned()
+}
+
+fn redact_bot_url_segments(raw: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"/bot[A-Za-z0-9_%:-]{6,}").expect("valid telegram bot url segment regex")
+    });
+    re.replace_all(raw, "/bot***").into_owned()
+}
+
 pub(super) fn redact_bot_token(raw: &str, token: &str) -> String {
     let trimmed = token.trim();
-    if trimmed.is_empty() {
-        return raw.to_string();
+    let mut redacted = raw.to_string();
+    if !trimmed.is_empty() {
+        redacted = redacted.replace(trimmed, "***");
+        if trimmed.contains(':') {
+            let encoded_upper = trimmed.replace(':', "%3A");
+            let encoded_lower = trimmed.replace(':', "%3a");
+            redacted = redacted
+                .replace(&encoded_upper, "***")
+                .replace(&encoded_lower, "***");
+        }
+        let form_encoded: String =
+            url::form_urlencoded::byte_serialize(trimmed.as_bytes()).collect();
+        if !form_encoded.is_empty() && form_encoded != trimmed {
+            redacted = redacted.replace(&form_encoded, "***");
+        }
     }
-    let mut redacted = raw.replace(trimmed, "***");
-    if trimmed.contains(':') {
-        let encoded_upper = trimmed.replace(':', "%3A");
-        let encoded_lower = trimmed.replace(':', "%3a");
-        redacted = redacted
-            .replace(&encoded_upper, "***")
-            .replace(&encoded_lower, "***");
-    }
-    redacted
+    let redacted = redact_bot_url_segments(&redacted);
+    redact_url_userinfo(&redacted)
 }
 
 pub(super) fn classify_telegram_http_failure(
@@ -187,4 +209,29 @@ pub(super) async fn handle_telegram_response(
         "Telegram API returned non-success status"
     );
     Err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_bot_token_masks_tokens_bot_urls_and_proxy_credentials() {
+        let token = "123456:ABC-DEF_secret+val";
+        let raw = "POST https://proxy_user:proxy_pass@proxy.local:8080 -> https://api.telegram.org/bot123456:ABC-DEF_secret+val/sendMessage failed via socks5h://alice:s3cr3t@10.0.0.1:1080";
+        let masked = redact_bot_token(raw, token);
+        assert!(!masked.contains(token));
+        assert!(!masked.contains("proxy_user"));
+        assert!(!masked.contains("proxy_pass"));
+        assert!(!masked.contains("alice:s3cr3t"));
+        assert!(masked.contains("https://***@proxy.local:8080"));
+        assert!(masked.contains("socks5h://***@10.0.0.1:1080"));
+        assert!(masked.contains("/bot***/sendMessage"));
+
+        // Generic /bot<token>/ redaction even when token argument is empty or different.
+        let other = "error calling https://api.telegram.org/bot987654:XYZ_OTHER_TOKEN/sendPhoto";
+        let masked_other = redact_bot_token(other, "");
+        assert!(!masked_other.contains("987654:XYZ_OTHER_TOKEN"));
+        assert!(masked_other.contains("/bot***/sendPhoto"));
+    }
 }

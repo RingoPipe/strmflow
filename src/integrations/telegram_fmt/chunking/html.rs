@@ -33,6 +33,14 @@ fn find_initial_split_point(remaining: &str, budget: usize) -> usize {
     match last_newline_byte {
         Some(nl) if nl >= last_safe_byte / 2 => nl,
         _ if last_safe_byte > 0 => last_safe_byte,
+        _ if in_tag => remaining
+            .find('>')
+            .map(|idx| idx + 1)
+            .unwrap_or(remaining.len()),
+        _ if in_entity => remaining
+            .find(';')
+            .map(|idx| idx + 1)
+            .unwrap_or(remaining.len()),
         _ => remaining
             .char_indices()
             .nth(budget.min(remaining.chars().count()))
@@ -148,8 +156,10 @@ pub(crate) fn split_telegram_html_chunks(
         }
 
         let piece = remaining[..split_at].trim_end();
-        let chunk = format!("{}{}{}", prefix, piece, suffix);
-        chunks.push(chunk);
+        if !piece.is_empty() {
+            let chunk = format!("{}{}{}", prefix, piece, suffix);
+            chunks.push(chunk);
+        }
         active_stack = next_stack;
         remaining = remaining[split_at..].trim_start_matches('\n');
     }

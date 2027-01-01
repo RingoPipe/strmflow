@@ -26,6 +26,9 @@ pub(super) async fn get_wechat_access_token(
     policy: RetryPolicy,
     cancel: &mut CancelSignal<'_>,
 ) -> Result<String> {
+    if cancel.is_cancelled() {
+        bail!("企微推送已取消");
+    }
     let key = WeChatTokenKey {
         proxy: proxy.to_string(),
         corpid: corpid.to_string(),
@@ -36,9 +39,6 @@ pub(super) async fn get_wechat_access_token(
 
     if let Some(token) = cache::read_cached_wechat_token(dispatcher, &key, failed_token) {
         return Ok(token);
-    }
-    if cancel.is_cancelled() {
-        bail!("企微推送已取消");
     }
     let key_lock = cache::get_wechat_token_lock(dispatcher, &key);
     let _flight_guard = tokio::select! {

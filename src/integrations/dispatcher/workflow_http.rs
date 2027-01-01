@@ -6,6 +6,31 @@ use crate::integrations::http;
 
 const DEFAULT_WORKFLOW_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
+fn redact_workflow_http_error(raw: &str, headers: &[(&str, &str)]) -> String {
+    static RE_USERINFO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE_USERINFO.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(https?|socks5h?)://[^/\s@]+@").expect("valid url userinfo regex")
+    });
+    let mut redacted = re.replace_all(raw, "$1://***@").into_owned();
+    for &(name, val) in headers {
+        let lower = name.trim().to_ascii_lowercase();
+        if !(lower.contains("auth")
+            || lower.contains("token")
+            || lower.contains("secret")
+            || lower.contains("key")
+            || lower.contains("cookie")
+            || lower.contains("pass"))
+        {
+            continue;
+        }
+        let secret = val.trim();
+        if secret.len() >= 4 {
+            redacted = redacted.replace(secret, "[REDACTED]");
+        }
+    }
+    redacted
+}
+
 impl IntegrationDispatcher {
     pub async fn send_workflow_http_request(
         &self,
@@ -54,13 +79,14 @@ impl IntegrationDispatcher {
             res = http::send_measured_deferred(http::IntegrationTarget::WorkflowHttp, req) => res,
         };
         let (resp, mut pending_metric) = send_res.map_err(|e| {
-            let sanitized = e.without_url();
+            let e = e.without_url();
+            let sanitized = redact_workflow_http_error(&e.to_string(), headers);
             tracing::warn!(
                 method = %method,
                 error = %sanitized,
                 "Workflow HTTP request failed"
             );
-            sanitized
+            anyhow::Error::new(e).context(sanitized)
         })?;
         let status = resp.status();
         let read_res = tokio::select! {
@@ -79,14 +105,15 @@ impl IntegrationDispatcher {
                 if let Some(m) = pending_metric.take() {
                     m.record(http::classify_reqwest_error(&e));
                 }
-                let sanitized = e.without_url();
+                let e = e.without_url();
+                let sanitized = redact_workflow_http_error(&e.to_string(), headers);
                 tracing::warn!(
                     method = %method,
                     status = status.as_u16(),
                     error = %sanitized,
                     "Workflow HTTP response body read failed"
                 );
-                return Err(sanitized.into());
+                return Err(anyhow::Error::new(e).context(sanitized));
             }
         };
         Ok((status, text))

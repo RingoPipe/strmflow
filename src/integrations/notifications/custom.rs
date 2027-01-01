@@ -26,6 +26,45 @@ pub(crate) fn escape_json_template_value(raw: &str) -> String {
     }
 }
 
+fn is_sensitive_header_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.contains("auth")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("key")
+        || lower.contains("cookie")
+        || lower.contains("pass")
+}
+
+pub(crate) fn redact_custom_notify_secrets(
+    raw: &str,
+    headers: &std::collections::HashMap<String, String>,
+) -> String {
+    static RE_USERINFO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re_userinfo = RE_USERINFO.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(https?|socks5h?)://[^/\s@]+@").expect("valid url userinfo regex")
+    });
+    let mut redacted = re_userinfo.replace_all(raw, "$1://***@").into_owned();
+    for (name, val) in headers {
+        if !is_sensitive_header_name(name) {
+            continue;
+        }
+        let secret = val.trim();
+        if secret.len() >= 4 {
+            redacted = redacted.replace(secret, "[REDACTED]");
+            if let Some(bearer) = secret
+                .strip_prefix("Bearer ")
+                .or_else(|| secret.strip_prefix("bearer "))
+                .map(str::trim)
+                .filter(|s| s.len() >= 4)
+            {
+                redacted = redacted.replace(bearer, "[REDACTED]");
+            }
+        }
+    }
+    redacted
+}
+
 pub(crate) async fn send_custom_notify(
     dispatcher: &IntegrationDispatcher,
     cm: &CustomMessageNotifyConfig,
@@ -80,13 +119,13 @@ pub(crate) async fn send_custom_notify(
         res = send_measured(IntegrationTarget::CustomNotify, req) => res,
     };
     let r = send_res.map_err(|e| {
-        let safe_err = e.without_url();
+        let safe_err = redact_custom_notify_secrets(&e.without_url().to_string(), &cm.headers);
         tracing::warn!(
             channel_name = %cm.name,
             error = %safe_err,
             "Custom notify request failed"
         );
-        safe_err
+        anyhow::anyhow!("{}", safe_err)
     })?;
     let status = r.status();
     if !status.is_success() {
@@ -95,10 +134,11 @@ pub(crate) async fn send_custom_notify(
             _ = cancel.cancelled() => bail!("自定义通知「{}」推送已取消", cm.name),
             res = read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES) => res.unwrap_or_default(),
         };
+        let safe_body = redact_custom_notify_secrets(&body, &cm.headers);
         tracing::warn!(
             channel_name = %cm.name,
             status = status.as_u16(),
-            body_snippet = %truncate_body_for_log(&body, 256),
+            body_snippet = %truncate_body_for_log(&safe_body, 256),
             "Custom notify returned non-success status"
         );
         bail!(
@@ -113,4 +153,28 @@ pub(crate) async fn send_custom_notify(
         _ = drain_and_discard(r, MAX_DRAIN_BYTES) => {}
     }
     Ok(format!("{} 推送成功", cm.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_custom_notify_secrets_masks_headers_and_proxy_userinfo() {
+        let headers = std::collections::HashMap::from([
+            (
+                "Authorization".to_string(),
+                "Bearer super_secret_jwt_123".to_string(),
+            ),
+            ("X-Api-Key".to_string(), "api_key_xyz".to_string()),
+            ("X-Trace".to_string(), "public-trace".to_string()),
+        ]);
+        let raw = "proxy https://admin:pw123@proxy.local failed: rejected super_secret_jwt_123 and api_key_xyz (public-trace)";
+        let masked = redact_custom_notify_secrets(raw, &headers);
+        assert!(!masked.contains("admin:pw123"));
+        assert!(!masked.contains("super_secret_jwt_123"));
+        assert!(!masked.contains("api_key_xyz"));
+        assert!(masked.contains("https://***@proxy.local"));
+        assert!(masked.contains("public-trace"));
+    }
 }

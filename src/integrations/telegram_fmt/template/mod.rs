@@ -11,5 +11,5 @@ pub(crate) use markdown_v2::html_to_telegram_markdown_v2;
 pub(crate) use render::render_template_str;
 pub(super) use render::render_template_with_escaper;
 #[cfg(test)]
-pub(super) use render::resolve_if_blocks;
+pub(super) use render::{resolve_if_blocks, MAX_RENDERED_TEMPLATE_CHARS};
 pub(super) use whitespace::collapse_excess_blank_lines;

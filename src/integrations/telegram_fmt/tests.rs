@@ -724,7 +724,8 @@ fn test_chunking_handles_zero_and_tiny_limits_and_long_markdown_v2_lines() {
     // HTML chunker must terminate cleanly even with tiny or zero limits and multibyte UTF-8.
     let tiny_html = split_telegram_html_chunks("<b>你好世界🎬</b>", 0, 0);
     assert!(!tiny_html.is_empty());
-    assert!(tiny_html.join("").contains("你好"));
+    let stripped = tiny_html.join("").replace("<b>", "").replace("</b>", "");
+    assert!(stripped.contains("你好世界🎬"));
 
     // Single long MarkdownV2 line exceeding limit must split on char boundaries without dangling `\`.
     let long_escaped = r"\*你好\*".repeat(10);
@@ -744,4 +745,57 @@ fn test_chunking_handles_zero_and_tiny_limits_and_long_markdown_v2_lines() {
         );
     }
     assert_eq!(md_chunks.join(""), long_escaped);
+}
+
+#[test]
+fn test_html_chunking_does_not_split_inside_long_opening_tag_or_entity() {
+    let long_href = format!("https://example.com/path/{}", "a".repeat(80));
+    let html = format!("<a href=\"{}\">电影🎬测试</a> 后续正文", long_href);
+    let chunks = split_telegram_html_chunks(&html, 30, 30);
+    assert!(!chunks.is_empty());
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let open_lt = chunk.matches('<').count();
+        let close_gt = chunk.matches('>').count();
+        assert_eq!(
+            open_lt, close_gt,
+            "chunk {idx} split inside an HTML tag: {chunk}"
+        );
+        let (errs, _) =
+            crate::integrations::telegram_rich_validator::validate_telegram_standard_html(
+                chunk, false, false, 4096,
+            );
+        assert!(
+            errs.is_empty(),
+            "chunk {idx} produced invalid Telegram HTML ({errs:?}): {chunk}"
+        );
+    }
+
+    // MarkdownV2 limit=1 must keep leading escape pair intact instead of emitting bare `\`.
+    let single_escape_chunks = split_telegram_markdown_v2_chunks(r"\*你好", 1, 1);
+    assert_eq!(single_escape_chunks[0], r"\*");
+    assert_eq!(single_escape_chunks.join(""), r"\*你好");
+}
+
+#[test]
+fn test_downgrade_rich_html_preserves_spoiler_span_with_nested_plain_span() {
+    let rich = "<span class=\"tg-spoiler\">前置<span class=\"badge\">标签</span>后置</span>";
+    let downgraded = downgrade_rich_html_to_legacy_html(rich);
+    assert_eq!(downgraded, "<span class=\"tg-spoiler\">前置标签后置</span>");
+}
+
+#[test]
+fn test_render_template_str_caps_excessive_expansion_on_utf8_boundary() {
+    let huge = "影视🎬".repeat(5_000);
+    let tpl = "{{v}}{{v}}{{v}}{{v}}{{v}}";
+    let vars = std::collections::HashMap::from([("v", huge)]);
+    let raw = std::collections::HashSet::new();
+    let out = render_template_str(tpl, &vars, &raw);
+    assert_eq!(out.chars().count(), template::MAX_RENDERED_TEMPLATE_CHARS);
+
+    let oversized_draft =
+        "a".repeat(crate::integrations::telegram_rich_validator::TELEGRAM_TEMPLATE_MAX_CHARS + 10);
+    let res = validate_telegram_template_draft("sync_task", "compact", &oversized_draft, "");
+    assert!(!res.valid);
+    assert!(res.previews.is_empty());
+    assert!(!res.standard_errors.is_empty());
 }

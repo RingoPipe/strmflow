@@ -10,6 +10,14 @@ pub(in super::super) fn var_token_regex() -> &'static Regex {
 }
 
 const MAX_IF_DEPTH: usize = 32;
+pub(crate) const MAX_RENDERED_TEMPLATE_CHARS: usize = 65_536;
+
+fn truncate_to_char_limit(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &s[..byte_idx],
+        None => s,
+    }
+}
 
 /// Evaluates nested `{{#if var}}...{{else}}...{{/if}}` control blocks cleanly.
 pub(in super::super) fn resolve_if_blocks(template: &str, vars: &HashMap<&str, String>) -> String {
@@ -127,5 +135,6 @@ pub(in super::super) fn render_template_with_escaper(
         }
     });
 
-    collapse_excess_blank_lines(&rendered)
+    let collapsed = collapse_excess_blank_lines(&rendered);
+    truncate_to_char_limit(&collapsed, MAX_RENDERED_TEMPLATE_CHARS).to_string()
 }

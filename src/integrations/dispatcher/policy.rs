@@ -10,6 +10,7 @@ impl IntegrationDispatcher {
         self.dashboard_snapshot_cache.lock().clear();
         self.emby_library_folders_cache.write().clear();
         self.moviepilot_recognize_cache.write().clear();
+        self.wechat_token_cache.write().clear();
         self.circuit_breakers.clear();
     }
 

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub use html::{validate_telegram_rich_html, validate_telegram_standard_html};
 pub use template::validate_template_syntax;
 
+pub const TELEGRAM_TEMPLATE_MAX_CHARS: usize = 65_536;
 pub const TELEGRAM_RICH_HTML_MAX_CHARS: usize = 32_768;
 pub const TELEGRAM_STANDARD_HTML_MAX_CHARS: usize = 4_096;
 pub const TELEGRAM_EMBY_CAPTION_MAX_CHARS: usize = 1_024;

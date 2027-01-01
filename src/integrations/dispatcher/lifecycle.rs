@@ -59,7 +59,19 @@ mod tests {
         assert!(detached.is_notify_closed());
         assert!(!detached.spawn_deferred_subtitle_task(async {}));
 
+        dispatcher.wechat_token_cache.write().insert(
+            crate::integrations::wechat::WeChatTokenKey {
+                proxy: "http://127.0.0.1:8080".to_string(),
+                corpid: "corp".to_string(),
+                appsecret: "sec".to_string(),
+            },
+            crate::integrations::wechat::CachedWeChatToken {
+                access_token: "tok".to_string(),
+                expires_at: std::time::Instant::now() + Duration::from_secs(600),
+            },
+        );
         dispatcher.update_outbound_policy(true, &["192.168.1.10".to_string()]);
+        assert!(dispatcher.wechat_token_cache.read().is_empty());
         assert!(dispatcher
             .validate_outbound_url("http://127.0.0.1:8080/hook")
             .is_err());

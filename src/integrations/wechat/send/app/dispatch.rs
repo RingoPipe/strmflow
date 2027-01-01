@@ -60,7 +60,10 @@ pub(super) async fn deliver_app_chunk(
                     sleep_backoff_or_cancel(policy, transient_attempt, cancel).await?;
                     continue;
                 }
-                let safe_err = e.without_url();
+                let safe_err = redact_wechat_secret(
+                    &redact_wechat_secret(&e.without_url().to_string(), &access_token),
+                    target.appsecret,
+                );
                 tracing::warn!(
                     mode = "app",
                     attempt = transient_attempt,
