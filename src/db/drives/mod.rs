@@ -105,6 +105,13 @@ pub struct ClearedWatchTarget {
     pub account: Option<GoogleAccount>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct DeleteDriveOutcome {
+    pub drive_name: Option<String>,
+    pub cleared_watch: Option<ClearedWatchTarget>,
+    pub deleted_task_names: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DriveSettingsUpdateOutcome {
     pub drive: crate::models::DriveRecord,

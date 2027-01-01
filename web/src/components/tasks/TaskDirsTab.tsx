@@ -24,6 +24,8 @@ export function TaskDirsTab({
   onOpenDirPicker: (driveId: string) => void;
 }) {
   const mappings = getEffectiveMappings(editing);
+  const selectedDriveName =
+    drives.find((d) => d.drive_id === editing.drive_id)?.drive_name ?? '';
 
   return (
     <div className="space-y-1">
@@ -35,6 +37,8 @@ export function TaskDirsTab({
         onChange={onChange}
       />
       <TaskFolderMappingsSection
+        editing={editing}
+        driveName={selectedDriveName}
         driveId={editing.drive_id}
         mappings={mappings}
         error={fieldErrors.folder_mappings}

@@ -64,11 +64,52 @@ describe('taskValidation', () => {
       const task = makeTask({
         name: 'Valid Local Task',
         strm_output_dir: '/strm/local',
+        local_mount_root: '/mnt/gd',
         strm_mode: 'local',
         cloud_base_url: '',
         mount_check_group_id: 'mc-1',
       });
       expect(validateTaskFields(task, [makeMountCheckRule({ id: 'mc-1' })])).toEqual({});
+    });
+
+    it('rejects empty mount roots in local mode and overlapping output/mount paths', () => {
+      const missingMount = makeTask({
+        strm_mode: 'local',
+        strm_output_dir: '/E/Drama',
+        local_mount_root: '',
+        folder_mappings: [
+          {
+            cloud_path: '/ansgwrt/EMBY/Drama',
+            cloud_folder_id: 'f1',
+            strm_sub_dir: '',
+            local_mount_path: '',
+          },
+        ],
+      });
+      const missingErrors = validateTaskFields(missingMount, []);
+      expect(missingErrors.local_mount_root).toContain('本地挂载根目录');
+      expect(TASK_FIELD_TAB_MAP.local_mount_root).toBe('dirs');
+
+      const overlapSame = makeTask({
+        strm_mode: 'local',
+        strm_output_dir: '/Y/Drama',
+        local_mount_root: '/Y/Drama',
+      });
+      expect(validateTaskFields(overlapSame, []).strm_output_dir).toContain('重合或互相包含');
+
+      const overlapParent = makeTask({
+        strm_mode: 'local',
+        strm_output_dir: '/Y/Drama',
+        local_mount_root: '/Y',
+      });
+      expect(validateTaskFields(overlapParent, []).strm_output_dir).toContain('重合或互相包含');
+
+      const siblingOk = makeTask({
+        strm_mode: 'local',
+        strm_output_dir: '/E/Drama',
+        local_mount_root: '/E/Drama2',
+      });
+      expect(validateTaskFields(siblingOk, [])).toEqual({});
     });
 
     it('validates all required fields including whitespace-only values and cloud mode URL', () => {

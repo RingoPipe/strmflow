@@ -1,6 +1,6 @@
 use super::helpers::{
     fetch_window_changes_cancellable, load_drive_and_account, load_drive_and_watch_account,
-    log_tree_pull_cancelled, replace_drive_tree_and_checkpoint,
+    log_tree_pull_cancelled, replace_drive_tree_and_checkpoint, WindowFetchParams,
 };
 use super::window_commit::{
     commit_concurrent_window_locked, commit_tree_pull_window_locked, ConcurrentWindowCommitParams,
@@ -131,9 +131,13 @@ pub(in crate::engine::tree_pull) async fn pull_drive_full_tree_two_phase_with_co
 
         let Some(window_fetch_res) = fetch_window_changes_cancellable(
             coord,
-            &cur_drive_pre,
-            &watch_acc,
-            &token_before,
+            WindowFetchParams {
+                job_id: &job_id,
+                node_count: nodes.len(),
+                drive: &cur_drive_pre,
+                watch_acc: &watch_acc,
+                token_before: &token_before,
+            },
             active_ctrl,
         )
         .await

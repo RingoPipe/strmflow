@@ -204,7 +204,7 @@ describe('TaskDirsTab', () => {
     expect(lastMappings[1]?.local_mount_path).toBe('/mnt/custom/movies');
   });
 
-  it('clears matching legacy mapping overrides when local_mount_root changes while preserving distinct overrides', async () => {
+  it('preserves explicit mapping overrides when local_mount_root changes', async () => {
     const user = userEvent.setup();
     const onChangeSpy = vi.fn();
 
@@ -235,13 +235,43 @@ describe('TaskDirsTab', () => {
     await user.clear(localMountInput);
     await user.type(localMountInput, '/mnt/rclone/new');
 
-    expect(screen.getByLabelText('第 1 条独立挂载路径')).toHaveValue('');
+    expect(screen.getByLabelText('第 1 条独立挂载路径')).toHaveValue('/mnt/legacy');
     expect(screen.getByLabelText('第 2 条独立挂载路径')).toHaveValue('/mnt/dedicated/movies');
 
     const lastTask = onChangeSpy.mock.calls[onChangeSpy.mock.calls.length - 1]?.[0] as SyncTask;
     expect(lastTask.local_mount_root).toBe('/mnt/rclone/new');
-    expect(lastTask.folder_mappings?.[0]?.local_mount_path).toBe('');
+    expect(lastTask.folder_mappings?.[0]?.local_mount_path).toBe('/mnt/legacy');
     expect(lastTask.folder_mappings?.[1]?.local_mount_path).toBe('/mnt/dedicated/movies');
+  });
+
+  it('shows local STRM preview and offers a one-click fix when duplicate trailing segments are detected', async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        initialTask={makeTask({
+          drive_id: 'drv-1',
+          strm_mode: 'local',
+          strm_output_dir: '/E/Drama',
+          local_mount_root: '/Y/Drama',
+          folder_mappings: [
+            {
+              cloud_path: '/Movies Drive/EMBY/Drama',
+              cloud_folder_id: 'fld-drama',
+              strm_sub_dir: '',
+              local_mount_path: '',
+            },
+          ],
+        })}
+      />
+    );
+
+    expect(screen.getByText('/Y/Drama/EMBY/Drama/示例剧集/S01E01.mkv')).toBeInTheDocument();
+    const fixBtn = screen.getByRole('button', { name: '独立挂载路径设为 /Y/Drama' });
+    await user.click(fixBtn);
+
+    expect(screen.getByLabelText('第 1 条独立挂载路径')).toHaveValue('/Y/Drama');
+    expect(screen.getByText('/Y/Drama/示例剧集/S01E01.mkv')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '独立挂载路径设为 /Y/Drama' })).not.toBeInTheDocument();
   });
 
   it('renders a sentinel option and inline error for missing mount_check_group_id and allows unbinding when no rules exist', async () => {

@@ -1,5 +1,5 @@
 use super::{
-    ClearWatchChannelOutcome, ClearedWatchTarget, DriveMetadataUpsert, DriveSettingsUpdate,
+    ClearWatchChannelOutcome, DeleteDriveOutcome, DriveMetadataUpsert, DriveSettingsUpdate,
     DriveSettingsUpdateOutcome, WatchChannelCas,
 };
 use crate::db::{Database, BULK_WAL_CHECKPOINT_TIMEOUT};
@@ -96,14 +96,14 @@ impl Database {
         .await
     }
 
-    pub async fn delete_drive(&self, drive_id: &str) -> Result<Option<ClearedWatchTarget>> {
+    pub async fn delete_drive(&self, drive_id: &str) -> Result<DeleteDriveOutcome> {
         let drive_id = drive_id.to_string();
-        let cleared_watch = self
+        let outcome = self
             .run_blocking_write(move |db| db.delete_drive(&drive_id))
             .await?;
         self.checkpoint_wal_best_effort("delete_drive", BULK_WAL_CHECKPOINT_TIMEOUT)
             .await;
-        Ok(cleared_watch)
+        Ok(outcome)
     }
 
     pub async fn replace_drive_tree(&self, drive: &DriveRecord, nodes: &[CloudNode]) -> Result<()> {

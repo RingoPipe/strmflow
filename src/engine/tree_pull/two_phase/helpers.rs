@@ -64,28 +64,99 @@ pub(super) async fn load_drive_and_watch_account(
         .await
 }
 
-pub(super) async fn fetch_window_changes_cancellable(
-    coord: &SyncCoordinator,
-    cur_drive_pre: &DriveRecord,
-    watch_acc: &GoogleAccount,
-    token_before: &str,
-    active_ctrl: Option<&JobControl>,
-) -> Option<Result<(String, Vec<DriveChangeEntry>)>> {
-    let gdrive_drive = coord.gdrive.drive();
-    let window_fetch_fut = gdrive_drive.fetch_incremental_changes(
-        watch_acc,
-        &cur_drive_pre.drive_id,
-        cur_drive_pre.is_team_drive,
-        token_before,
-    );
+pub(super) const MAX_TREE_WINDOW_CHANGE_PAGES: usize = 50;
+
+pub(super) struct WindowFetchParams<'a> {
+    pub(super) job_id: &'a str,
+    pub(super) node_count: usize,
+    pub(super) drive: &'a DriveRecord,
+    pub(super) watch_acc: &'a GoogleAccount,
+    pub(super) token_before: &'a str,
+}
+
+async fn run_cancellable<T, F>(active_ctrl: Option<&JobControl>, fut: F) -> Option<T>
+where
+    F: std::future::Future<Output = T>,
+{
     if let Some(c) = active_ctrl {
         tokio::select! {
             biased;
             _ = c.cancelled() => None,
-            res = window_fetch_fut => Some(res),
+            res = fut => Some(res),
         }
     } else {
-        Some(window_fetch_fut.await)
+        Some(fut.await)
+    }
+}
+
+pub(super) async fn fetch_window_changes_cancellable(
+    coord: &SyncCoordinator,
+    params: WindowFetchParams<'_>,
+    active_ctrl: Option<&JobControl>,
+) -> Option<Result<(String, Vec<DriveChangeEntry>)>> {
+    coord.update_job_progress(
+        params.job_id,
+        "正在补齐建树窗口变更...",
+        params.node_count,
+        Some(params.node_count),
+    );
+    let gdrive_drive = coord.gdrive.drive();
+    let drive_name = params.drive.drive_name.as_str();
+    let job_id = params.job_id;
+    let node_count = params.node_count;
+    let window_fetch_fut = gdrive_drive.fetch_incremental_changes_with_progress(
+        params.watch_acc,
+        &params.drive.drive_id,
+        params.drive.is_team_drive,
+        params.token_before,
+        Some(MAX_TREE_WINDOW_CHANGE_PAGES),
+        |pages, count| {
+            coord.update_job_progress(
+                job_id,
+                format!(
+                    "正在补齐建树窗口变更（第 {} 页，累计 {} 条）...",
+                    pages, count
+                ),
+                node_count,
+                Some(node_count),
+            );
+            if (pages == 1 && count > 0) || pages.is_multiple_of(5) {
+                coord.emit_log(
+                    "INFO",
+                    "TreeSync",
+                    format!(
+                        "网盘 '{}' 正在补齐建树窗口变更：第 {} 页，累计 {} 条...",
+                        drive_name, pages, count
+                    ),
+                );
+            }
+        },
+    );
+    let res = run_cancellable(active_ctrl, window_fetch_fut).await?;
+    match res {
+        Err(e) if e.to_string().contains("INCREMENTAL_BACKLOG_OVERFLOW") => {
+            coord.emit_log(
+                "WARN",
+                "TreeSync",
+                format!(
+                    "网盘 '{}' 建树窗口期变更超过 {} 页上限（{}，云端疑似正在批量迁移）；已停止单流回放并尝试推进至最新游标，建议待云端迁移稳定后补跑一次全量树同步",
+                    drive_name, MAX_TREE_WINDOW_CHANGE_PAGES, e
+                ),
+            );
+            let token_fut = gdrive_drive.get_start_page_token(
+                params.watch_acc,
+                &params.drive.drive_id,
+                params.drive.is_team_drive,
+            );
+            let fresh_res = run_cancellable(active_ctrl, token_fut).await?;
+            match fresh_res {
+                Ok(fresh_token) if !fresh_token.trim().is_empty() => {
+                    Some(Ok((fresh_token, Vec::new())))
+                }
+                _ => Some(Err(e)),
+            }
+        }
+        other => Some(other),
     }
 }
 

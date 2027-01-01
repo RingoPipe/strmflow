@@ -23,22 +23,27 @@ pub(super) fn has_effective_activity(stats: &SyncExecutionStats) -> bool {
 fn format_last_status(mode_label: &str, was_cancelled: bool, stats: &SyncExecutionStats) -> String {
     if was_cancelled {
         format!(
-            "{} (已手动停止): +{} / -0 STRM ({}ms)",
-            mode_label, stats.strm_created, stats.duration_ms
+            "{} (已手动停止): +{} / ~{} / -0 STRM ({}ms)",
+            mode_label, stats.strm_created, stats.strm_updated, stats.duration_ms
         )
     } else if stats.duplicate_conflicts_skipped > 0 {
         format!(
-            "{}: +{} / -{} STRM, 跳过重名冲突 {} ({}ms)",
+            "{}: +{} / ~{} / -{} STRM, 跳过重名冲突 {} ({}ms)",
             mode_label,
             stats.strm_created,
+            stats.strm_updated,
             stats.strm_deleted,
             stats.duplicate_conflicts_skipped,
             stats.duration_ms
         )
     } else {
         format!(
-            "{}: +{} / -{} STRM ({}ms)",
-            mode_label, stats.strm_created, stats.strm_deleted, stats.duration_ms
+            "{}: +{} / ~{} / -{} STRM ({}ms)",
+            mode_label,
+            stats.strm_created,
+            stats.strm_updated,
+            stats.strm_deleted,
+            stats.duration_ms
         )
     }
 }
@@ -83,16 +88,27 @@ pub(super) async fn persist_full_sync_status_and_events(
         "SUCCESS",
         "TaskSync",
         format!(
-            "任务 '{}' 「{}」完成：+{} / -{} STRM，元数据 +{}/-{}，耗时 {}ms",
+            "任务 '{}' 「{}」完成：+{} / ~{} / -{} STRM，元数据 +{}/-{}，耗时 {}ms",
             task.name,
             ctx.friendly_action,
             stats.strm_created,
+            stats.strm_updated,
             stats.strm_deleted,
             stats.meta_downloaded,
             stats.meta_deleted_or_gc,
             stats.duration_ms
         ),
     );
+    if !task.force_overwrite_strm && stats.strm_updated >= 100 {
+        coord.emit_log(
+            "WARN",
+            "TaskSync",
+            format!(
+                "任务 '{}' 本次未开启强制覆盖但批量重写了 {} 个已有 .strm（通常由挂载路径或前缀配置变动引起），请核对生成的 .strm 内容是否符合预期",
+                task.name, stats.strm_updated
+            ),
+        );
+    }
     let drive_opt = if task.drive_id.is_empty() {
         None
     } else {
@@ -107,6 +123,7 @@ pub(super) async fn persist_full_sync_status_and_events(
             "task_name": task.name,
             "mode": ctx.mode_label,
             "strm_created": stats.strm_created,
+            "strm_updated": stats.strm_updated,
             "strm_deleted": stats.strm_deleted,
         }),
     );
@@ -122,4 +139,29 @@ pub(super) async fn persist_full_sync_status_and_events(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_last_status;
+    use crate::models::SyncExecutionStats;
+
+    #[test]
+    fn format_last_status_always_reports_updated_strm_count() {
+        let stats = SyncExecutionStats {
+            strm_created: 0,
+            strm_updated: 59_355,
+            strm_deleted: 3,
+            duration_ms: 19_848,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_last_status("full_tree", false, &stats),
+            "full_tree: +0 / ~59355 / -3 STRM (19848ms)"
+        );
+        assert_eq!(
+            format_last_status("full_tree", true, &stats),
+            "full_tree (已手动停止): +0 / ~59355 / -0 STRM (19848ms)"
+        );
+    }
 }

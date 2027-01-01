@@ -8,6 +8,8 @@ import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import type { DriveTreeController } from '../useDriveTree';
 import type { PendingDriveJob } from './driveListTypes';
 import { useDriveRowActions } from './useDriveRowActions';
+import { resetAppDomainsStore, setAppDomainsStateForTest } from '../../../stores/appDomainsStore';
+import { makeTask } from '../../../test/fixtures';
 
 function wrapper({ children }: { children: React.ReactNode }) {
   return <ConfirmProvider>{children}</ConfirmProvider>;
@@ -239,6 +241,45 @@ describe('useDriveRowActions', () => {
       await deletePromise;
     });
     expect(ctrl.notify).toHaveBeenCalledWith('error', '移除网盘失败');
+  });
+
+  it('warns about cascade-deleted bound sync tasks when deleting a drive and refreshes tasks/approvals', async () => {
+    const user = userEvent.setup();
+    const drive = makeDrive({ drive_id: 'drv-bound', drive_name: 'Old Shared Drive' });
+    setAppDomainsStateForTest({
+      tasks: [
+        makeTask({ id: 't-1', name: 'Drama', drive_id: 'drv-bound' }),
+        makeTask({ id: 't-2', name: 'Anime', drive_id: 'drv-bound' }),
+        makeTask({ id: 't-other', name: 'Other', drive_id: 'drv-other' }),
+      ],
+    });
+    const calls = installFetchRouter({
+      'DELETE /api/drives/drv-bound': () => ({
+        ok: true,
+        deleted_task_count: 2,
+        deleted_task_names: ['Drama', 'Anime'],
+      }),
+    });
+
+    const { ctrl } = makeCtrl();
+    const { result } = renderHook(() => useDriveRowActions(ctrl), { wrapper });
+
+    try {
+      let deletePromise!: Promise<void>;
+      act(() => {
+        deletePromise = result.current.onDeleteDrive(drive);
+      });
+      expect(await screen.findByText(/永久删除绑定的 2 个同步任务/)).toBeInTheDocument();
+      expect(screen.getByText(/「Drama」、「Anime」/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '确认移除网盘与任务' }));
+      await act(async () => {
+        await deletePromise;
+      });
+      expect(calls).toHaveLength(1);
+      expect(ctrl.onRefreshAll).toHaveBeenCalledWith(['accounts', 'tasks', 'approvals']);
+    } finally {
+      resetAppDomainsStore();
+    }
   });
 
   it('prevents duplicate concurrent row actions and guards setPendingJobs after unmount', async () => {

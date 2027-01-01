@@ -11,21 +11,91 @@ export function createEmptyFolderMapping(): TaskFolderMapping {
 }
 
 export function updateLocalMountRoot(editing: SyncTask, nextRoot: string): SyncTask {
-  const prevRoot = (editing.local_mount_root ?? '').trim();
-  const existingMappings = Array.isArray(editing.folder_mappings) ? editing.folder_mappings : [];
-  const hasMatchingOverride =
-    prevRoot.length > 0 &&
-    existingMappings.some((m) => (m?.local_mount_path ?? '').trim() === prevRoot);
-  if (!hasMatchingOverride) {
-    return { ...editing, local_mount_root: nextRoot };
+  return { ...editing, local_mount_root: nextRoot };
+}
+
+export interface MappingStrmPreview {
+  effectiveMountRoot: string;
+  previewContent: string;
+  hasDuplicateTrailingSegment: boolean;
+  suggestedMountPath: string;
+}
+
+function normalizeMonitorPrefix(driveName: string, rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const trimmedDrive = driveName.trim();
+  if (!trimmedDrive) {
+    return cleaned ? `/${cleaned}` : '/';
   }
-  const nextMappings = existingMappings.map((m) =>
-    (m?.local_mount_path ?? '').trim() === prevRoot ? { ...m, local_mount_path: '' } : m
-  );
+  if (!cleaned) {
+    return `/${trimmedDrive}`;
+  }
+  if (cleaned === trimmedDrive || cleaned.startsWith(`${trimmedDrive}/`)) {
+    return `/${cleaned}`;
+  }
+  return `/${trimmedDrive}/${cleaned}`;
+}
+
+export function resolveMappingStrmPreview(
+  editing: SyncTask,
+  driveName: string,
+  mapping: TaskFolderMapping
+): MappingStrmPreview {
+  const explicitMount = (mapping.local_mount_path ?? '').trim();
+  const baseRoot = (editing.local_mount_root ?? '').trim();
+  const trimmedBase = baseRoot.replace(/[/\\]+$/, '');
+  const mappingsCount = Array.isArray(editing.folder_mappings) ? editing.folder_mappings.length : 0;
+
+  let effectiveMountRoot = '';
+  let relUnderDrive = '';
+
+  if (explicitMount) {
+    effectiveMountRoot = explicitMount;
+  } else if (mappingsCount === 0 || !baseRoot) {
+    effectiveMountRoot = baseRoot;
+  } else {
+    const prefix = normalizeMonitorPrefix(driveName, mapping.cloud_path ?? '');
+    const trimmedDrive = driveName.trim();
+    const driveRoot = trimmedDrive ? `/${trimmedDrive}` : '';
+    if (driveRoot && prefix === driveRoot) {
+      relUnderDrive = '';
+    } else if (driveRoot && prefix.startsWith(`${driveRoot}/`)) {
+      relUnderDrive = prefix.slice(driveRoot.length + 1);
+    } else {
+      relUnderDrive = prefix.replace(/^\/+|\/+$/g, '');
+    }
+    if (!relUnderDrive) {
+      effectiveMountRoot = baseRoot;
+    } else if (trimmedBase.includes('\\')) {
+      effectiveMountRoot = `${trimmedBase}\\${relUnderDrive.replace(/\//g, '\\')}`;
+    } else {
+      effectiveMountRoot = `${trimmedBase}/${relUnderDrive}`;
+    }
+  }
+
+  const normalizedRoot = effectiveMountRoot.replace(/[/\\]+$/, '');
+  const previewContent = normalizedRoot
+    ? normalizedRoot.includes('\\')
+      ? `${normalizedRoot}\\示例剧集\\S01E01.mkv`
+      : `${normalizedRoot}/示例剧集/S01E01.mkv`
+    : '';
+
+  let hasDuplicateTrailingSegment = false;
+  if (!explicitMount && trimmedBase && relUnderDrive) {
+    const baseParts = trimmedBase.replace(/\\/g, '/').split('/').filter(Boolean);
+    const relParts = relUnderDrive.split('/').filter(Boolean);
+    const baseTail = baseParts[baseParts.length - 1]?.toLowerCase() ?? '';
+    const relTail = relParts[relParts.length - 1]?.toLowerCase() ?? '';
+    if (baseTail && relTail && baseTail === relTail) {
+      hasDuplicateTrailingSegment = true;
+    }
+  }
+
   return {
-    ...editing,
-    local_mount_root: nextRoot,
-    folder_mappings: nextMappings,
+    effectiveMountRoot,
+    previewContent,
+    hasDuplicateTrailingSegment,
+    suggestedMountPath: baseRoot,
   };
 }
 

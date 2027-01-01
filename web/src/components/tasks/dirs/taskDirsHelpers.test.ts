@@ -3,6 +3,7 @@ import { makeTask } from '../../../test/fixtures';
 import {
   createEmptyFolderMapping,
   removeFolderMappingAt,
+  resolveMappingStrmPreview,
   switchTaskDrive,
   updateFolderMappingAt,
   updateLocalMountRoot,
@@ -18,7 +19,7 @@ describe('taskDirsHelpers', () => {
     });
   });
 
-  it('clears matching legacy mapping overrides when updating local_mount_root', () => {
+  it('preserves explicit mapping overrides when updating local_mount_root', () => {
     const task = makeTask({
       local_mount_root: '/mnt/legacy',
       folder_mappings: [
@@ -39,8 +40,36 @@ describe('taskDirsHelpers', () => {
 
     const next = updateLocalMountRoot(task, '/mnt/new');
     expect(next.local_mount_root).toBe('/mnt/new');
-    expect(next.folder_mappings?.[0]?.local_mount_path).toBe('');
+    expect(next.folder_mappings?.[0]?.local_mount_path).toBe(' /mnt/legacy ');
     expect(next.folder_mappings?.[1]?.local_mount_path).toBe('/mnt/custom');
+  });
+
+  it('previews local STRM content and detects duplicate trailing segments', () => {
+    const mapping = {
+      cloud_path: '/ansgwrt/EMBY/Drama',
+      cloud_folder_id: 'fld-drama',
+      strm_sub_dir: '',
+      local_mount_path: '',
+    };
+    const task = makeTask({
+      strm_mode: 'local',
+      local_mount_root: '/Y/Drama',
+      folder_mappings: [mapping],
+    });
+
+    const dup = resolveMappingStrmPreview(task, 'ansgwrt', mapping);
+    expect(dup.effectiveMountRoot).toBe('/Y/Drama/EMBY/Drama');
+    expect(dup.previewContent).toBe('/Y/Drama/EMBY/Drama/示例剧集/S01E01.mkv');
+    expect(dup.hasDuplicateTrailingSegment).toBe(true);
+    expect(dup.suggestedMountPath).toBe('/Y/Drama');
+
+    const explicit = resolveMappingStrmPreview(task, 'ansgwrt', {
+      ...mapping,
+      local_mount_path: '/Y/Drama',
+    });
+    expect(explicit.effectiveMountRoot).toBe('/Y/Drama');
+    expect(explicit.previewContent).toBe('/Y/Drama/示例剧集/S01E01.mkv');
+    expect(explicit.hasDuplicateTrailingSegment).toBe(false);
   });
 
   it('preserves folder_mappings when previous local_mount_root has no matching override', () => {

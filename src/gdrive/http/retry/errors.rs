@@ -64,6 +64,17 @@ impl HubInner {
                         format_google_api_hard_error(ctx.url, status.as_u16(), &err_text)
                     );
                 }
+                let safe_url = redact_url_for_display(ctx.url);
+                tracing::warn!(
+                    account_id = %acc.id,
+                    method = ctx.method_label,
+                    url = %safe_url,
+                    status = status.as_u16(),
+                    reason,
+                    attempt = ctx.attempt + 1,
+                    backoff_ms = dur.as_millis() as u64,
+                    "Google API rate-limited; sleeping before retry"
+                );
                 if let Some(abort_reason) = self.sleep_retry_backoff(dur, ctx.abort_ctx).await {
                     return Ok(RetryStep::Complete(ControlledJsonOutcome::Aborted(
                         abort_reason,
@@ -84,6 +95,16 @@ impl HubInner {
             crate::metrics::record_gdrive_retry(ctx.method_label, "5xx");
             if ctx.has_more_attempts() {
                 let dur = self.server_error_retry_backoff(ctx.attempt, ctx.max_retry_delay);
+                let safe_url = redact_url_for_display(ctx.url);
+                tracing::warn!(
+                    account_id = %acc.id,
+                    method = ctx.method_label,
+                    url = %safe_url,
+                    status = status.as_u16(),
+                    attempt = ctx.attempt + 1,
+                    backoff_ms = dur.as_millis() as u64,
+                    "Google API server error; sleeping before retry"
+                );
                 if let Some(abort_reason) = self.sleep_retry_backoff(dur, ctx.abort_ctx).await {
                     return Ok(RetryStep::Complete(ControlledJsonOutcome::Aborted(
                         abort_reason,
