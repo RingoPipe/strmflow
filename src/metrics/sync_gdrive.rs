@@ -1,5 +1,68 @@
 use metrics::{counter, gauge, histogram};
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::time::Duration;
+
+const MAX_ACTIVE_JOB_KIND_LEN: usize = 64;
+const MAX_ACTIVE_JOB_KINDS: usize = 64;
+
+struct BoundedJobGaugeMap {
+    max_kinds: usize,
+    counts: HashMap<String, u64>,
+}
+
+impl BoundedJobGaugeMap {
+    fn new(max_kinds: usize) -> Self {
+        Self {
+            max_kinds: max_kinds.max(1),
+            counts: HashMap::new(),
+        }
+    }
+
+    fn normalize_kind(raw: &str) -> &str {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && trimmed.len() <= MAX_ACTIVE_JOB_KIND_LEN
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            trimmed
+        } else {
+            "other"
+        }
+    }
+
+    fn resolve_key<'a>(&self, kind: &'a str) -> &'a str {
+        let normalized = Self::normalize_kind(kind);
+        if normalized == "other"
+            || self.counts.contains_key(normalized)
+            || self.counts.len() < self.max_kinds
+        {
+            normalized
+        } else {
+            "other"
+        }
+    }
+
+    fn inc(&mut self, kind: &str) -> (String, u64) {
+        let key = self.resolve_key(kind).to_string();
+        let entry = self.counts.entry(key.clone()).or_insert(0);
+        *entry = entry.saturating_add(1);
+        (key, *entry)
+    }
+
+    fn dec(&mut self, kind: &str) -> (String, u64) {
+        let key = self.resolve_key(kind).to_string();
+        let entry = self.counts.entry(key.clone()).or_insert(0);
+        *entry = entry.saturating_sub(1);
+        (key, *entry)
+    }
+}
+
+static ACTIVE_JOB_COUNTS: LazyLock<Mutex<BoundedJobGaugeMap>> =
+    LazyLock::new(|| Mutex::new(BoundedJobGaugeMap::new(MAX_ACTIVE_JOB_KINDS)));
 
 pub fn record_gdrive_api_call(outcome: &'static str, duration: Duration) {
     counter!("strmflow_gdrive_api_calls_total", "outcome" => outcome).increment(1);
@@ -76,11 +139,13 @@ pub fn record_workflow_run(status: &str, duration_secs: f64) {
 }
 
 pub fn inc_active_job(kind: &str) {
-    gauge!("strmflow_active_jobs", "kind" => kind.to_string()).increment(1.0);
+    let (label, count) = ACTIVE_JOB_COUNTS.lock().inc(kind);
+    gauge!("strmflow_active_jobs", "kind" => label).set(count as f64);
 }
 
 pub fn dec_active_job(kind: &str) {
-    gauge!("strmflow_active_jobs", "kind" => kind.to_string()).decrement(1.0);
+    let (label, count) = ACTIVE_JOB_COUNTS.lock().dec(kind);
+    gauge!("strmflow_active_jobs", "kind" => label).set(count as f64);
 }
 
 pub fn set_pending_approval_batches(count: usize) {
@@ -204,5 +269,28 @@ mod tests {
         let rendered = handle.render();
         assert!(!rendered.contains("injected=\"1\""));
         assert!(!rendered.contains("status,bad"));
+    }
+
+    #[test]
+    fn active_job_gauge_bounds_cardinality_sanitizes_labels_and_saturates_at_zero() {
+        let mut map = BoundedJobGaugeMap::new(2);
+        assert_eq!(map.inc("job_a"), ("job_a".to_string(), 1));
+        assert_eq!(map.inc("job_b"), ("job_b".to_string(), 1));
+        // Third distinct kind collapses into "other" once the cap is reached.
+        assert_eq!(map.inc("job_c"), ("other".to_string(), 1));
+        assert_eq!(map.dec("job_c"), ("other".to_string(), 0));
+        // Extra decrement saturates at 0 instead of going negative.
+        assert_eq!(map.dec("job_c"), ("other".to_string(), 0));
+
+        // Adversarial/invalid labels collapse to "other".
+        for bad in [
+            "",
+            "  ",
+            "bad\nkind",
+            "a,b=c",
+            &"k".repeat(MAX_ACTIVE_JOB_KIND_LEN + 1),
+        ] {
+            assert_eq!(BoundedJobGaugeMap::normalize_kind(bad), "other");
+        }
     }
 }

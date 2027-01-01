@@ -4,6 +4,7 @@ mod bridge;
 mod disk;
 mod filter;
 mod http_trace;
+mod redact;
 mod retention;
 mod worker;
 

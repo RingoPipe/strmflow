@@ -1,4 +1,6 @@
-use super::sanitize::{is_health_probe_path, sanitize_request_path, REQUEST_ID_HEADER};
+use super::sanitize::{
+    is_health_probe_path, sanitize_request_path, sanitize_request_path_for_log, REQUEST_ID_HEADER,
+};
 use super::span::{HealthProbeResponse, RequestAuditMeta, RequestIdExt};
 use axum::http::{HeaderValue, Method, Request, Response};
 use std::future::Future;
@@ -44,17 +46,17 @@ where
     }
 
     fn call(&mut self, req: Request<B>) -> Self::Future {
-        let path = sanitize_request_path(req.uri()).to_string();
+        let raw_path = sanitize_request_path(req.uri());
         let method = req.method().clone();
-        let is_probe = is_health_probe_path(&path);
+        let is_probe = is_health_probe_path(raw_path);
         let is_write = matches!(
             method,
             Method::POST | Method::PUT | Method::PATCH | Method::DELETE
         );
-        let is_polling_get = is_high_frequency_polling_get(&method, &path);
+        let is_polling_get = is_high_frequency_polling_get(&method, raw_path);
         let audit_meta = RequestAuditMeta {
             method: method.as_str().to_string(),
-            path,
+            path: sanitize_request_path_for_log(req.uri()).into_owned(),
             is_write,
             is_polling_get,
         };

@@ -1,5 +1,32 @@
 use metrics::counter;
+use regex::Regex;
+use std::borrow::Cow;
+use std::sync::LazyLock;
 use std::time::Duration;
+
+const MAX_PANIC_LOG_MESSAGE_BYTES: usize = 4096;
+const PANIC_TRUNCATION_SUFFIX: &str = "... [truncated]";
+const MIN_POST_ABORT_REAP_TIMEOUT: Duration = Duration::from_millis(200);
+const MAX_POST_ABORT_REAP_TIMEOUT: Duration = Duration::from_secs(2);
+
+static PANIC_URL_CRED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(https?|socks5h?|socks4a?|ftp)://[^/\s@]+@")
+        .expect("valid panic url credential regex")
+});
+
+static PANIC_AUTH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b(authorization|proxy-authorization|x-api-key|x-goog-channel-token|cookie|set-cookie)\s*:\s*(?:(?:Bearer|Basic|Token)\s+)?[^\s\r\n,;\"']+"#,
+    )
+    .expect("valid panic auth header regex")
+});
+
+static PANIC_SECRET_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(^|[?&;,\s/])(token|access_token|refresh_token|api_key|apikey|password|passwd|secret|auth|client_secret|authorization|cookie|session|code|sig)=([^&\s;"'\)/]+)"#,
+    )
+    .expect("valid panic secret param regex")
+});
 
 pub fn record_background_task_panic(pool: &'static str) {
     counter!("strmflow_background_task_panics_total", "pool" => pool).increment(1);
@@ -34,6 +61,46 @@ pub trait BackgroundPanicLogSink: Sync {
     fn emit_background_panic_log(&self, pool: &'static str, message: &str);
 }
 
+fn sanitize_panic_message(raw: &str) -> String {
+    let step1 = PANIC_URL_CRED_RE.replace_all(raw, "$1://***@");
+    let step2 = match step1 {
+        Cow::Borrowed(s) => PANIC_AUTH_RE.replace_all(s, "$1: [REDACTED]"),
+        Cow::Owned(s) => match PANIC_AUTH_RE.replace_all(&s, "$1: [REDACTED]") {
+            Cow::Borrowed(_) => Cow::Owned(s),
+            Cow::Owned(replaced) => Cow::Owned(replaced),
+        },
+    };
+    let redacted = match step2 {
+        Cow::Borrowed(s) => PANIC_SECRET_PARAM_RE.replace_all(s, "${1}${2}=[REDACTED]"),
+        Cow::Owned(s) => match PANIC_SECRET_PARAM_RE.replace_all(&s, "${1}${2}=[REDACTED]") {
+            Cow::Borrowed(_) => Cow::Owned(s),
+            Cow::Owned(replaced) => Cow::Owned(replaced),
+        },
+    };
+    let cleaned: Cow<'_, str> = if redacted.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        Cow::Owned(
+            redacted
+                .chars()
+                .map(|c| if c.is_ascii_control() { ' ' } else { c })
+                .collect(),
+        )
+    } else {
+        redacted
+    };
+    if cleaned.len() <= MAX_PANIC_LOG_MESSAGE_BYTES {
+        return cleaned.into_owned();
+    }
+    let keep = MAX_PANIC_LOG_MESSAGE_BYTES.saturating_sub(PANIC_TRUNCATION_SUFFIX.len());
+    let mut end = keep.min(cleaned.len());
+    while end > 0 && !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut bounded = String::with_capacity(end + PANIC_TRUNCATION_SUFFIX.len());
+    bounded.push_str(&cleaned[..end]);
+    bounded.push_str(PANIC_TRUNCATION_SUFFIX);
+    bounded
+}
+
 /// Inspects a `JoinError` from a `JoinSet` or `JoinHandle`, logging and counting panics while
 /// ignoring cooperative aborts/cancellations. Returns `true` if a panic was recorded.
 pub fn record_join_error(
@@ -44,7 +111,7 @@ pub fn record_join_error(
     if !join_err.is_panic() {
         return false;
     }
-    let msg = panic_payload_message(join_err.into_panic());
+    let msg = sanitize_panic_message(&panic_payload_message(join_err.into_panic()));
     tracing::error!(
         pool = pool,
         panic = %msg,
@@ -110,8 +177,20 @@ pub async fn drain_join_set(
             "Timed out waiting for {remaining} {pool} task(s) to exit; aborting remaining tasks"
         );
         tasks.abort_all();
-        while let Some(res) = tasks.join_next().await {
-            record_join_result(pool, res, log_sink);
+        let reap_timeout = timeout.clamp(MIN_POST_ABORT_REAP_TIMEOUT, MAX_POST_ABORT_REAP_TIMEOUT);
+        if tokio::time::timeout(reap_timeout, async {
+            while let Some(res) = tasks.join_next().await {
+                record_join_result(pool, res, log_sink);
+            }
+        })
+        .await
+        .is_err()
+        {
+            tracing::warn!(
+                "Timed out reaping {} aborted {pool} task(s) after {:?}",
+                tasks.len(),
+                reap_timeout
+            );
         }
     }
     drained
@@ -317,5 +396,26 @@ mod tests {
                 "expected {expected:?} in rendered Prometheus output"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn record_join_result_redacts_secrets_and_caps_oversized_panic_messages() {
+        let sink = CapturingSink::default();
+        let secret_panic = tokio::spawn(async {
+            panic!(
+                "Authorization: Bearer panic_secret_tok\nhttps://user:pass@host/x?token=q_tok {}",
+                "a".repeat(MAX_PANIC_LOG_MESSAGE_BYTES + 256)
+            );
+        })
+        .await;
+        assert!(record_join_result("redact_pool", secret_panic, Some(&sink)));
+        let entries = sink.snapshot();
+        assert_eq!(entries.len(), 1);
+        let msg = &entries[0].1;
+        assert!(!msg.contains("panic_secret_tok"));
+        assert!(!msg.contains("user:pass"));
+        assert!(!msg.contains("q_tok"));
+        assert!(!msg.contains('\n'));
+        assert!(msg.len() <= MAX_PANIC_LOG_MESSAGE_BYTES);
     }
 }

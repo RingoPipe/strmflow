@@ -1,4 +1,4 @@
-use super::sanitize::sanitize_request_path;
+use super::sanitize::sanitize_request_path_for_log;
 use axum::http::{Request, Response};
 use std::time::Duration;
 use tracing::Span;
@@ -21,7 +21,7 @@ const SLOW_HTTP_REQUEST_MS: u64 = 1_000;
 
 pub(super) fn make_span<B>(request: &Request<B>) -> Span {
     let method = request.method();
-    let path = sanitize_request_path(request.uri());
+    let path = sanitize_request_path_for_log(request.uri());
     let request_id = request
         .extensions()
         .get::<RequestIdExt>()
@@ -36,7 +36,7 @@ pub(super) fn make_span<B>(request: &Request<B>) -> Span {
 
 pub(super) fn on_response(response: &Response<axum::body::Body>, latency: Duration, _span: &Span) {
     let status = response.status().as_u16();
-    let latency_ms = latency.as_millis() as u64;
+    let latency_ms = u64::try_from(latency.as_millis()).unwrap_or(u64::MAX);
     let is_probe = response.extensions().get::<HealthProbeResponse>().is_some();
     let audit = response.extensions().get::<RequestAuditMeta>();
     let method = audit.map_or("", |m| m.method.as_str());

@@ -1,7 +1,53 @@
 use metrics::{counter, gauge, histogram};
+use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
+
+const MAX_ARCHIVE_FORMATS: usize = 32;
+
+struct BoundedArchiveActiveMap {
+    max_formats: usize,
+    counts: HashMap<&'static str, u64>,
+}
+
+impl BoundedArchiveActiveMap {
+    fn new(max_formats: usize) -> Self {
+        Self {
+            max_formats: max_formats.max(1),
+            counts: HashMap::new(),
+        }
+    }
+
+    fn resolve_key(&self, format: &'static str) -> &'static str {
+        if format == "other"
+            || self.counts.contains_key(format)
+            || self.counts.len() < self.max_formats
+        {
+            format
+        } else {
+            "other"
+        }
+    }
+
+    fn inc(&mut self, format: &'static str) -> (&'static str, u64) {
+        let key = self.resolve_key(format);
+        let entry = self.counts.entry(key).or_insert(0);
+        *entry = entry.saturating_add(1);
+        (key, *entry)
+    }
+
+    fn dec(&mut self, format: &'static str) -> (&'static str, u64) {
+        let key = self.resolve_key(format);
+        let entry = self.counts.entry(key).or_insert(0);
+        *entry = entry.saturating_sub(1);
+        (key, *entry)
+    }
+}
+
+static ARCHIVE_DOWNLOADS_ACTIVE: LazyLock<Mutex<BoundedArchiveActiveMap>> =
+    LazyLock::new(|| Mutex::new(BoundedArchiveActiveMap::new(MAX_ARCHIVE_FORMATS)));
 
 /// Normalizes an updater channel string to a strictly bounded label set (`stable` or `dev`).
 #[must_use]
@@ -49,11 +95,13 @@ pub fn record_updater_restart_lease_expiration() {
 }
 
 pub fn inc_archive_downloads_active(format: &'static str) {
-    gauge!("strmflow_archive_downloads_active", "format" => format).increment(1.0);
+    let (label, count) = ARCHIVE_DOWNLOADS_ACTIVE.lock().inc(format);
+    gauge!("strmflow_archive_downloads_active", "format" => label).set(count as f64);
 }
 
 pub fn dec_archive_downloads_active(format: &'static str) {
-    gauge!("strmflow_archive_downloads_active", "format" => format).decrement(1.0);
+    let (label, count) = ARCHIVE_DOWNLOADS_ACTIVE.lock().dec(format);
+    gauge!("strmflow_archive_downloads_active", "format" => label).set(count as f64);
 }
 
 pub fn record_archive_download_bytes(format: &'static str, bytes: u64) {
@@ -95,7 +143,11 @@ pub struct ArchiveByteTracker {
 impl ArchiveByteTracker {
     pub fn add(&self, bytes: u64) {
         if bytes > 0 {
-            self.bytes_sent.fetch_add(bytes, Ordering::Relaxed);
+            let _ = self
+                .bytes_sent
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_add(bytes))
+                });
             record_archive_download_bytes(self.format, bytes);
         }
     }
@@ -236,5 +288,21 @@ mod tests {
                 "expected {expected:?} in rendered Prometheus output"
             );
         }
+    }
+
+    #[test]
+    fn archive_byte_tracker_saturates_on_u64_max_and_active_map_prevents_underflow() {
+        let tracker = ArchiveByteTracker {
+            format: "zip_sat_unit",
+            bytes_sent: Arc::new(AtomicU64::new(u64::MAX - 5)),
+        };
+        tracker.add(100);
+        assert_eq!(tracker.total_bytes(), u64::MAX);
+
+        let mut map = BoundedArchiveActiveMap::new(1);
+        assert_eq!(map.inc("zip"), ("zip", 1));
+        assert_eq!(map.inc("tar"), ("other", 1));
+        assert_eq!(map.dec("tar"), ("other", 0));
+        assert_eq!(map.dec("tar"), ("other", 0));
     }
 }
