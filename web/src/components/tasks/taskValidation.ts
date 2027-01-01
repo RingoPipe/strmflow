@@ -148,7 +148,8 @@ export function validateTaskFields(
         ? mappings.some((m) => !(m?.local_mount_path ?? '').trim() && !mountRoot)
         : !mountRoot;
     if (missingMount) {
-      errors.local_mount_root = '本地路径模式下请填写本地挂载根目录，或在目录映射中填写独立挂载路径';
+      errors.local_mount_root =
+        '本地路径模式下请填写本地挂载根目录，或在目录映射中填写独立挂载路径';
     }
   }
   if (!errors.strm_output_dir && outputDir) {

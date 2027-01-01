@@ -22,7 +22,10 @@ export interface MappingStrmPreview {
 }
 
 function normalizeMonitorPrefix(driveName: string, rawPath: string): string {
-  const cleaned = rawPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const cleaned = rawPath
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
   const trimmedDrive = driveName.trim();
   if (!trimmedDrive) {
     return cleaned ? `/${cleaned}` : '/';
