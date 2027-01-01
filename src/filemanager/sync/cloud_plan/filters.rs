@@ -20,7 +20,7 @@ impl SyncFilterSets {
             meta_exts: parse_ext_set(&task.meta_exts),
             upload_exts: parse_ext_set(&task.upload_meta_whitelist),
             exclude_kw: parse_keywords(&task.exclude_keywords),
-            min_bytes: (task.min_video_size_mb as i64) * 1024 * 1024,
+            min_bytes: (task.min_video_size_mb as i64).saturating_mul(1024 * 1024),
         }
     }
 

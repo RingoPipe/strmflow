@@ -9,7 +9,12 @@ pub(super) fn write_zip64_eocd<W: Write>(
     cd_size: u64,
     cd_offset: u64,
 ) -> std::io::Result<()> {
-    let zip64_eocd_offset = cd_offset.saturating_add(cd_size);
+    let zip64_eocd_offset = cd_offset.checked_add(cd_size).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "ZIP64 EOCD offset overflow",
+        )
+    })?;
     let entry_count_u64 = entry_count as u64;
     w.write_all(&ZIP64_EOCD_SIG.to_le_bytes())?;
     w.write_all(&44u64.to_le_bytes())?;

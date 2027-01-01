@@ -1,4 +1,5 @@
 use crate::engine::SyncCoordinator;
+use crate::filemanager::resolve_cloud_folder_in_drive;
 use crate::filemanager::types::FmCompareStrmReq;
 use crate::models::{CloudNode, DriveRecord, SyncTask};
 use crate::strm::parse_ext_set;
@@ -24,11 +25,7 @@ pub(super) async fn load_compare_context(
             let drive = db
                 .get_drive(&drive_id_q)?
                 .ok_or_else(|| anyhow!("网盘不存在"))?;
-            let fid = if folder_id_q.is_empty() {
-                drive.drive_id.clone()
-            } else {
-                folder_id_q
-            };
+            let fid = resolve_cloud_folder_in_drive(&db, &folder_id_q, &drive.drive_id)?;
             let cloud_path = if fid == drive.drive_id {
                 format!("/{}", drive.drive_name)
             } else {
@@ -77,7 +74,7 @@ pub(super) fn resolve_compare_target(
         return Ok((
             sub_dir,
             parse_ext_set(&t.strm_exts),
-            (t.min_video_size_mb as i64) * 1024 * 1024,
+            (t.min_video_size_mb as i64).saturating_mul(1024 * 1024),
         ));
     }
     if req.local_strm_dir.trim().is_empty() {
@@ -87,6 +84,6 @@ pub(super) fn resolve_compare_target(
     Ok((
         PathBuf::from(req.local_strm_dir.trim()),
         parse_ext_set(&d.default_strm_exts),
-        (d.default_min_video_size_mb as i64) * 1024 * 1024,
+        (d.default_min_video_size_mb as i64).saturating_mul(1024 * 1024),
     ))
 }

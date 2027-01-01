@@ -48,15 +48,37 @@ pub(super) async fn preview_cloud_file(
         ));
     }
     if is_text_previewable(&media_kind, &ext) && node.size <= MAX_TEXT_BYTES as i64 {
-        let bytes = coord
-            .download_cloud_file_bytes(&drive, &acc, &node.id)
+        let resp = coord
+            .download_cloud_file_stream(&drive, &acc, &node.id)
             .await?;
-        let content = String::from_utf8_lossy(&bytes).to_string();
-        let editable = !coord
-            .resolve_drive_write_pool(&drive, &acc, None, false)
-            .await
-            .0
-            .is_empty();
+        let mut upstream = resp.bytes_stream();
+        let cap = (node.size.max(0) as usize).min(MAX_TEXT_BYTES + 1);
+        let mut bytes = Vec::with_capacity(cap);
+        while let Some(chunk_res) = upstream.next().await {
+            let chunk = chunk_res.map_err(|e| anyhow!("云端预览流中断: {}", e.without_url()))?;
+            let remaining = (MAX_TEXT_BYTES + 1).saturating_sub(bytes.len());
+            if remaining == 0 {
+                break;
+            }
+            let take = chunk.len().min(remaining);
+            bytes.extend_from_slice(&chunk[..take]);
+            if bytes.len() > MAX_TEXT_BYTES {
+                break;
+            }
+        }
+        let truncated = bytes.len() > MAX_TEXT_BYTES;
+        let slice = if truncated {
+            &bytes[..MAX_TEXT_BYTES]
+        } else {
+            &bytes
+        };
+        let content = String::from_utf8_lossy(slice).to_string();
+        let editable = !truncated
+            && !coord
+                .resolve_drive_write_pool(&drive, &acc, None, false)
+                .await
+                .0
+                .is_empty();
         return Ok(FmPreviewResp {
             name: node.name,
             path: full_p,

@@ -506,3 +506,113 @@ async fn test_run_pooled_meta_uploads_empty_write_pool_records_errors() {
 
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_run_pooled_meta_downloads_clamps_oversized_request_concurrency() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("meta_dl_cap.db")).unwrap();
+    let acc = make_test_account("acc_cap");
+    let drive = make_test_drive("drv_cap", &acc.id);
+    db.upsert_account(&acc).await.unwrap();
+    db.upsert_drive(&drive).await.unwrap();
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let active_c = Arc::clone(&active);
+    let peak_c = Arc::clone(&peak);
+
+    let app = Router::new().route(
+        "/drive/v3/files/:id",
+        get(move || {
+            let active = Arc::clone(&active_c);
+            let peak = Arc::clone(&peak_c);
+            async move {
+                let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(cur, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                (StatusCode::OK, "<nfo/>")
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.seed_test_access_token(&acc.id, "tok_cap");
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        gdrive.clone(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let pipeline = MetadataTransferPipeline::new(gdrive, db);
+    let base_task = SyncTask {
+        meta_download_cap: 2,
+        ..SyncTask::default()
+    };
+    let ctx = SyncTransferContext {
+        coord: &coord,
+        pipeline: &pipeline,
+        drive: &drive,
+        acc: &acc,
+        base_task: &base_task,
+    };
+    let req: FmSyncSelectedReq = serde_json::from_value(serde_json::json!({
+        "drive_id": drive.drive_id,
+        "item_ids": [],
+        "concurrency": 10000
+    }))
+    .unwrap();
+
+    let pending_dls: Vec<MetaDownloadItem> = (0..6usize)
+        .map(|i| MetaDownloadItem {
+            node: CloudNode {
+                id: format!("meta_cap_{}", i),
+                drive_id: drive.drive_id.clone(),
+                parent_id: drive.drive_id.clone(),
+                name: format!("movie_{}.nfo", i),
+                mime_type: "application/xml".into(),
+                is_dir: false,
+                size: 6,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            full_cp: format!("/MetaDrive/movie_{}.nfo", i),
+            rel_path: format!("movie_{}.nfo", i),
+            dst: tmp.path().join(format!("movie_{}.nfo", i)),
+            dst_display: format!("movie_{}.nfo", i),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            is_overwrite: false,
+        })
+        .collect();
+
+    let mut out = empty_sync_resp(tmp.path());
+    let mut events = Vec::new();
+    run_pooled_meta_downloads(
+        &ctx,
+        &req,
+        Arc::new(Vec::new()),
+        pending_dls,
+        &mut out,
+        &mut events,
+    )
+    .await;
+
+    assert_eq!(out.meta_downloaded, 6);
+    assert!(
+        peak.load(Ordering::SeqCst) <= 2,
+        "peak concurrency {} exceeded meta_download_cap 2",
+        peak.load(Ordering::SeqCst)
+    );
+
+    srv.abort();
+    coord.shutdown_log_writer().await;
+}

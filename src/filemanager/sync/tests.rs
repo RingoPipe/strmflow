@@ -2288,3 +2288,110 @@ async fn test_local_organize_rejects_ancestor_of_data_dir() {
     assert!(data_zero_file.exists());
     assert!(data_empty_dir.exists());
 }
+
+#[tokio::test]
+async fn test_fm_sync_selected_rejects_cross_drive_items_and_cancels_on_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("data").join("test.db");
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let db = Database::open(&db_path).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "root-out".into(),
+        name: "Out".into(),
+        path: out_dir.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let acc = make_test_google_account("acc-iso", true, false);
+    db.upsert_account(&acc).await.unwrap();
+    let drive_a = DriveRecord {
+        drive_id: "drv-a".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "DriveA".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 1,
+        provider_type: Default::default(),
+        provider_config_json: "{}".to_string(),
+    };
+    let mut drive_b = drive_a.clone();
+    drive_b.drive_id = "drv-b".into();
+    drive_b.drive_name = "DriveB".into();
+    db.upsert_drive(&drive_a).await.unwrap();
+    db.upsert_drive(&drive_b).await.unwrap();
+    db.upsert_nodes_batch(&[
+        CloudNode {
+            id: "node-a".into(),
+            drive_id: "drv-a".into(),
+            parent_id: "drv-a".into(),
+            name: "A.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 50 * 1024 * 1024,
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "node-b".into(),
+            drive_id: "drv-b".into(),
+            parent_id: "drv-b".into(),
+            name: "B.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 50 * 1024 * 1024,
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+    ])
+    .await
+    .unwrap();
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx)
+    .with_disk_logging_disabled();
+
+    let mut cross_req =
+        make_meta_upload_sync_req("drv-a", &out_dir, true, MetaConflictPolicy::KeepLocal);
+    cross_req.item_ids = vec!["node-b".into()];
+    let cross_err = sync_selected_from_cloud(&coord, &cross_req)
+        .await
+        .unwrap_err();
+    assert!(crate::filemanager::security::is_access_denied_error(
+        &cross_err.to_string()
+    ));
+
+    shutdown_tx.send(true).unwrap();
+    let mut shut_req =
+        make_meta_upload_sync_req("drv-a", &out_dir, false, MetaConflictPolicy::KeepLocal);
+    shut_req.item_ids = vec!["node-a".into()];
+    let shut_err = sync_selected_from_cloud(&coord, &shut_req)
+        .await
+        .unwrap_err();
+    assert!(shut_err.to_string().contains("关闭"));
+}

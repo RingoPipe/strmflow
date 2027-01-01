@@ -16,12 +16,22 @@ pub(in crate::filemanager::download) fn is_precompressed_media_ext(path: &str) -
         .any(|candidate| ext.eq_ignore_ascii_case(candidate))
 }
 
+#[cfg(test)]
 pub(in crate::filemanager::download) fn round_up_512(n: u64) -> u64 {
     let rem = n % 512;
     if rem == 0 {
         n
     } else {
         n.saturating_add(512 - rem)
+    }
+}
+
+pub(in crate::filemanager::download) fn checked_round_up_512(n: u64) -> Option<u64> {
+    let rem = n % 512;
+    if rem == 0 {
+        Some(n)
+    } else {
+        n.checked_add(512 - rem)
     }
 }
 
@@ -78,9 +88,11 @@ pub(in crate::filemanager::download) fn compute_exact_archive_size(
                 if name_len > 100 {
                     total = total
                         .checked_add(512)?
-                        .checked_add(round_up_512(name_len.checked_add(1)?))?;
+                        .checked_add(checked_round_up_512(name_len.checked_add(1)?)?)?;
                 }
-                total = total.checked_add(512)?.checked_add(round_up_512(size))?;
+                total = total
+                    .checked_add(512)?
+                    .checked_add(checked_round_up_512(size)?)?;
             }
             Some(total)
         }

@@ -360,3 +360,65 @@ fn test_scan_orphan_local_strms_skips_nested_data_dir() {
     assert_eq!(orphans.len(), 1);
     assert_eq!(orphans[0].rel_path, "visible_orphan.strm");
 }
+
+#[tokio::test]
+async fn test_compare_cloud_vs_local_strm_rejects_cross_drive_and_non_folder_ids() {
+    use super::compare_cloud_vs_local_strm;
+    use crate::filemanager::security::is_access_denied_error;
+    use crate::filemanager::types::FmCompareStrmReq;
+    use crate::models::CloudNode;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let strm_base = tmp.path().join("strm");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&strm_base).unwrap();
+
+    let coord = seed_compare_fixture(&data_dir, &strm_base).await;
+    coord
+        .db
+        .upsert_nodes_batch(&[CloudNode {
+            id: "f_other_drv".into(),
+            drive_id: "drv_other".into(),
+            parent_id: "drv_other".into(),
+            name: "OtherMovies".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            mime_type: "application/vnd.google-apps.folder".into(),
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }])
+        .await
+        .unwrap();
+
+    let cross_drive_err = compare_cloud_vs_local_strm(
+        &coord,
+        &FmCompareStrmReq {
+            drive_id: "drv_cmp".into(),
+            folder_id: "f_other_drv".into(),
+            task_id: "t_cmp".into(),
+            local_strm_dir: String::new(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(is_access_denied_error(&cross_drive_err.to_string()));
+
+    let non_folder_err = compare_cloud_vs_local_strm(
+        &coord,
+        &FmCompareStrmReq {
+            drive_id: "drv_cmp".into(),
+            folder_id: "v_dune".into(),
+            task_id: "t_cmp".into(),
+            local_strm_dir: String::new(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(is_access_denied_error(&non_folder_err.to_string()));
+
+    coord.shutdown_log_writer().await;
+}

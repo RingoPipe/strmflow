@@ -20,9 +20,18 @@ struct CloudArchiveCollector {
     out: Vec<ArchiveSourceEntry>,
     used_paths: HashSet<String>,
     sum_bytes: u64,
+    visited_folders_total: usize,
 }
 
 impl CloudArchiveCollector {
+    fn record_visited_folder(&mut self) -> Result<()> {
+        if self.visited_folders_total >= MAX_ARCHIVE_FOLDERS {
+            bail!("单次打包目录数超过上限（{} 个）", MAX_ARCHIVE_FOLDERS);
+        }
+        self.visited_folders_total += 1;
+        Ok(())
+    }
+
     fn push_file(&mut self, raw_rel_path: &str, node_id: String, raw_size: i64) -> Result<()> {
         if self.out.len() >= MAX_ARCHIVE_FILES {
             bail!("单次打包文件数超过上限（{} 个）", MAX_ARCHIVE_FILES);
@@ -48,6 +57,7 @@ impl CloudArchiveCollector {
     ) -> Result<()> {
         let mut queue: VecDeque<(String, String)> = VecDeque::new();
         let mut visited_folders: HashSet<String> = HashSet::new();
+        self.record_visited_folder()?;
         visited_folders.insert(root_id.to_string());
         queue.push_back((root_id.to_string(), root_name.to_string()));
         while let Some((folder_id, rel_prefix)) = queue.pop_front() {
@@ -55,10 +65,8 @@ impl CloudArchiveCollector {
             for child in children {
                 let child_rel = format!("{}/{}", rel_prefix, child.name);
                 if child.is_dir {
-                    if visited_folders.len() >= MAX_ARCHIVE_FOLDERS {
-                        bail!("单次打包目录数超过上限（{} 个）", MAX_ARCHIVE_FOLDERS);
-                    }
                     if visited_folders.insert(child.id.clone()) {
+                        self.record_visited_folder()?;
                         queue.push_back((child.id, child_rel));
                     }
                 } else {
@@ -165,5 +173,21 @@ mod tests {
             .push_file("overflow.bin", "overflow".to_string(), 1)
             .expect_err("exceeding MAX_ARCHIVE_FILES should fail");
         assert!(err.to_string().contains("单次打包文件数超过上限"));
+    }
+
+    #[test]
+    fn cloud_archive_collector_enforces_global_max_folder_limit() {
+        use crate::filemanager::download::MAX_ARCHIVE_FOLDERS;
+
+        let mut collector = CloudArchiveCollector::default();
+        for _ in 0..MAX_ARCHIVE_FOLDERS {
+            collector
+                .record_visited_folder()
+                .expect("within global folder limit");
+        }
+        let err = collector
+            .record_visited_folder()
+            .expect_err("exceeding MAX_ARCHIVE_FOLDERS should fail");
+        assert!(err.to_string().contains("单次打包目录数超过上限"));
     }
 }

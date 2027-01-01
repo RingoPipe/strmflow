@@ -1839,3 +1839,30 @@ async fn test_prepare_archive_plan_rejects_ancestor_of_data_dir_and_skips_symlin
     assert!(paths.contains(&"media/movie.mkv"));
     assert!(!paths.iter().any(|p| p.contains("leak_link")));
 }
+
+#[test]
+fn test_archive_size_and_tar_layout_reject_u64_overflow() {
+    use super::tar::try_build_tar_virtual_layout;
+
+    let overflow_entries = vec![
+        ArchiveSourceEntry::Cloud {
+            archive_path: "huge_a.bin".into(),
+            node_id: "n1".into(),
+            size: u64::MAX - 10,
+        },
+        ArchiveSourceEntry::Cloud {
+            archive_path: "huge_b.bin".into(),
+            node_id: "n2".into(),
+            size: 1024,
+        },
+    ];
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::Tar, &overflow_entries, false),
+        None
+    );
+    assert_eq!(
+        compute_exact_archive_size(FmArchiveFormat::ZipStore, &overflow_entries, true),
+        None
+    );
+    assert!(try_build_tar_virtual_layout(&overflow_entries, 1_700_000_000).is_err());
+}

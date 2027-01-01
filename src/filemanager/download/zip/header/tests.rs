@@ -218,4 +218,11 @@ fn test_zip32_and_zip64_eocd_boundaries_and_empty_archives() {
     assert_eq!(&eocd64[48..56], &over_4gib.to_le_bytes());
     assert_eq!(&eocd64[84..86], &u16::MAX.to_le_bytes());
     assert_eq!(&eocd64[86..88], &u16::MAX.to_le_bytes());
+
+    assert_eq!(
+        write_zip64_eocd(&mut Vec::new(), 1, 128, u64::MAX)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
 }

@@ -4,7 +4,7 @@ mod local;
 use self::cloud::collect_cloud_archive_entries;
 use self::local::collect_local_archive_entries;
 use super::helpers::{sanitize_archive_base_name, should_use_zip64};
-use super::tar::build_tar_virtual_layout;
+use super::tar::try_build_tar_virtual_layout;
 use super::{FmArchiveFormat, PreparedArchivePlan};
 use crate::engine::SyncCoordinator;
 use crate::filemanager::types::FmDownloadArchiveReq;
@@ -49,7 +49,10 @@ pub async fn prepare_archive_plan(
         format,
     );
     let tar_layout = if format == FmArchiveFormat::Tar {
-        Some(Arc::new(build_tar_virtual_layout(&entries, created_mtime)))
+        Some(Arc::new(try_build_tar_virtual_layout(
+            &entries,
+            created_mtime,
+        )?))
     } else {
         None
     };
