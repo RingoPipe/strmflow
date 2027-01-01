@@ -1,13 +1,83 @@
 use super::approval_snapshot::ApprovalLiveSnapshot;
-use crate::engine::MAX_SAMPLE_ACTIONS;
+use crate::engine::{SyncCoordinator, MAX_SAMPLE_ACTIONS};
 use crate::metadata::{gc_after_strms_deleted_batch, smart_delete_local_folder_subtree};
+use crate::models::{DownstreamChangeEvent, SyncTask};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+pub(super) struct ApprovalMappingRoot {
+    raw_root: PathBuf,
+    canonical_root: Option<PathBuf>,
+    cloud_path: String,
+}
+
+pub(super) fn build_approval_mapping_roots(task: Option<&SyncTask>) -> Vec<ApprovalMappingRoot> {
+    let Some(task) = task else {
+        return Vec::new();
+    };
+    let base_strm_root = PathBuf::from(&task.strm_output_dir);
+    task.effective_mappings()
+        .into_iter()
+        .filter_map(|mapping| {
+            let raw_root =
+                SyncCoordinator::resolve_mapping_strm_root(&base_strm_root, &mapping.strm_sub_dir);
+            if raw_root.as_os_str().is_empty() {
+                return None;
+            }
+            let canonical_root = crate::path_utils::canonicalize_clean(&raw_root).ok();
+            let cloud_path = crate::path_utils::norm_slash_path(&mapping.cloud_path);
+            Some(ApprovalMappingRoot {
+                raw_root,
+                canonical_root,
+                cloud_path,
+            })
+        })
+        .collect()
+}
+
+fn resolve_approval_cloud_rel_path(
+    local_path: &Path,
+    canonical_path: &Path,
+    mapping_roots: &[ApprovalMappingRoot],
+) -> String {
+    let matched = mapping_roots
+        .iter()
+        .filter(|m| crate::path_utils::path_eq_or_starts_with(local_path, &m.raw_root))
+        .max_by_key(|m| m.raw_root.as_os_str().len())
+        .map(|m| (m, local_path.strip_prefix(&m.raw_root).ok()))
+        .or_else(|| {
+            mapping_roots
+                .iter()
+                .filter_map(|m| {
+                    let canon = m.canonical_root.as_deref()?;
+                    crate::path_utils::path_eq_or_starts_with(canonical_path, canon)
+                        .then_some((m, canon))
+                })
+                .max_by_key(|(_, canon)| canon.as_os_str().len())
+                .map(|(m, canon)| (m, canonical_path.strip_prefix(canon).ok()))
+        });
+    let Some((mapping, Some(rel_os))) = matched else {
+        return String::new();
+    };
+    if mapping.cloud_path.is_empty() {
+        return String::new();
+    }
+    let rel_raw = rel_os.to_string_lossy().replace('\\', "/");
+    let rel = rel_raw.trim_matches('/');
+    if rel.is_empty() {
+        mapping.cloud_path.clone()
+    } else if mapping.cloud_path == "/" {
+        format!("/{}", rel)
+    } else {
+        format!("{}/{}", mapping.cloud_path, rel)
+    }
+}
+
 pub(super) struct ApprovalDeleteContext {
     pub(super) batch_id: String,
     pub(super) effective_roots: Vec<PathBuf>,
+    pub(super) mapping_roots: Vec<ApprovalMappingRoot>,
     pub(super) delete_folder_paths: Vec<String>,
     pub(super) delete_strm_paths: Vec<String>,
     pub(super) delete_meta_paths: Vec<String>,
@@ -25,6 +95,7 @@ pub(super) struct ApprovalDeleteOutcome {
     pub(super) meta_deleted_or_gc: usize,
     pub(super) folders_fast_deleted: usize,
     pub(super) sample_actions: Vec<String>,
+    pub(super) downstream_events: Vec<DownstreamChangeEvent>,
 }
 
 fn inspect_approval_target(
@@ -141,6 +212,14 @@ fn execute_approval_folder_deletes(
         if r.used_direct_fastpath {
             outcome.folders_fast_deleted += 1;
         }
+        outcome.downstream_events.push(DownstreamChangeEvent {
+            action: "delete".into(),
+            media_kind: "folder".into(),
+            is_dir: true,
+            cloud_rel_path: resolve_approval_cloud_rel_path(&p, &canonical_p, &ctx.mapping_roots),
+            local_path: p.to_string_lossy().to_string(),
+            file_size: 0,
+        });
         if (r.deleted_strm_count > 0 || r.deleted_meta_count > 0 || r.used_direct_fastpath)
             && outcome.sample_actions.len() < MAX_SAMPLE_ACTIONS
         {
@@ -202,6 +281,14 @@ fn execute_approval_strm_deletes(
             )
         })?;
         outcome.strm_deleted += 1;
+        outcome.downstream_events.push(DownstreamChangeEvent {
+            action: "delete".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: resolve_approval_cloud_rel_path(&sp, &canonical_sp, &ctx.mapping_roots),
+            local_path: sp.to_string_lossy().to_string(),
+            file_size: 0,
+        });
         if outcome.sample_actions.len() < MAX_SAMPLE_ACTIONS {
             outcome.sample_actions.push(format!(
                 "[-STRM] {}",
